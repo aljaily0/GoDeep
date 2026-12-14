@@ -1,0 +1,54 @@
+{
+  "$id": "aurora.agent-contract/v1/ToolDefinition",
+  "additionalProperties": false,
+  "properties": {
+    "cost": {
+      "default": 0.0,
+      "minimum": 0,
+      "title": "Cost",
+      "type": "number"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "input_schema": {
+      "additionalProperties": true,
+      "title": "Input Schema",
+      "type": "object"
+    },
+    "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "path_args": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Path Args",
+      "type": "array"
+    },
+    "security_relevant_args": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Security Relevant Args",
+      "type": "array"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "title": "ToolDefinition",
+  "type": "object"
+}

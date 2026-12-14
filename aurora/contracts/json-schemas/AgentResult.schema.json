@@ -1,0 +1,257 @@
+{
+  "$defs": {
+    "AgentError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "failure_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "AgentError",
+      "type": "object"
+    },
+    "AutonomyLevel": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "title": "AutonomyLevel",
+      "type": "string"
+    },
+    "EvidenceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "kind": {
+          "default": "artifact",
+          "title": "Kind",
+          "type": "string"
+        },
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "EvidenceReference",
+      "type": "object"
+    },
+    "FailureMode": {
+      "description": "MAST-inspired failure taxonomy (Cemri et al. 2025, 14 modes in 3 classes), plus AURORA\nmodes for failures MAST does not model (guard refusals, budgets, crashes). Labels for\npost-mortems and eval regression sets; the guard only sets the AURORA modes it can\ndetermine mechanically - MAST modes require a judge/human and are never auto-assigned.",
+      "enum": [
+        "fm_1_1_disobey_task_specification",
+        "fm_1_2_disobey_role_specification",
+        "fm_1_3_step_repetition",
+        "fm_1_4_loss_of_conversation_history",
+        "fm_1_5_unaware_of_termination_conditions",
+        "fm_2_1_conversation_reset",
+        "fm_2_2_fail_to_ask_for_clarification",
+        "fm_2_3_task_derailment",
+        "fm_2_4_information_withholding",
+        "fm_2_5_ignored_other_agent_input",
+        "fm_2_6_reasoning_action_mismatch",
+        "fm_3_1_premature_termination",
+        "fm_3_2_no_or_incomplete_verification",
+        "fm_3_3_incorrect_verification",
+        "aur_policy_violation",
+        "aur_injection_blocked",
+        "aur_resource_exhausted",
+        "aur_runtime_error",
+        "aur_unclassified"
+      ],
+      "title": "FailureMode",
+      "type": "string"
+    },
+    "ProposedAction": {
+      "additionalProperties": false,
+      "properties": {
+        "action_type": {
+          "minLength": 1,
+          "title": "Action Type",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "payload": {
+          "additionalProperties": true,
+          "title": "Payload",
+          "type": "object"
+        },
+        "required_autonomy": {
+          "$ref": "#/$defs/AutonomyLevel",
+          "default": "L0"
+        },
+        "requires_approval": {
+          "default": true,
+          "title": "Requires Approval",
+          "type": "boolean"
+        },
+        "target": {
+          "default": "",
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_type"
+      ],
+      "title": "ProposedAction",
+      "type": "object"
+    },
+    "ResultStatus": {
+      "enum": [
+        "succeeded",
+        "failed",
+        "refused"
+      ],
+      "title": "ResultStatus",
+      "type": "string"
+    },
+    "ResultUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "default": 0.0,
+          "title": "Cost",
+          "type": "number"
+        },
+        "duration_seconds": {
+          "default": 0.0,
+          "title": "Duration Seconds",
+          "type": "number"
+        },
+        "steps": {
+          "default": 0,
+          "title": "Steps",
+          "type": "integer"
+        }
+      },
+      "title": "ResultUsage",
+      "type": "object"
+    }
+  },
+  "$id": "aurora.agent-contract/v1/AgentResult",
+  "additionalProperties": false,
+  "properties": {
+    "agent_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "approved_by": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approved By"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "evidence": {
+      "items": {
+        "$ref": "#/$defs/EvidenceReference"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "output": {
+      "additionalProperties": true,
+      "title": "Output",
+      "type": "object"
+    },
+    "proposed_actions": {
+      "items": {
+        "$ref": "#/$defs/ProposedAction"
+      },
+      "title": "Proposed Actions",
+      "type": "array"
+    },
+    "request_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "aurora.agent-contract/v1",
+      "default": "aurora.agent-contract/v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ResultStatus"
+    },
+    "usage": {
+      "$ref": "#/$defs/ResultUsage"
+    }
+  },
+  "required": [
+    "request_id",
+    "agent_id",
+    "status"
+  ],
+  "title": "AgentResult",
+  "type": "object"
+}

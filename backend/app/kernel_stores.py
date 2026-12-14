@@ -1,0 +1,263 @@
+"""PostgreSQL-backed implementations of aurora's persistence ports (increment 4, ADR-0008).
+
+Implements ManifestStore, GrantStore, KillSwitchStore, ToolPinStore and TenantAllowlistStore from
+``aurora.ports`` so manifest lifecycle, autonomy grants, kill switches, tool pins and tenant tool allow-lists survive
+restarts and are shared by every worker. Only aurora's public ports are imported (aurora never imports backend).
+
+Design:
+  * Every operation runs in its own short transaction on a session from ``session_factory`` (no caching, so a kill
+    switch flipped by one worker is seen by the next call on any other worker).
+  * ManifestStore is optimistic compare-and-swap: ``get`` stamps the record with the row_version it read; ``put``
+    updates ``WHERE row_version = <stamp>`` and raises ``StoreConflictError`` if another worker changed the row first
+    (the registry does read-modify-write without locks, so a silent last-writer-wins would lose a transition). A put of
+    a record that was never read is an INSERT; a duplicate key is also a ``StoreConflictError``. Callers retry.
+  * GrantStore upserts under the row lock (INSERT .. ON CONFLICT DO UPDATE, version incremented).
+  * ToolPinStore is first-writer-wins (INSERT .. ON CONFLICT DO NOTHING): a pin is never silently rewritten.
+  * Tenant-scoped tables (kill switches, allow-lists) carry Row-Level-Security policies (migration 0027). Tenant
+    operations set the transaction-local ``app.current_org_id`` to that tenant, so even a buggy caller cannot touch
+    another tenant's row when the app role is NOSUPERUSER NOBYPASSRLS. Manifests, grants and pins are platform-wide
+    (the ports carry no tenant) and therefore have no RLS.
+Tables are declared on a private MetaData (not ``Base``) so the legacy create_all()-based migrations never create
+them; migration 0027 does.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Callable
+
+from sqlalchemy import (
+    Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, select, text, update,
+)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from aurora.agent_contract import AgentManifest, AgentState, AutonomyLevel
+from aurora.ports import AutonomyGrant, ManifestRecord
+
+metadata = MetaData()
+GLOBAL_SCOPE, TENANT_SCOPE = "global", "tenant"
+
+kernel_manifests = Table(
+    "kernel_manifests", metadata,
+    Column("agent_id", String(200), primary_key=True), Column("agent_version", String(80), primary_key=True),
+    Column("manifest_json", Text, nullable=False), Column("state", String(20), nullable=False),
+    Column("registered_by", String(200), nullable=False), Column("approved_digest", String(200), nullable=True),
+    Column("history_json", Text, nullable=False, server_default="[]"),
+    Column("row_version", Integer, nullable=False, server_default="1"),
+    Column("updated_at", DateTime(timezone=True), nullable=False))
+kernel_autonomy_grants = Table(
+    "kernel_autonomy_grants", metadata,
+    Column("agent_id", String(200), primary_key=True), Column("agent_version", String(80), primary_key=True),
+    Column("level", String(10), nullable=False), Column("granted_by", String(200), nullable=False),
+    Column("granted_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_by", String(200), nullable=True), Column("revoke_reason", Text, nullable=False, server_default=""),
+    Column("row_version", Integer, nullable=False, server_default="1"))
+kernel_kill_switches = Table(
+    "kernel_kill_switches", metadata,
+    Column("scope", String(10), primary_key=True), Column("tenant_id", String(100), primary_key=True),  # '' = global
+    Column("active", Boolean, nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False))
+kernel_tool_pins = Table(
+    "kernel_tool_pins", metadata,
+    Column("tool_name", String(200), primary_key=True), Column("definition_hash", String(200), nullable=False),
+    Column("pinned_at", DateTime(timezone=True), nullable=False))
+kernel_tenant_allowlists = Table(
+    "kernel_tenant_allowlists", metadata,
+    Column("tenant_id", String(100), primary_key=True), Column("tools_json", Text, nullable=False),
+    Column("row_version", Integer, nullable=False, server_default="1"),
+    Column("updated_at", DateTime(timezone=True), nullable=False))
+
+KERNEL_TABLES = (kernel_manifests, kernel_autonomy_grants, kernel_kill_switches, kernel_tool_pins,
+                 kernel_tenant_allowlists)
+
+
+class StoreConflictError(RuntimeError):
+    """A concurrent writer changed (or created) the row first; re-read and retry the operation."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    """SQLite drops tzinfo; every value we store is UTC, so restore it (a naive value would fail closed)."""
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _insert(session: Session, table: Table):
+    if session.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    return insert(table)
+
+
+class _Base:
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
+        self._factory = session_factory
+
+    def _tx(self, tenant_id: str | None = None):
+        """A session already inside a transaction; `tenant_id` scopes it to that tenant for RLS (PostgreSQL)."""
+        s = self._factory()
+        s.begin()
+        if tenant_id is not None and s.get_bind().dialect.name == "postgresql":
+            s.execute(text("SELECT set_config('app.current_org_id', :t, true)"), {"t": str(tenant_id)})
+        return _Tx(s)
+
+
+class _Tx:
+    def __init__(self, s: Session) -> None:
+        self.s = s
+
+    def __enter__(self) -> Session:
+        return self.s
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is None:
+                self.s.commit()
+            else:
+                self.s.rollback()
+        finally:
+            self.s.close()
+
+
+# --- manifests (optimistic CAS) ----------------------------------------------------------------------------------
+class PgManifestStore(_Base):
+    def get(self, agent_id: str, version: str) -> ManifestRecord | None:
+        t = kernel_manifests
+        with self._tx() as s:
+            row = s.execute(select(t).where(t.c.agent_id == agent_id, t.c.agent_version == version)).first()
+        if row is None:
+            return None
+        rec = ManifestRecord(
+            manifest=AgentManifest.model_validate_json(row.manifest_json), state=AgentState(row.state),
+            registered_by=row.registered_by, approved_digest=row.approved_digest,
+            history=[(AgentState(st), who) for st, who in json.loads(row.history_json)])
+        rec._db_version = row.row_version          # type: ignore[attr-defined]  (CAS stamp)
+        return rec
+
+    def put(self, agent_id: str, version: str, record: ManifestRecord) -> None:
+        t = kernel_manifests
+        values = dict(manifest_json=record.manifest.model_dump_json(), state=str(record.state.value),
+                      registered_by=record.registered_by, approved_digest=record.approved_digest,
+                      history_json=json.dumps([[str(st.value), who] for st, who in record.history]),
+                      updated_at=_now())
+        stamp = getattr(record, "_db_version", None)
+        try:
+            with self._tx() as s:
+                if stamp is None:
+                    s.execute(t.insert().values(agent_id=agent_id, agent_version=version, row_version=1, **values))
+                    record._db_version = 1          # type: ignore[attr-defined]
+                else:
+                    res = s.execute(update(t).where(t.c.agent_id == agent_id, t.c.agent_version == version,
+                                                    t.c.row_version == stamp)
+                                    .values(row_version=stamp + 1, **values))
+                    if res.rowcount != 1:
+                        raise StoreConflictError(f"manifest {agent_id}@{version} was changed concurrently")
+                    record._db_version = stamp + 1  # type: ignore[attr-defined]
+        except IntegrityError as exc:
+            raise StoreConflictError(f"manifest {agent_id}@{version} already exists") from exc
+
+    def keys(self) -> tuple[tuple[str, str], ...]:
+        t = kernel_manifests
+        with self._tx() as s:
+            return tuple((r[0], r[1]) for r in s.execute(select(t.c.agent_id, t.c.agent_version)))
+
+
+# --- grants ------------------------------------------------------------------------------------------------------
+class PgGrantStore(_Base):
+    def get(self, agent_id: str, version: str) -> AutonomyGrant | None:
+        t = kernel_autonomy_grants
+        with self._tx() as s:
+            r = s.execute(select(t).where(t.c.agent_id == agent_id, t.c.agent_version == version)).first()
+        if r is None:
+            return None
+        return AutonomyGrant(r.agent_id, r.agent_version, AutonomyLevel(r.level), r.granted_by,
+                             granted_at=_aware(r.granted_at), expires_at=_aware(r.expires_at),
+                             revoked_at=_aware(r.revoked_at), revoked_by=r.revoked_by,
+                             revoke_reason=r.revoke_reason or "")
+
+    def put(self, grant: AutonomyGrant) -> None:
+        t = kernel_autonomy_grants
+        vals = dict(level=str(grant.level.value), granted_by=grant.granted_by, granted_at=grant.granted_at,
+                    expires_at=grant.expires_at, revoked_at=grant.revoked_at, revoked_by=grant.revoked_by,
+                    revoke_reason=grant.revoke_reason)
+        with self._tx() as s:
+            ins = _insert(s, t).values(agent_id=grant.agent_id, agent_version=grant.version, row_version=1, **vals)
+            s.execute(ins.on_conflict_do_update(index_elements=[t.c.agent_id, t.c.agent_version],
+                                                set_={**vals, "row_version": t.c.row_version + 1}))
+
+
+# --- kill switches -----------------------------------------------------------------------------------------------
+class PgKillSwitchStore(_Base):
+    def _get(self, scope: str, tenant_id: str, scoped: str | None) -> bool:
+        t = kernel_kill_switches
+        with self._tx(scoped) as s:
+            v = s.execute(select(t.c.active).where(t.c.scope == scope, t.c.tenant_id == tenant_id)).scalar()
+        return bool(v)
+
+    def _set(self, scope: str, tenant_id: str, scoped: str | None, on: bool) -> None:
+        t = kernel_kill_switches
+        with self._tx(scoped) as s:
+            ins = _insert(s, t).values(scope=scope, tenant_id=tenant_id, active=bool(on), updated_at=_now())
+            s.execute(ins.on_conflict_do_update(index_elements=[t.c.scope, t.c.tenant_id],
+                                                set_={"active": bool(on), "updated_at": _now()}))
+
+    def is_global(self) -> bool:
+        return self._get(GLOBAL_SCOPE, "", None)
+
+    def set_global(self, on: bool) -> None:
+        self._set(GLOBAL_SCOPE, "", None, on)
+
+    def is_tenant(self, tenant_id: str) -> bool:
+        return self._get(TENANT_SCOPE, str(tenant_id), str(tenant_id))
+
+    def set_tenant(self, tenant_id: str, on: bool) -> None:
+        self._set(TENANT_SCOPE, str(tenant_id), str(tenant_id), on)
+
+
+# --- tool pins (first writer wins) -------------------------------------------------------------------------------
+class PgToolPinStore(_Base):
+    def get(self, tool_name: str) -> str | None:
+        t = kernel_tool_pins
+        with self._tx() as s:
+            return s.execute(select(t.c.definition_hash).where(t.c.tool_name == tool_name)).scalar()
+
+    def put(self, tool_name: str, definition_hash: str) -> None:
+        t = kernel_tool_pins
+        with self._tx() as s:
+            s.execute(_insert(s, t).values(tool_name=tool_name, definition_hash=definition_hash, pinned_at=_now())
+                      .on_conflict_do_nothing(index_elements=[t.c.tool_name]))
+
+
+# --- tenant allow-lists ------------------------------------------------------------------------------------------
+class PgTenantAllowlistStore(_Base):
+    def get(self, tenant_id: str) -> frozenset[str] | None:
+        t = kernel_tenant_allowlists
+        with self._tx(str(tenant_id)) as s:
+            raw = s.execute(select(t.c.tools_json).where(t.c.tenant_id == str(tenant_id))).scalar()
+        return None if raw is None else frozenset(json.loads(raw))
+
+    def put(self, tenant_id: str, tools: frozenset[str]) -> None:
+        t = kernel_tenant_allowlists
+        vals = dict(tools_json=json.dumps(sorted(tools)), updated_at=_now())
+        with self._tx(str(tenant_id)) as s:
+            ins = _insert(s, t).values(tenant_id=str(tenant_id), row_version=1, **vals)
+            s.execute(ins.on_conflict_do_update(index_elements=[t.c.tenant_id],
+                                                set_={**vals, "row_version": t.c.row_version + 1}))
+
+
+class KernelStores:
+    """The five ports on one session factory (pass to AgentKernel / ManifestRegistry / ToolGateway)."""
+
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
+        self.manifests = PgManifestStore(session_factory)
+        self.grants = PgGrantStore(session_factory)
+        self.kill_switches = PgKillSwitchStore(session_factory)
+        self.pins = PgToolPinStore(session_factory)
+        self.allowlists = PgTenantAllowlistStore(session_factory)

@@ -1,0 +1,71 @@
+{
+  "$id": "aurora.agent-contract/v1/VerificationRequest",
+  "additionalProperties": false,
+  "properties": {
+    "approver": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approver"
+    },
+    "policy_version": {
+      "minLength": 1,
+      "title": "Policy Version",
+      "type": "string"
+    },
+    "producer_model_families": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Producer Model Families",
+      "type": "array"
+    },
+    "producer_principals": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Producer Principals",
+      "type": "array"
+    },
+    "producer_recommendations": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Producer Recommendations",
+      "type": "array"
+    },
+    "subject_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Subject Digest",
+      "type": "string"
+    },
+    "subject_kind": {
+      "minLength": 1,
+      "title": "Subject Kind",
+      "type": "string"
+    },
+    "tenant_id": {
+      "minLength": 1,
+      "title": "Tenant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "subject_digest",
+    "subject_kind",
+    "tenant_id",
+    "policy_version",
+    "producer_principals"
+  ],
+  "title": "VerificationRequest",
+  "type": "object"
+}

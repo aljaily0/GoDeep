@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "WorkerIdentity": {
+      "additionalProperties": false,
+      "description": "Who produced a proposal. ``model_family`` feeds verifier-independence checks (None =\nunknown, which makes independence unprovable for any verifier that needs it).",
+      "properties": {
+        "model_family": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Family"
+        },
+        "version": {
+          "default": "0",
+          "maxLength": 50,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "worker_id": {
+          "pattern": "^[a-z][a-z0-9_.\\-]{0,99}$",
+          "title": "Worker Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker_id"
+      ],
+      "title": "WorkerIdentity",
+      "type": "object"
+    }
+  },
+  "$id": "aurora.swe-contract/v1/PatchProposal",
+  "additionalProperties": false,
+  "description": "Untrusted worker output. ``touched_paths`` is the worker's claim; verifiers recompute\nthe real set from the diff and deny on mismatch.",
+  "properties": {
+    "base_tree_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Base Tree Digest",
+      "type": "string"
+    },
+    "diff": {
+      "maxLength": 1000000,
+      "minLength": 1,
+      "title": "Diff",
+      "type": "string"
+    },
+    "diff_sha256": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Diff Sha256",
+      "type": "string"
+    },
+    "order_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Order Id",
+      "type": "string"
+    },
+    "proposal_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Proposal Id",
+      "type": "string"
+    },
+    "provenance": {
+      "const": "external",
+      "default": "external",
+      "title": "Provenance",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "aurora.swe-contract/v1",
+      "default": "aurora.swe-contract/v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "maxLength": 2000,
+      "title": "Summary",
+      "type": "string"
+    },
+    "touched_paths": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Touched Paths",
+      "type": "array"
+    },
+    "worker": {
+      "$ref": "#/$defs/WorkerIdentity"
+    }
+  },
+  "required": [
+    "order_id",
+    "worker",
+    "base_tree_digest",
+    "diff",
+    "diff_sha256"
+  ],
+  "title": "PatchProposal",
+  "type": "object"
+}

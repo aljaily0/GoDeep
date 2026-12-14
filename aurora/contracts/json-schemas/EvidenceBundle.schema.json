@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "EvidenceItem": {
+      "additionalProperties": false,
+      "properties": {
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "digest": {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "provenance": {
+          "default": "deterministic",
+          "enum": [
+            "deterministic",
+            "tool_output"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Summary",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "verifier_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Verifier Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "verifier_id",
+        "verdict",
+        "digest"
+      ],
+      "title": "EvidenceItem",
+      "type": "object"
+    },
+    "LocalizationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped_references": {
+          "default": 0,
+          "title": "Dropped References",
+          "type": "integer"
+        },
+        "method": {
+          "const": "deterministic_traceback",
+          "default": "deterministic_traceback",
+          "title": "Method",
+          "type": "string"
+        },
+        "suspect_files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Suspect Files",
+          "type": "array"
+        },
+        "test_files": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Test Files",
+          "type": "array"
+        }
+      },
+      "title": "LocalizationResult",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "allow",
+        "deny",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "WorkerIdentity": {
+      "additionalProperties": false,
+      "description": "Who produced a proposal. ``model_family`` feeds verifier-independence checks (None =\nunknown, which makes independence unprovable for any verifier that needs it).",
+      "properties": {
+        "model_family": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Family"
+        },
+        "version": {
+          "default": "0",
+          "maxLength": 50,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "worker_id": {
+          "pattern": "^[a-z][a-z0-9_.\\-]{0,99}$",
+          "title": "Worker Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker_id"
+      ],
+      "title": "WorkerIdentity",
+      "type": "object"
+    }
+  },
+  "$id": "aurora.swe-contract/v1/EvidenceBundle",
+  "additionalProperties": false,
+  "properties": {
+    "base_tree_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Base Tree Digest",
+      "type": "string"
+    },
+    "bundle_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Bundle Digest",
+      "type": "string"
+    },
+    "bundle_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Bundle Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "items": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvidenceItem"
+      },
+      "title": "Items",
+      "type": "array"
+    },
+    "localization": {
+      "$ref": "#/$defs/LocalizationResult"
+    },
+    "order_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Order Id",
+      "type": "string"
+    },
+    "proposal_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Proposal Digest",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "aurora.swe-contract/v1",
+      "default": "aurora.swe-contract/v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tenant_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "worker": {
+      "$ref": "#/$defs/WorkerIdentity"
+    }
+  },
+  "required": [
+    "order_id",
+    "tenant_id",
+    "base_tree_digest",
+    "proposal_digest",
+    "worker",
+    "localization",
+    "bundle_digest"
+  ],
+  "title": "EvidenceBundle",
+  "type": "object"
+}

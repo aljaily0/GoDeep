@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.local
+.next/
+node_modules/
+.pytest_cache/
+*.egg-info/
+scratch_env.sh
+# Database backup and WAL archive data (keep only the directory marker)
+backups/aurora-ha/*
+backups/wal-archive/*
+!backups/wal-archive/.gitkeep

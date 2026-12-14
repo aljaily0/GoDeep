@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "AutonomyLevel": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "title": "AutonomyLevel",
+      "type": "string"
+    }
+  },
+  "$id": "aurora.agent-contract/v1/ProposedAction",
+  "additionalProperties": false,
+  "properties": {
+    "action_type": {
+      "minLength": 1,
+      "title": "Action Type",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "required_autonomy": {
+      "$ref": "#/$defs/AutonomyLevel",
+      "default": "L0"
+    },
+    "requires_approval": {
+      "default": true,
+      "title": "Requires Approval",
+      "type": "boolean"
+    },
+    "target": {
+      "default": "",
+      "title": "Target",
+      "type": "string"
+    }
+  },
+  "required": [
+    "action_type"
+  ],
+  "title": "ProposedAction",
+  "type": "object"
+}

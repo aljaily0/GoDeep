@@ -1,0 +1,35 @@
+{
+  "policy_version": "1.1.0",
+  "default": "deny",
+  "required_checks": [
+    "static_analysis",
+    "tests",
+    "dependency_scan",
+    "security_scan",
+    "architecture_policy",
+    "artifact_integrity"
+  ],
+  "require_signature_verification": true,
+  "human_approval_required_for": [
+    "governance_changes",
+    "security_policy_changes",
+    "authentication_architecture_changes",
+    "destructive_database_migrations",
+    "verification_infrastructure_changes",
+    "signing_trust_anchor_changes",
+    "production_access_control_changes",
+    "staging_deployment",
+    "production_deployment"
+  ],
+  "execution_policy": {
+    "mode": "container",
+    "network": "none",
+    "read_only_root_filesystem": true,
+    "drop_all_capabilities": true,
+    "no_new_privileges": true,
+    "non_root_uid": 65532,
+    "max_processes": 128,
+    "approval_binding": ["artifact_digest", "action", "approver", "approved_at", "expires_at"],
+    "default_on_missing_approval": "deny"
+  }
+}

@@ -1,0 +1,575 @@
+"""Enterprise core services: tenant context, hash-chained audit, outbox, idempotency, cursors."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import threading
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from fastapi import Depends, Request
+from sqlalchemy import delete, event, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.db import get_db
+from app.iam import authorize
+from app.models import (
+    Company, EnterpriseApproval, EnterpriseAuditEvent, EnterpriseAuditHead, IdempotencyRecord, Membership,
+    OutboxEvent, User, now_utc,
+)
+from app.problem import ProblemError, get_correlation_id
+
+GENESIS_HASH = "0" * 64
+MAX_CURSOR_VALUE = 2**31 - 1  # offsets/ids beyond this (or negative) break PostgreSQL; reject as 400
+CURRENT_POLICY_VERSION = "iam.v1"
+
+
+# --- tenant context -----------------------------------------------------------
+@dataclass(frozen=True)
+class TenantContext:
+    organization_id: int
+    user: User
+    role: str
+    db: Session
+
+    def require(self, permission: str, resource_organization_id: int | None = None) -> None:
+        """RBAC check via app.iam.authorize; resource_organization_id is the ABAC hook."""
+        decision = authorize(
+            role=self.role, permission=permission,
+            membership_company_id=self.organization_id, requested_company_id=self.organization_id,
+            resource_company_id=resource_organization_id,
+        )
+        if not decision.allowed:
+            raise ProblemError(403, "permission_denied", f"Missing permission: {permission}")
+
+
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+RLS_SETTING = "app.current_org_id"
+
+
+def set_rls_org(db: Session, organization_id: int) -> None:
+    """Scope this session to one organization for PostgreSQL RLS (see migration 0024).
+
+    The setting is transaction-local (set_config(..., true)), so it is re-applied at every transaction start
+    through the after_begin listener below; no value can leak to another request via the connection pool.
+    """
+    db.info["rls_org_id"] = str(organization_id)
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT set_config(:k, :v, true)"), {"k": RLS_SETTING, "v": str(organization_id)})
+
+
+@event.listens_for(Session, "after_begin")
+def _apply_rls_org(session, transaction, connection):
+    org = session.info.get("rls_org_id")
+    if org and connection.dialect.name == "postgresql":
+        connection.execute(text("SELECT set_config(:k, :v, true)"), {"k": RLS_SETTING, "v": org})
+
+
+def resolve_tenant(db: Session, organization_id: int, user: User) -> TenantContext:
+    """Non-members get 404 (existence of other tenants is not disclosed)."""
+    membership = db.query(Membership).filter_by(company_id=organization_id, user_id=user.id).first()
+    if membership is None or db.get(Company, organization_id) is None:
+        raise ProblemError(404, "organization_not_found", "Organization not found")
+    set_rls_org(db, organization_id)
+    return TenantContext(organization_id, user, membership.role, db)
+
+
+def build_tenant_dependencies(current_user):
+    """Return (tenant, require_permission) FastAPI dependency factories bound to the app's auth dependency.
+
+    require_permission(p) resolves the tenant (non-member -> 404, not audited: outsiders must not be able to write
+    into another organization's chain), evaluates app.iam.authorize, appends an `authz.allow` / `authz.deny`
+    event to the hash-chained audit and commits it, then returns the TenantContext or raises 403.
+    """
+    def tenant(organization_id: int, user=Depends(current_user), db: Session = Depends(get_db)) -> TenantContext:
+        return resolve_tenant(db, organization_id, user)
+
+    def require_permission(permission: str):
+        def dependency(request: Request, ctx: TenantContext = Depends(tenant)) -> TenantContext:
+            decision = authorize(
+                role=ctx.role, permission=permission, membership_company_id=ctx.organization_id,
+                requested_company_id=ctx.organization_id)
+            # Allowed READS are not chained (I2B-4/B8: polling must not grow the chain or take the org lock);
+            # every denial and every allowed write/state-changing request is.
+            if not decision.allowed or request.method not in READ_METHODS:
+                append_audit_event(
+                    ctx.db, ctx.organization_id, ctx.user.id, "authz.allow" if decision.allowed else "authz.deny",
+                    "permission", permission,
+                    {"permission": permission, "reason": decision.reason, "role": ctx.role,
+                     "method": request.method, "path": request.url.path})
+                ctx.db.commit()
+            if not decision.allowed:
+                raise ProblemError(403, "permission_denied", f"Missing permission: {permission}")
+            return ctx
+        return dependency
+
+    return tenant, require_permission
+
+
+# --- audit chain --------------------------------------------------------------
+def _ts(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def compute_event_hash(e: EnterpriseAuditEvent) -> str:
+    canonical = json.dumps({
+        "id": e.id, "organization_id": e.organization_id, "seq": e.seq, "actor_user_id": e.actor_user_id,
+        "action": e.action, "target_type": e.target_type, "target_id": e.target_id, "details": e.details,
+        "correlation_id": e.correlation_id, "occurred_at": _ts(e.occurred_at), "prev_hash": e.prev_hash,
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _load_head(db: Session, organization_id: int):
+    # populate_existing: with expire_on_commit=False the identity map may hold a stale head.
+    return db.execute(select(EnterpriseAuditHead).where(EnterpriseAuditHead.organization_id == organization_id)
+                      .execution_options(populate_existing=True)).scalar_one_or_none()
+
+
+def append_audit_event(db: Session, organization_id: int, actor_user_id: int | None, action: str,
+                       target_type: str, target_id, details: dict | None = None) -> EnterpriseAuditEvent:
+    """Append to the org chain inside the caller's transaction (caller commits)."""
+    # Serialize chain heads per organization on PostgreSQL (no-op on SQLite). key_share=True renders
+    # FOR NO KEY UPDATE: still self-conflicting (serialises writers) but NOT blocked by the FOR KEY SHARE lock that
+    # every FK insert (e.g. an approval row) holds on the company row, which with FOR UPDATE could deadlock.
+    db.execute(select(Company.id).where(Company.id == organization_id).with_for_update(key_share=True))
+    last = db.execute(
+        select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == organization_id)
+        .order_by(EnterpriseAuditEvent.seq.desc()).limit(1)
+    ).scalar_one_or_none()
+    row = EnterpriseAuditEvent(
+        id=str(uuid.uuid4()), organization_id=organization_id, seq=(last.seq + 1) if last else 1,
+        actor_user_id=actor_user_id, action=action, target_type=target_type, target_id=str(target_id),
+        details=json.dumps(details or {}, sort_keys=True, ensure_ascii=False, default=str),
+        correlation_id=get_correlation_id(), occurred_at=now_utc(),
+        prev_hash=last.event_hash if last else GENESIS_HASH, event_hash="",
+    )
+    row.event_hash = compute_event_hash(row)
+    db.add(row)
+    head = _load_head(db, organization_id)
+    if head is None:
+        db.add(EnterpriseAuditHead(organization_id=organization_id, seq=row.seq, event_hash=row.event_hash,
+                                   updated_at=now_utc()))
+    else:
+        head.seq, head.event_hash, head.updated_at = row.seq, row.event_hash, now_utc()
+    db.flush()
+    return row
+
+
+def verify_audit_chain(db: Session, organization_id: int) -> dict:
+    """Recompute the chain (streamed, constant memory) and compare its tail with the separately stored head.
+
+    Detects edits, reordering, middle deletions and tail truncation. NOT tamper-proof against someone who can
+    rewrite both tables (hash is unkeyed SHA-256; external anchoring/HMAC is future work).
+    """
+    stream = db.execute(
+        select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == organization_id)
+        .order_by(EnterpriseAuditEvent.seq).execution_options(yield_per=500))
+    prev, expected_seq, checked = GENESIS_HASH, 1, 0
+    for (row,) in stream:
+        if row.seq != expected_seq or row.prev_hash != prev or row.event_hash != compute_event_hash(row):
+            return {"valid": False, "checked": checked, "first_invalid_seq": row.seq}
+        prev, expected_seq, checked = row.event_hash, expected_seq + 1, checked + 1
+    head = _load_head(db, organization_id)
+    if head is None:
+        ok = checked == 0
+    else:
+        ok = head.seq == checked and head.event_hash == prev
+    if not ok:
+        return {"valid": False, "checked": checked, "first_invalid_seq": checked + 1, "reason": "head_mismatch"}
+    return {"valid": True, "checked": checked, "first_invalid_seq": None}
+
+
+@event.listens_for(EnterpriseAuditEvent, "before_update")
+def _audit_no_update(mapper, connection, target):
+    raise ProblemError(500, "audit_immutable", "Audit events are append-only")
+
+
+@event.listens_for(EnterpriseAuditEvent, "before_delete")
+def _audit_no_delete(mapper, connection, target):
+    raise ProblemError(500, "audit_immutable", "Audit events are append-only")
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _audit_no_bulk_dml(state):
+    """Block Query.delete()/update() and session.execute(update/delete(EnterpriseAuditEvent))."""
+    if (state.is_update or state.is_delete) and any(
+            m.class_ is EnterpriseAuditEvent for m in state.all_mappers):
+        raise ProblemError(500, "audit_immutable", "Audit events are append-only")
+
+
+# --- outbox -------------------------------------------------------------------
+_last_outbox_ts: datetime | None = None
+_outbox_ts_lock = threading.Lock()
+
+
+def _monotonic_now() -> datetime:
+    """Strictly increasing per process, so (created_at, id) order equals enqueue order even when the OS clock
+    resolution (Windows ~15ms) would give equal timestamps and a random uuid would decide."""
+    global _last_outbox_ts
+    with _outbox_ts_lock:
+        t = now_utc()
+        if _last_outbox_ts is not None and t <= _last_outbox_ts:
+            t = _last_outbox_ts + timedelta(microseconds=1)
+        _last_outbox_ts = t
+        return t
+
+
+def enqueue_outbox_event(db: Session, organization_id: int, event_type: str, aggregate_type: str,
+                         aggregate_id, payload: dict) -> OutboxEvent:
+    """Write a versioned event (e.g. aurora.approval.requested.v1) in the caller's transaction."""
+    if not event_type.startswith("aurora.") or not event_type.rsplit(".", 1)[-1].startswith("v"):
+        raise ValueError("event_type must look like aurora.<domain>.<name>.v<N>")
+    row = OutboxEvent(
+        id=str(uuid.uuid4()), organization_id=organization_id, event_type=event_type,
+        aggregate_type=aggregate_type, aggregate_id=str(aggregate_id),
+        payload=json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str),
+        correlation_id=get_correlation_id(), created_at=_monotonic_now(),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+# --- cursor pagination ----------------------------------------------------------
+def encode_cursor(value: int) -> str:
+    return base64.urlsafe_b64encode(json.dumps({"after": value}).encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str | None) -> int | None:
+    if not cursor:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        value = json.loads(raw)["after"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_CURSOR_VALUE:
+            raise ValueError("cursor out of range")  # also rejects Infinity/NaN/floats/true
+        return value
+    except (ValueError, KeyError, TypeError, OverflowError, json.JSONDecodeError):
+        raise ProblemError(400, "invalid_cursor", "Cursor is malformed")
+
+
+# --- idempotency ----------------------------------------------------------------
+def request_fingerprint(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def idempotency_lookup(db: Session, ctx: TenantContext, scope: str, key: str, fingerprint: str):
+    """Return (status, body) of a stored response, None if the key is new; 422 on key reuse with other payload."""
+    rec = db.query(IdempotencyRecord).filter_by(
+        organization_id=ctx.organization_id, user_id=ctx.user.id, scope=scope, key=key).first()
+    if rec is None:
+        return None
+    if rec.request_hash != fingerprint:
+        raise ProblemError(422, "idempotency_key_reuse", "Idempotency-Key was already used with a different request")
+    return rec.response_status, json.loads(rec.response_body)
+
+
+def idempotency_store(db: Session, ctx: TenantContext, scope: str, key: str, fingerprint: str,
+                      status: int, body: dict) -> None:
+    db.add(IdempotencyRecord(organization_id=ctx.organization_id, user_id=ctx.user.id, scope=scope, key=key,
+                             request_hash=fingerprint, response_status=status,
+                             response_body=json.dumps(body, default=str)))
+
+
+IDEMPOTENCY_PENDING = 0                       # response_status of a reserved, not yet completed key
+IDEMPOTENCY_PENDING_TTL = timedelta(minutes=15)   # a reservation older than this is a crashed request: take over
+
+
+def idempotency_reserve(db: Session, ctx: TenantContext, scope: str, key: str, fingerprint: str):
+    """Reserve the key BEFORE any side effect and commit it (I3B-3). Returns None when the caller now owns the
+    reservation (must `idempotency_complete` or `idempotency_release`), or (status, body) of a stored response.
+    409 `idempotency_in_progress` while another live request holds it; 422 on key reuse with another payload."""
+    for _ in range(3):
+        rec = db.query(IdempotencyRecord).filter_by(
+            organization_id=ctx.organization_id, user_id=ctx.user.id, scope=scope, key=key).first()
+        if rec is None:
+            db.add(IdempotencyRecord(organization_id=ctx.organization_id, user_id=ctx.user.id, scope=scope, key=key,
+                                     request_hash=fingerprint, response_status=IDEMPOTENCY_PENDING,
+                                     response_body="{}"))
+            try:
+                db.commit()
+                return None
+            except IntegrityError:        # a concurrent request reserved it first: re-read
+                db.rollback()
+                continue
+        if rec.request_hash != fingerprint:
+            raise ProblemError(422, "idempotency_key_reuse", "Idempotency-Key was already used with a different request")
+        if rec.response_status != IDEMPOTENCY_PENDING:
+            return rec.response_status, json.loads(rec.response_body)
+        if _aware(rec.created_at) <= now_utc() - IDEMPOTENCY_PENDING_TTL:   # stale: compare-and-swap takeover
+            res = db.execute(update(IdempotencyRecord).where(
+                IdempotencyRecord.id == rec.id, IdempotencyRecord.response_status == IDEMPOTENCY_PENDING,
+                IdempotencyRecord.created_at == rec.created_at).values(created_at=now_utc())
+                .execution_options(synchronize_session=False))
+            db.commit()
+            if res.rowcount == 1:
+                return None
+            continue
+        raise ProblemError(409, "idempotency_in_progress", "A request with this Idempotency-Key is in progress")
+    raise ProblemError(409, "idempotency_in_progress", "A request with this Idempotency-Key is in progress")
+
+
+def idempotency_complete(db: Session, ctx: TenantContext, scope: str, key: str, status: int, body: dict) -> None:
+    """Store the response on the reservation (in the caller's transaction, committed with the run's rows)."""
+    db.execute(update(IdempotencyRecord).where(
+        IdempotencyRecord.organization_id == ctx.organization_id, IdempotencyRecord.user_id == ctx.user.id,
+        IdempotencyRecord.scope == scope, IdempotencyRecord.key == key).values(
+        response_status=status, response_body=json.dumps(body, default=str))
+        .execution_options(synchronize_session=False))
+
+
+def idempotency_release(db: Session, ctx: TenantContext, scope: str, key: str) -> None:
+    """Drop a reservation that produced no stored response (refused/failed before running); caller commits."""
+    db.execute(delete(IdempotencyRecord).where(
+        IdempotencyRecord.organization_id == ctx.organization_id, IdempotencyRecord.user_id == ctx.user.id,
+        IdempotencyRecord.scope == scope, IdempotencyRecord.key == key,
+        IdempotencyRecord.response_status == IDEMPOTENCY_PENDING).execution_options(synchronize_session=False))
+
+
+def purge_expired_idempotency(db: Session, older_than_days: int = 7) -> int:
+    """TTL cleanup for idempotency records (call from a periodic job)."""
+    cutoff = now_utc() - timedelta(days=older_than_days)
+    result = db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.created_at < cutoff))
+    db.commit()
+    return result.rowcount or 0
+
+
+# --- approval consumption ---------------------------------------------------------
+# operations consumed only by their dedicated endpoint (the generic /approvals/{id}/consume refuses them, I3B-2)
+RESERVED_OPERATION_PREFIXES = ("agent.result.",)
+BINDING_FIELDS = ("operation", "target_type", "target_id", "artifact_digest", "policy_version")
+DEFAULT_APPROVAL_TTL = timedelta(hours=24)
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def check_approval_usable(row: EnterpriseApproval, binding: dict, now: datetime | None = None) -> str | None:
+    """Return None if the approval may be used for exactly `binding`, else a machine-readable reason."""
+    now = now or now_utc()
+    if row.status != "granted":
+        return "not_granted"
+    if row.consumed_at is not None:
+        return "already_consumed"
+    if row.expires_at is None or _aware(row.expires_at) <= now:   # NULL (pre-increment-2 rows) = expired
+        return "expired"
+    if any(binding.get(f) != getattr(row, f) for f in BINDING_FIELDS):
+        return "binding_mismatch"
+    if row.policy_version != CURRENT_POLICY_VERSION:
+        return "policy_version_stale"
+    return None
+
+
+def verify_approval(db: Session, organization_id: int, approval_id: str, binding: dict) -> str | None:
+    """Read-only check (no consumption). Returns None when usable, else the reason."""
+    row = db.get(EnterpriseApproval, approval_id)
+    if row is None or row.organization_id != organization_id:
+        return "not_found"
+    return check_approval_usable(row, binding)
+
+
+def consume_approval(db: Session, organization_id: int, actor_user_id: int, approval_id: str, binding: dict):
+    """Atomically use a granted approval exactly once for exactly this binding.
+
+    Locks the row, re-checks status/expiry/consumption/binding/policy version at USE time, marks it consumed,
+    audits and emits aurora.approval.consumed.v1 in the caller's transaction (caller commits). On refusal the
+    denial is audited and committed, then ProblemError 409 is raised.
+    """
+    row = db.execute(select(EnterpriseApproval).where(
+        EnterpriseApproval.id == approval_id, EnterpriseApproval.organization_id == organization_id)
+        .with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+    if row is None:
+        raise ProblemError(404, "approval_not_found", "Approval not found")
+    reason = check_approval_usable(row, binding)
+    if reason:
+        append_audit_event(db, organization_id, actor_user_id, "approval.consume_denied", "approval", row.id,
+                           {"reason": reason})
+        db.commit()
+        raise ProblemError(409, f"approval_{reason}", f"Approval cannot be used: {reason}")
+    row.consumed_at, row.consumed_by = now_utc(), actor_user_id
+    append_audit_event(db, organization_id, actor_user_id, "approval.consumed", "approval", row.id,
+                       {k: getattr(row, k) for k in BINDING_FIELDS})
+    enqueue_outbox_event(db, organization_id, "aurora.approval.consumed.v1", "approval", row.id,
+                         {"id": row.id, **{k: getattr(row, k) for k in BINDING_FIELDS}})
+    db.flush()
+    return row
+
+
+# --- outbox relay -----------------------------------------------------------------
+RELAY_LOCK_KEY = 0x41555231  # 'AUR1': at most one relay publishes at a time (cluster-wide) on PostgreSQL
+
+
+RELAY_MAX_ATTEMPTS = 5   # poison events (non-transient publish errors) are dead-lettered after this many tries
+_TRANSIENT_NAMES = {"ConnectionError", "TimeoutError", "BusyLoadingError", "ReadOnlyError", "ClusterDownError",
+                    "MasterDownError", "TryAgainError"}
+
+
+def _is_transient_publish_error(exc: BaseException) -> bool:
+    """Redis outages affect every event: they must not count against (or dead-letter) the head of the queue."""
+    return isinstance(exc, (ConnectionError, TimeoutError, OSError)) or type(exc).__name__ in _TRANSIENT_NAMES
+
+
+def _record_relay_failure(db: Session, event_id: str, exc: BaseException) -> bool:
+    """Count a poison failure on the event; dead-letter it (skipped by the relay, kept for operators) at the limit."""
+    db.execute(update(OutboxEvent).where(OutboxEvent.id == event_id).values(
+        attempts=OutboxEvent.attempts + 1, last_error=type(exc).__name__[:200]).execution_options(synchronize_session=False))
+    attempts = db.execute(select(OutboxEvent.attempts).where(OutboxEvent.id == event_id)).scalar() or 0
+    dead = attempts >= RELAY_MAX_ATTEMPTS
+    if dead:
+        db.execute(update(OutboxEvent).where(OutboxEvent.id == event_id).values(dead_lettered_at=now_utc())
+                   .execution_options(synchronize_session=False))
+    db.commit()
+    if dead:
+        import logging
+        logging.getLogger("ai_business_os.outbox").error(
+            "outbox event %s dead-lettered after %d failed publishes (%s)", event_id, attempts, type(exc).__name__)
+    return dead
+
+
+def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream: str | None = None) -> int:
+    """Publish unpublished outbox_events to the Redis events stream (distributed_runtime.EVENT_STREAM), in order.
+
+    Ordering (I2B-5, I3B-5): a single PostgreSQL session-level advisory lock (held on a dedicated connection) lets
+    only one relay publish at a time. Order is the DATABASE sequence `seq` (assigned at insert, so no cross-host
+    clock skew), with (created_at, id) as the tiebreak/fallback where there is no sequence (SQLite tests). The lock
+    connection is probed before every publish (I3B-4): if it died, PostgreSQL has released the lock and this relay
+    stops instead of racing a second publisher; on any unlock failure the connection is invalidated, never returned
+    to the pool holding the lock. A non-transient publish failure counts against the event and after
+    RELAY_MAX_ATTEMPTS it is dead-lettered (`dead_lettered_at`) so one poison event cannot block every tenant;
+    transient (connection/timeout) errors never count. No row locks or open transaction are held during Redis I/O.
+    Delivery is at-least-once; consumers dedupe on `event_id`. Run unscoped (no RLS org context).
+    """
+    from app.distributed_runtime import EVENT_STREAM
+    bind = db.get_bind()
+    lock_conn = None
+    try:
+        if bind.dialect.name == "postgresql":
+            lock_conn = bind.connect()
+            got = lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": RELAY_LOCK_KEY}).scalar()
+            lock_conn.commit()
+            if not got:
+                return 0
+        rows = db.execute(select(OutboxEvent).where(OutboxEvent.published_at.is_(None),
+                                                    OutboxEvent.dead_lettered_at.is_(None))
+                          .order_by(OutboxEvent.seq, OutboxEvent.created_at, OutboxEvent.id).limit(limit)
+                          ).scalars().all()
+        batch = [(r.id, {
+            "event_id": r.id, "event_type": r.event_type, "organization_id": str(r.organization_id),
+            "aggregate_type": r.aggregate_type, "aggregate_id": r.aggregate_id,
+            "correlation_id": r.correlation_id, "payload": r.payload}) for r in rows]
+        db.commit()  # end the read transaction: nothing is held during network I/O
+        done: list[str] = []
+        try:
+            for event_id, fields in batch:
+                if lock_conn is not None:   # raises if the lock connection died: the lock is gone, stop publishing
+                    lock_conn.execute(text("SELECT 1"))
+                    lock_conn.commit()
+                try:
+                    redis_client.xadd(stream or EVENT_STREAM, fields)
+                except Exception as exc:
+                    if _is_transient_publish_error(exc):
+                        raise
+                    if _record_relay_failure(db, event_id, exc):
+                        continue            # dead-lettered: move on to the next event
+                    raise
+                done.append(event_id)
+        finally:
+            if done:
+                db.execute(update(OutboxEvent).where(OutboxEvent.id.in_(done)).values(published_at=now_utc())
+                           .execution_options(synchronize_session=False))
+                db.commit()
+        return len(done)
+    finally:
+        if lock_conn is not None:
+            try:
+                lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": RELAY_LOCK_KEY})
+                lock_conn.commit()
+            except Exception:
+                import logging
+                logging.getLogger("ai_business_os.outbox").warning("relay lock release failed; discarding connection",
+                                                                   exc_info=True)
+                try:
+                    lock_conn.invalidate()     # closes the DBAPI connection: PostgreSQL drops its session locks
+                except Exception:
+                    pass
+            finally:
+                lock_conn.close()
+
+
+# --- RLS deployment check (I2B-1) -------------------------------------------------
+def rls_role_problems(connection) -> list[str]:
+    """Reasons the current DB role would bypass Row-Level Security ([] = enforced or not PostgreSQL)."""
+    if connection.dialect.name != "postgresql":
+        return []
+    row = connection.execute(text(
+        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")).first()
+    if row is None:
+        return ["role_unknown"]
+    return [name for flag, name in ((row[0], "superuser"), (row[1], "bypassrls")) if flag]
+
+
+RELAXED_ENVIRONMENTS = frozenset({"test", "development", "dev", "local"})
+RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "enterprise_approvals", "outbox_events",
+                        "idempotency_records", "tasks", "kernel_agent_executions", "kernel_kill_switches",
+                        "kernel_tenant_allowlists")
+
+
+def is_strict_environment(environment: str | None) -> bool:
+    """Fail closed (I3B-6): only an explicit allow-list is relaxed; 'staging', 'live', 'prd', ' production',
+    an empty or unknown value are all treated as production."""
+    return (environment or "").strip().lower() not in RELAXED_ENVIRONMENTS
+
+
+def rls_policy_problems(connection) -> list[str]:
+    """Tables where RLS is not enabled+forced or the tenant_isolation policy is missing (PostgreSQL only)."""
+    if connection.dialect.name != "postgresql":
+        return []
+    rows = {r[0]: (r[1], r[2]) for r in connection.execute(text(
+        "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = ANY(:t)"),
+        {"t": list(RLS_PROTECTED_TABLES)})}
+    with_policy = {r[0] for r in connection.execute(text(
+        "SELECT tablename FROM pg_policies WHERE schemaname = current_schema() AND policyname = 'tenant_isolation' "
+        "AND tablename = ANY(:t)"), {"t": list(RLS_PROTECTED_TABLES)})}
+    problems = []
+    for table in RLS_PROTECTED_TABLES:
+        if table not in rows:
+            problems.append(f"rls_table_missing:{table}")
+        elif not (rows[table][0] and rows[table][1]):
+            problems.append(f"rls_not_forced:{table}")
+        elif table not in with_policy:
+            problems.append(f"rls_policy_missing:{table}")
+    return problems
+
+
+def enforce_rls_role(engine, environment: str, logger=None) -> list[str]:
+    """Startup check. Outside the relaxed environments (test/development/dev/local) it FAILS CLOSED: refuses to start
+    when the role bypasses RLS, when RLS/policies are missing on a protected table, or when the check itself cannot
+    complete (database unreachable). In relaxed environments it only warns."""
+    import logging
+    log = logger or logging.getLogger("ai_business_os.rls")
+    strict = is_strict_environment(environment)
+    try:
+        with engine.connect() as conn:
+            problems = rls_role_problems(conn) + rls_policy_problems(conn)
+    except Exception as exc:
+        if strict:
+            raise RuntimeError("Could not verify the database role / Row-Level Security at startup; refusing to "
+                               "start (fail closed)") from exc
+        log.warning("Could not verify the database role for Row-Level Security", exc_info=True)
+        return []
+    if problems:
+        msg = ("Row-Level Security is not enforced (%s): tenant isolation relies on application code only. "
+               "Run the app as a NOSUPERUSER NOBYPASSRLS role and migrations as a separate owner role."
+               % ", ".join(problems))
+        if strict:
+            raise RuntimeError(msg)
+        log.warning(msg)
+    return problems

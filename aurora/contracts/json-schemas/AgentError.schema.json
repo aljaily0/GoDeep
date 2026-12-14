@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "FailureMode": {
+      "description": "MAST-inspired failure taxonomy (Cemri et al. 2025, 14 modes in 3 classes), plus AURORA\nmodes for failures MAST does not model (guard refusals, budgets, crashes). Labels for\npost-mortems and eval regression sets; the guard only sets the AURORA modes it can\ndetermine mechanically - MAST modes require a judge/human and are never auto-assigned.",
+      "enum": [
+        "fm_1_1_disobey_task_specification",
+        "fm_1_2_disobey_role_specification",
+        "fm_1_3_step_repetition",
+        "fm_1_4_loss_of_conversation_history",
+        "fm_1_5_unaware_of_termination_conditions",
+        "fm_2_1_conversation_reset",
+        "fm_2_2_fail_to_ask_for_clarification",
+        "fm_2_3_task_derailment",
+        "fm_2_4_information_withholding",
+        "fm_2_5_ignored_other_agent_input",
+        "fm_2_6_reasoning_action_mismatch",
+        "fm_3_1_premature_termination",
+        "fm_3_2_no_or_incomplete_verification",
+        "fm_3_3_incorrect_verification",
+        "aur_policy_violation",
+        "aur_injection_blocked",
+        "aur_resource_exhausted",
+        "aur_runtime_error",
+        "aur_unclassified"
+      ],
+      "title": "FailureMode",
+      "type": "string"
+    }
+  },
+  "$id": "aurora.agent-contract/v1/AgentError",
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "minLength": 1,
+      "title": "Code",
+      "type": "string"
+    },
+    "failure_mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FailureMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "message": {
+      "default": "",
+      "title": "Message",
+      "type": "string"
+    },
+    "retryable": {
+      "default": false,
+      "title": "Retryable",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "code"
+  ],
+  "title": "AgentError",
+  "type": "object"
+}

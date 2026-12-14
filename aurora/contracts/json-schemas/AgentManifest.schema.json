@@ -1,0 +1,325 @@
+{
+  "$defs": {
+    "AgentCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "input_schema": {
+          "additionalProperties": true,
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "additionalProperties": true,
+          "title": "Output Schema",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AgentCapability",
+      "type": "object"
+    },
+    "AutonomyLevel": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "title": "AutonomyLevel",
+      "type": "string"
+    },
+    "EvaluationCriteria": {
+      "additionalProperties": false,
+      "properties": {
+        "metrics": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Metrics",
+          "type": "array"
+        },
+        "min_pass_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min Pass Rate",
+          "type": "number"
+        }
+      },
+      "title": "EvaluationCriteria",
+      "type": "object"
+    },
+    "ExecutionEnvironment": {
+      "additionalProperties": false,
+      "properties": {
+        "isolation": {
+          "default": "container",
+          "enum": [
+            "none",
+            "process",
+            "container"
+          ],
+          "title": "Isolation",
+          "type": "string"
+        },
+        "runtime": {
+          "default": "python",
+          "title": "Runtime",
+          "type": "string"
+        }
+      },
+      "title": "ExecutionEnvironment",
+      "type": "object"
+    },
+    "ExecutionLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "cost_budget": {
+          "default": 1.0,
+          "minimum": 0,
+          "title": "Cost Budget",
+          "type": "number"
+        },
+        "max_depth": {
+          "default": 3,
+          "maximum": 32,
+          "minimum": 0,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_steps": {
+          "default": 50,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 86400,
+          "title": "Timeout Seconds",
+          "type": "number"
+        }
+      },
+      "title": "ExecutionLimits",
+      "type": "object"
+    },
+    "ModelRequirements": {
+      "additionalProperties": false,
+      "properties": {
+        "min_context_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Context Tokens",
+          "type": "integer"
+        },
+        "model_family": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Family"
+        },
+        "required_features": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Features",
+          "type": "array"
+        }
+      },
+      "title": "ModelRequirements",
+      "type": "object"
+    },
+    "SecurityPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "data_classification": {
+          "default": "internal",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "title": "Data Classification",
+          "type": "string"
+        },
+        "network_access": {
+          "default": false,
+          "title": "Network Access",
+          "type": "boolean"
+        },
+        "policy_version": {
+          "default": "policy/v1",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "secret_access": {
+          "default": false,
+          "title": "Secret Access",
+          "type": "boolean"
+        }
+      },
+      "title": "SecurityPolicy",
+      "type": "object"
+    },
+    "VersionHistoryEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "changed_at": {
+          "format": "date-time",
+          "title": "Changed At",
+          "type": "string"
+        },
+        "changed_by": {
+          "default": "unknown",
+          "title": "Changed By",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "version": {
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "VersionHistoryEntry",
+      "type": "object"
+    }
+  },
+  "$id": "aurora.agent-contract/v1/AgentManifest",
+  "additionalProperties": false,
+  "properties": {
+    "autonomy_level": {
+      "$ref": "#/$defs/AutonomyLevel",
+      "default": "L0"
+    },
+    "capabilities": {
+      "items": {
+        "$ref": "#/$defs/AgentCapability"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "domain": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Domain",
+      "type": "string"
+    },
+    "evaluation_criteria": {
+      "$ref": "#/$defs/EvaluationCriteria"
+    },
+    "execution_environment": {
+      "$ref": "#/$defs/ExecutionEnvironment"
+    },
+    "id": {
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_\\-]*$",
+      "title": "Id",
+      "type": "string"
+    },
+    "input_schema": {
+      "additionalProperties": true,
+      "title": "Input Schema",
+      "type": "object"
+    },
+    "max_autonomy_level": {
+      "$ref": "#/$defs/AutonomyLevel",
+      "default": "L2"
+    },
+    "model_requirements": {
+      "$ref": "#/$defs/ModelRequirements"
+    },
+    "name": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "output_schema": {
+      "additionalProperties": true,
+      "title": "Output Schema",
+      "type": "object"
+    },
+    "resource_limits": {
+      "$ref": "#/$defs/ExecutionLimits"
+    },
+    "schema_version": {
+      "const": "aurora.agent-contract/v1",
+      "default": "aurora.agent-contract/v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "security_policy": {
+      "$ref": "#/$defs/SecurityPolicy"
+    },
+    "timeout_seconds": {
+      "default": 300.0,
+      "exclusiveMinimum": 0,
+      "title": "Timeout Seconds",
+      "type": "number"
+    },
+    "tool_permissions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tool Permissions",
+      "type": "array"
+    },
+    "version": {
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "title": "Version",
+      "type": "string"
+    },
+    "version_history": {
+      "items": {
+        "$ref": "#/$defs/VersionHistoryEntry"
+      },
+      "title": "Version History",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "version",
+    "domain"
+  ],
+  "title": "AgentManifest",
+  "type": "object"
+}

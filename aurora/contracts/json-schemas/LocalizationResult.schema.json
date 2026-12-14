@@ -1,0 +1,35 @@
+{
+  "$id": "aurora.swe-contract/v1/LocalizationResult",
+  "additionalProperties": false,
+  "properties": {
+    "dropped_references": {
+      "default": 0,
+      "title": "Dropped References",
+      "type": "integer"
+    },
+    "method": {
+      "const": "deterministic_traceback",
+      "default": "deterministic_traceback",
+      "title": "Method",
+      "type": "string"
+    },
+    "suspect_files": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Suspect Files",
+      "type": "array"
+    },
+    "test_files": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Test Files",
+      "type": "array"
+    }
+  },
+  "title": "LocalizationResult",
+  "type": "object"
+}

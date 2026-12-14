@@ -1,0 +1,39 @@
+{
+  "$defs": {
+    "Verdict": {
+      "enum": [
+        "allow",
+        "deny",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "$id": "aurora.agent-contract/v1/VerifierResult",
+  "additionalProperties": false,
+  "properties": {
+    "reasons": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Reasons",
+      "type": "array"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
+    },
+    "verifier_id": {
+      "minLength": 1,
+      "title": "Verifier Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "verifier_id",
+    "verdict"
+  ],
+  "title": "VerifierResult",
+  "type": "object"
+}

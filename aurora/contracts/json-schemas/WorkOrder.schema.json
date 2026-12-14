@@ -1,0 +1,161 @@
+{
+  "$defs": {
+    "AutonomyLevel": {
+      "enum": [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "title": "AutonomyLevel",
+      "type": "string"
+    },
+    "PatchScope": {
+      "additionalProperties": false,
+      "description": "What a patch may touch. ``allowed_paths`` are fnmatch globs over posix-style relative\npaths (``*`` also matches ``/``). CI / secret / policy / VCS paths are never allowed,\nwhatever the globs say.",
+      "properties": {
+        "allow_dependency_changes": {
+          "default": false,
+          "title": "Allow Dependency Changes",
+          "type": "boolean"
+        },
+        "allow_test_changes": {
+          "default": false,
+          "title": "Allow Test Changes",
+          "type": "boolean"
+        },
+        "allowed_paths": {
+          "default": [
+            "*"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Allowed Paths",
+          "type": "array"
+        },
+        "max_changed_lines": {
+          "default": 400,
+          "maximum": 20000,
+          "minimum": 1,
+          "title": "Max Changed Lines",
+          "type": "integer"
+        },
+        "max_diff_bytes": {
+          "default": 200000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Max Diff Bytes",
+          "type": "integer"
+        },
+        "max_files": {
+          "default": 10,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Files",
+          "type": "integer"
+        }
+      },
+      "title": "PatchScope",
+      "type": "object"
+    }
+  },
+  "$id": "aurora.swe-contract/v1/WorkOrder",
+  "additionalProperties": false,
+  "properties": {
+    "autonomy_level": {
+      "$ref": "#/$defs/AutonomyLevel",
+      "default": "L1"
+    },
+    "base_tree_digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Base Tree Digest",
+      "type": "string"
+    },
+    "failure_output": {
+      "default": "",
+      "maxLength": 200000,
+      "title": "Failure Output",
+      "type": "string"
+    },
+    "objective": {
+      "default": "",
+      "maxLength": 4000,
+      "title": "Objective",
+      "type": "string"
+    },
+    "order_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Order Id",
+      "type": "string"
+    },
+    "project_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Project Id",
+      "type": "string"
+    },
+    "requested_by": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Requested By",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "aurora.swe-contract/v1",
+      "default": "aurora.swe-contract/v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/$defs/PatchScope"
+    },
+    "task_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Task Id",
+      "type": "string"
+    },
+    "tenant_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Tenant Id",
+      "type": "string"
+    },
+    "test_command": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Test Command",
+      "type": "array"
+    },
+    "test_timeout_seconds": {
+      "default": 120.0,
+      "exclusiveMinimum": 0,
+      "maximum": 3600,
+      "title": "Test Timeout Seconds",
+      "type": "number"
+    },
+    "trace_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Trace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "project_id",
+    "task_id",
+    "trace_id",
+    "requested_by",
+    "base_tree_digest",
+    "test_command"
+  ],
+  "title": "WorkOrder",
+  "type": "object"
+}

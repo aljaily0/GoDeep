@@ -1,0 +1,51 @@
+{
+  "$id": "aurora.swe-contract/v1/PatchScope",
+  "additionalProperties": false,
+  "description": "What a patch may touch. ``allowed_paths`` are fnmatch globs over posix-style relative\npaths (``*`` also matches ``/``). CI / secret / policy / VCS paths are never allowed,\nwhatever the globs say.",
+  "properties": {
+    "allow_dependency_changes": {
+      "default": false,
+      "title": "Allow Dependency Changes",
+      "type": "boolean"
+    },
+    "allow_test_changes": {
+      "default": false,
+      "title": "Allow Test Changes",
+      "type": "boolean"
+    },
+    "allowed_paths": {
+      "default": [
+        "*"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Paths",
+      "type": "array"
+    },
+    "max_changed_lines": {
+      "default": 400,
+      "maximum": 20000,
+      "minimum": 1,
+      "title": "Max Changed Lines",
+      "type": "integer"
+    },
+    "max_diff_bytes": {
+      "default": 200000,
+      "maximum": 1000000,
+      "minimum": 1,
+      "title": "Max Diff Bytes",
+      "type": "integer"
+    },
+    "max_files": {
+      "default": 10,
+      "maximum": 200,
+      "minimum": 1,
+      "title": "Max Files",
+      "type": "integer"
+    }
+  },
+  "title": "PatchScope",
+  "type": "object"
+}

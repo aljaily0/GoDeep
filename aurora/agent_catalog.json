@@ -1,0 +1,261 @@
+{
+  "catalog_version": "1.0.0",
+  "agents": [
+    {
+      "id": "requirements",
+      "version": "0.2.0",
+      "name": "Requirements",
+      "description": "requirements analysis",
+      "domain": "product",
+      "capabilities": [
+        {
+          "name": "requirements_analysis",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "architecture",
+      "version": "0.2.0",
+      "name": "Architecture",
+      "description": "architecture review",
+      "domain": "architecture",
+      "capabilities": [
+        {
+          "name": "architecture_review",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "database",
+      "version": "0.2.0",
+      "name": "Database",
+      "description": "database schema review",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "database_schema_review",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "backend",
+      "version": "0.2.0",
+      "name": "Backend",
+      "description": "backend change plan",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "backend_change_plan",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "frontend",
+      "version": "0.2.0",
+      "name": "Frontend",
+      "description": "frontend change plan",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "frontend_change_plan",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "api_engineering",
+      "version": "0.2.0",
+      "name": "Api Engineering",
+      "description": "api contract validation",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "api_contract_validation",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "infrastructure",
+      "version": "0.2.0",
+      "name": "Infrastructure",
+      "description": "infrastructure plan validation",
+      "domain": "platform",
+      "capabilities": [
+        {
+          "name": "infrastructure_plan_validation",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "integration",
+      "version": "0.2.0",
+      "name": "Integration",
+      "description": "integration contract validation",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "integration_contract_validation",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "refactoring",
+      "version": "0.2.0",
+      "name": "Refactoring",
+      "description": "refactoring safety review",
+      "domain": "engineering",
+      "capabilities": [
+        {
+          "name": "refactoring_safety_review",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "testing",
+      "version": "0.2.0",
+      "name": "Testing",
+      "description": "test plan analysis",
+      "domain": "quality",
+      "capabilities": [
+        {
+          "name": "test_plan_analysis",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "security",
+      "version": "0.2.0",
+      "name": "Security",
+      "description": "security control assessment",
+      "domain": "security",
+      "capabilities": [
+        {
+          "name": "security_control_assessment",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "code_review",
+      "version": "0.2.0",
+      "name": "Code Review",
+      "description": "change review",
+      "domain": "quality",
+      "capabilities": [
+        {
+          "name": "change_review",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "devops",
+      "version": "0.2.0",
+      "name": "Devops",
+      "description": "deployment plan validation",
+      "domain": "platform",
+      "capabilities": [
+        {
+          "name": "deployment_plan_validation",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "reliability",
+      "version": "0.2.0",
+      "name": "Reliability",
+      "description": "reliability signal analysis",
+      "domain": "platform",
+      "capabilities": [
+        {
+          "name": "reliability_signal_analysis",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "performance",
+      "version": "0.2.0",
+      "name": "Performance",
+      "description": "performance signal analysis",
+      "domain": "platform",
+      "capabilities": [
+        {
+          "name": "performance_signal_analysis",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "knowledge",
+      "version": "0.2.0",
+      "name": "Knowledge",
+      "description": "knowledge record normalization",
+      "domain": "knowledge",
+      "capabilities": [
+        {
+          "name": "knowledge_record_normalization",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    },
+    {
+      "id": "meta_agent",
+      "version": "0.2.0",
+      "name": "Meta Agent",
+      "description": "agent performance evaluation",
+      "domain": "governance",
+      "capabilities": [
+        {
+          "name": "agent_performance_evaluation",
+          "description": ""
+        }
+      ],
+      "tool_permissions": [],
+      "autonomy_level": "L0"
+    }
+  ],
+  "manifest_schema": "aurora.agent-contract/v1"
+}

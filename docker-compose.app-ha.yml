@@ -1,0 +1,270 @@
+name: ai-business-os-ha
+services:
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: 'no'
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://aurora:${POSTGRES_PASSWORD}@haproxy:5432/ai_business_os
+    command:
+    - sh
+    - -c
+    - python -m wait_for_database && python -m alembic upgrade head
+    networks:
+    - internal
+    - aurora-ha
+  db-provision:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: 'no'
+    environment:
+      PGHOST: haproxy
+      PGPORT: '5432'
+      PGDATABASE: ai_business_os
+      PGUSER: aurora
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AURORA_APP_DB_USER: ${AURORA_APP_DB_USER:-aurora_app}
+      AURORA_APP_DB_PASSWORD: ${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}
+    command: ['psql', '-v', 'ON_ERROR_STOP=1', '-f', '/app/db/provision_app_role.sql']
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+    - internal
+    - aurora-ha
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS in root .env}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:?Set explicit API hostnames in root .env}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    ports:
+    - 8000:8000
+    depends_on:
+      db-provision:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',
+        timeout=3).read()
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    networks:
+    - internal
+    - aurora-ha
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      OVERDUE_SWEEP_INTERVAL_SECONDS: ${OVERDUE_SWEEP_INTERVAL_SECONDS:-60}
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command:
+    - python
+    - -m
+    - worker
+    networks:
+    - internal
+    - aurora-ha
+    depends_on:
+      db-provision:
+        condition: service_completed_successfully
+  distributed-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      JOB_STREAM: aurora:jobs
+      EVENT_STREAM: aurora:events
+      JOB_CONSUMER_GROUP: aurora-workers
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command:
+    - python
+    - -m
+    - distributed_worker
+    networks:
+    - internal
+    - aurora-ha
+    depends_on:
+      db-provision:
+        condition: service_completed_successfully
+  backup:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://aurora:${POSTGRES_PASSWORD}@haproxy:5432/ai_business_os
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    command:
+    - python
+    - -m
+    - scheduled_backup
+    volumes:
+    - postgres_backups:/backups
+    networks:
+    - internal
+    - aurora-ha
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+    - --config.file=/etc/prometheus/prometheus.yml
+    - --storage.tsdb.path=/prometheus
+    - --storage.tsdb.retention.time=15d
+    volumes:
+    - ./observability/prometheus-ha.yml:/etc/prometheus/prometheus.yml:ro
+    - prometheus_data:/prometheus
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+    - internal
+    - aurora-ha
+    environment: {}
+  worker-metrics-exporter:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+    - ./backend/.env
+    environment:
+      WORKER_METRICS_PORT: '9200'
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command:
+    - python
+    - -m
+    - worker_metrics_exporter
+    networks:
+    - internal
+    - aurora-ha
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD
+        in root .env}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+    volumes:
+    - grafana_data:/var/lib/grafana
+    - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    - ./observability/grafana-ha/provisioning/datasources/loki.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
+    ports:
+    - 3001:3000
+    depends_on:
+    - prometheus
+    networks:
+    - internal
+    - aurora-ha
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+    - 3000:3000
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - node
+      - -e
+      - fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    environment: {}
+    networks:
+    - internal
+    - aurora-ha
+  loki:
+    image: grafana/loki:3.6.22
+    restart: unless-stopped
+    command:
+    - -config.file=/etc/loki/config.yml
+    volumes:
+    - ./observability/loki-config.yml:/etc/loki/config.yml:ro
+    - loki_data:/loki
+    ports:
+    - 127.0.0.1:3100:3100
+    networks:
+    - internal
+  alloy:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    command:
+    - run
+    - --server.http.listen-addr=0.0.0.0:12345
+    - --storage.path=/var/lib/alloy/data
+    - /etc/alloy/config.alloy
+    volumes:
+    - ./observability/alloy-config.alloy:/etc/alloy/config.alloy:ro
+    - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    - alloy_data:/var/lib/alloy/data
+    depends_on:
+    - loki
+    networks:
+    - internal
+volumes:
+  postgres_backups: null
+  prometheus_data: null
+  grafana_data: null
+  loki_data: {}
+  alloy_data: {}
+networks:
+  internal:
+    driver: bridge
+  aurora-ha:
+    external: true
+    name: aurora-ha

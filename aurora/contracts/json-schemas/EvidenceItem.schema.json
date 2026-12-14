@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "Verdict": {
+      "enum": [
+        "allow",
+        "deny",
+        "inconclusive"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "$id": "aurora.swe-contract/v1/EvidenceItem",
+  "additionalProperties": false,
+  "properties": {
+    "details": {
+      "additionalProperties": true,
+      "title": "Details",
+      "type": "object"
+    },
+    "digest": {
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "provenance": {
+      "default": "deterministic",
+      "enum": [
+        "deterministic",
+        "tool_output"
+      ],
+      "title": "Provenance",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "maxLength": 1000,
+      "title": "Summary",
+      "type": "string"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
+    },
+    "verifier_id": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Verifier Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "verifier_id",
+    "verdict",
+    "digest"
+  ],
+  "title": "EvidenceItem",
+  "type": "object"
+}

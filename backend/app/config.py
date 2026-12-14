@@ -1,0 +1,57 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    app_name: str = "AI Business OS"
+    environment: str = "development"
+    database_url: str = "postgresql+psycopg://aurora:CHANGE_ME@localhost:5432/ai_business_os"
+    jwt_secret: str = "unsafe-development-secret-change-me"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 15
+    bootstrap_token: str = "unsafe-bootstrap-token-change-me"
+    cors_origins: str = "http://localhost:3000"
+    trusted_hosts: str = "*"
+    openai_api_key: str = ""
+    openai_model: str = ""
+    openai_timeout_seconds: int = 25
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
+    public_base_url: str = "http://localhost:3000"
+    mfa_encryption_key: str = ""
+    # Legacy /api/companies/{id}/agents/{id}/run executes agents OUTSIDE the governed kernel. None = on outside
+    # production, off in production; set explicitly to override. Every use is audited.
+    allow_legacy_agent_run: bool | None = None
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+settings = Settings()
+
+
+def validate_production_settings(config: Settings = settings) -> None:
+    """Fail closed when production secrets or deployment settings are unsafe."""
+    from app.database_url import normalize_database_url, UnsupportedDatabaseURL
+    try:
+        normalize_database_url(config.database_url)
+    except UnsupportedDatabaseURL as exc:
+        raise RuntimeError("All environments require PostgreSQL via DATABASE_URL") from exc
+    if config.environment.lower() not in {"production", "prod"}:
+        return
+    defaults = {"unsafe-development-secret-change-me", "unsafe-bootstrap-token-change-me", "replace-with-a-long-random-secret", "replace-with-a-separate-random-token-at-least-32-chars"}
+    if config.jwt_secret in defaults or len(config.jwt_secret) < 32:
+        raise RuntimeError("Production requires a unique JWT_SECRET of at least 32 characters")
+    if config.bootstrap_token in defaults or len(config.bootstrap_token) < 32:
+        raise RuntimeError("Production requires a unique BOOTSTRAP_TOKEN of at least 32 characters")
+    origins = [origin.strip() for origin in config.cors_origins.split(",") if origin.strip()]
+    if not origins or "*" in origins:
+        raise RuntimeError("Production CORS_ORIGINS must be explicit and must not contain '*'")
+    hosts = [host.strip() for host in config.trusted_hosts.split(",") if host.strip()]
+    if not hosts or "*" in hosts:
+        raise RuntimeError("Production TRUSTED_HOSTS must be explicit and must not contain '*'")
+    if config.jwt_algorithm not in {"HS256", "HS384", "HS512"}:
+        raise RuntimeError("Production JWT_ALGORITHM must use an approved HMAC algorithm")
+    if config.jwt_secret == config.bootstrap_token:
+        raise RuntimeError("JWT_SECRET and BOOTSTRAP_TOKEN must be different secrets")
+    if config.public_base_url.lower().startswith("http://"):
+        raise RuntimeError("Production PUBLIC_BASE_URL must use HTTPS")

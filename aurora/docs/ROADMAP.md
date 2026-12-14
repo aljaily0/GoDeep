@@ -1,0 +1,34 @@
+# AURORA Roadmap
+
+## Phase 1 — Foundation
+Typed contracts; Agent interface and registry; in-memory task lifecycle and
+idempotency; dependency-aware orchestration; fail-closed verification decision;
+FastAPI health/task endpoints; initial policy and tests.
+
+## Phase 2 — Specialized multi-agent ecosystem
+Specialized engineering agents with versioned contracts and evaluation suites.
+
+## Phase 3 — Trusted Verification & Control Plane (0.3.0)
+Independent fail-closed verification runner, mandatory quality/security checks,
+SHA-256 artifact digesting, external signature-verifier integration, deployment
+decision gate, and hash-chained audit log.
+
+## Phase 4 — Secure Execution & CI Verification (0.4.0)
+Digest-pinned Docker execution adapter with restrictive runtime flags; digest- and
+action-bound human approval gate requiring external signature verification;
+read-only CI verification workflow; protected deployment actions in policy.
+See `PHASE-4-SECURE-EXECUTION.md`.
+
+## Phase 5 — Governed Deployment & Runtime Reliability (0.5.0)
+Digest-bound release controller, externally verified human approval, canary health
+thresholds, fail-closed promotion, rollback requests, and hash-chained release audit
+events. Deployment and telemetry adapters are injected and are not provisioned here.
+See `PHASE-5-GOVERNED-RELEASE.md`.
+
+## Remaining work
+- Hardened multi-tenant isolation with gVisor/Kata and dedicated worker hosts.
+- Durable, tamper-evident approval and audit storage with key rotation.
+- Identity federation and independently administered signing trust anchors.
+- Real protected staging/canary/production deployment adapters and integration tests.
+- Production telemetry integration, SLO dashboards, distributed tracing and alerting.
+- Verified rollback completion and disaster-recovery exercises.

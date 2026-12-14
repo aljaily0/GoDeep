@@ -1,0 +1,37 @@
+{
+  "$id": "aurora.swe-contract/v1/WorkerIdentity",
+  "additionalProperties": false,
+  "description": "Who produced a proposal. ``model_family`` feeds verifier-independence checks (None =\nunknown, which makes independence unprovable for any verifier that needs it).",
+  "properties": {
+    "model_family": {
+      "anyOf": [
+        {
+          "maxLength": 100,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model Family"
+    },
+    "version": {
+      "default": "0",
+      "maxLength": 50,
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    },
+    "worker_id": {
+      "pattern": "^[a-z][a-z0-9_.\\-]{0,99}$",
+      "title": "Worker Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "worker_id"
+  ],
+  "title": "WorkerIdentity",
+  "type": "object"
+}
