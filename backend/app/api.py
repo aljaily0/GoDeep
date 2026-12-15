@@ -27,6 +27,7 @@ from app.security_headers import SecurityHeadersMiddleware
 from app.mfa import (MFAConfigurationError, generate_totp_secret, encrypt_totp_secret, decrypt_totp_secret, provisioning_uri, verify_totp)
 from app.iam import authorize, effective_permissions
 from app.problem import install_problem_handling
+from app.enterprise_core import TenantContext, build_company_permission
 from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
@@ -305,6 +306,13 @@ def require_company(company_id: int, roles: tuple[str, ...], user: User, db: Ses
         raise HTTPException(403, "ليست لديك الصلاحية المطلوبة")
     return membership
 
+# Software factory routes (increment 7): IAM permission engine + RLS-scoped session (app.enterprise_core).
+# `software.read` = every member; `software.write` = owner/admin/manager (the former SOFTWARE_ROLES).
+_company_permission = build_company_permission(
+    current_user, not_found_detail="الشركة غير موجودة", denied_detail="ليست لديك الصلاحية المطلوبة")
+software_read = _company_permission("software.read")
+software_write = _company_permission("software.write")
+
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
                     entity_type=entity_type, entity_id=str(entity_id),
@@ -362,30 +370,30 @@ def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = No
         {"title":"قياس النتائج وتحسين الخطة","description":f"تخصص الوكيل: {role_context}. قارن النتائج بمعايير النجاح الخاصة بالهدف: {goal}","priority":"medium"}], "local_fallback"
 
 @app.get("/api/companies/{company_id}/software-projects")
-def list_software_projects(company_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    get_membership(company_id, user, db)
+def list_software_projects(company_id: int, ctx: TenantContext = Depends(software_read)):
+    user, db = ctx.user, ctx.db
     rows = db.query(SoftwareProject).filter_by(company_id=company_id).order_by(SoftwareProject.updated_at.desc()).limit(100).all()
     return {"items": [software_project_json(x) for x in rows]}
 
 @app.post("/api/companies/{company_id}/software-projects", status_code=201)
-def create_software_project(company_id: int, body: SoftwareProjectIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+def create_software_project(company_id: int, body: SoftwareProjectIn, ctx: TenantContext = Depends(software_write)):
+    user, db = ctx.user, ctx.db
     row = SoftwareProject(company_id=company_id, name=body.name.strip(), objective=body.objective.strip(), requirements_json=json.dumps([x.strip() for x in body.requirements if x.strip()], ensure_ascii=False), created_by=user.id)
     db.add(row); db.flush(); audit(db, company_id, user.id, "software_project.created", "software_project", row.id, {"name": row.name}); db.commit(); db.refresh(row)
     return software_project_json(row)
 
 @app.get("/api/companies/{company_id}/software-projects/{project_id}/tasks")
-def list_software_tasks(company_id: int, project_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    get_membership(company_id, user, db)
+def list_software_tasks(company_id: int, project_id: int, ctx: TenantContext = Depends(software_read)):
+    user, db = ctx.user, ctx.db
     project = db.query(SoftwareProject).filter_by(id=project_id, company_id=company_id).first()
     if not project: raise HTTPException(404, "المشروع البرمجي غير موجود")
     rows = db.query(SoftwareTask).filter_by(company_id=company_id, project_id=project_id).order_by(SoftwareTask.created_at.desc()).limit(200).all()
     return {"items": [software_task_json(x) for x in rows]}
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/plan", status_code=201)
-def generate_software_plan(company_id: int, project_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def generate_software_plan(company_id: int, project_id: int, ctx: TenantContext = Depends(software_write)):
     """Create an auditable starter task plan; this does not execute code or call an LLM."""
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+    user, db = ctx.user, ctx.db
     project = db.query(SoftwareProject).filter_by(id=project_id, company_id=company_id).first()
     if not project:
         raise HTTPException(404, "المشروع البرمجي غير موجود")
@@ -427,8 +435,8 @@ def generate_software_plan(company_id: int, project_id: int, user: User = Depend
     return {"project_id": project.id, "planner": "dependency_aware_template_v2", "executed": False, "items": [software_task_json(row) for row, _ in rows], "message": "أُنشئت خطة محلية مع أولويات واعتماديات. لم يُستخدم نموذج ذكاء اصطناعي ولم يُنفذ أي كود."}
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/tasks", status_code=201)
-def create_software_task(company_id: int, project_id: int, body: SoftwareTaskIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+def create_software_task(company_id: int, project_id: int, body: SoftwareTaskIn, ctx: TenantContext = Depends(software_write)):
+    user, db = ctx.user, ctx.db
     project = db.query(SoftwareProject).filter_by(id=project_id, company_id=company_id).first()
     if not project: raise HTTPException(404, "المشروع البرمجي غير موجود")
     row = SoftwareTask(company_id=company_id, project_id=project_id, title=body.title.strip(), description=body.description.strip(), role=body.role, priority=body.priority, created_by=user.id)
@@ -436,8 +444,8 @@ def create_software_task(company_id: int, project_id: int, body: SoftwareTaskIn,
     return software_task_json(row)
 
 @app.patch("/api/companies/{company_id}/software-projects/{project_id}/tasks/{task_id}")
-def update_software_task(company_id: int, project_id: int, task_id: int, body: SoftwareTaskPatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+def update_software_task(company_id: int, project_id: int, task_id: int, body: SoftwareTaskPatch, ctx: TenantContext = Depends(software_write)):
+    user, db = ctx.user, ctx.db
     row = db.query(SoftwareTask).filter_by(id=task_id, company_id=company_id, project_id=project_id).first()
     if not row: raise HTTPException(404, "مهمة المشروع البرمجي غير موجودة")
     if body.status == "done":
@@ -450,9 +458,9 @@ def update_software_task(company_id: int, project_id: int, task_id: int, body: S
     return software_task_json(row)
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/tasks/{task_id}/runs", status_code=201)
-def request_software_task_run(company_id: int, project_id: int, task_id: int, body: SoftwareTaskRunIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def request_software_task_run(company_id: int, project_id: int, task_id: int, body: SoftwareTaskRunIn, ctx: TenantContext = Depends(software_write)):
     """Create an auditable run request. No shell, code, or deployment is executed by this API."""
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+    user, db = ctx.user, ctx.db
     project = db.query(SoftwareProject).filter_by(id=project_id, company_id=company_id).first()
     task = db.query(SoftwareTask).filter_by(id=task_id, project_id=project_id, company_id=company_id).first()
     if not project or not task:
@@ -493,9 +501,9 @@ def request_software_task_run(company_id: int, project_id: int, task_id: int, bo
     return software_run_json(row)
 
 @app.get("/api/companies/{company_id}/software-projects/{project_id}/runs/{run_id}/test-result")
-def get_software_task_test_result(company_id: int, project_id: int, run_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def get_software_task_test_result(company_id: int, project_id: int, run_id: int, ctx: TenantContext = Depends(software_read)):
     """Return a test report for a run in the caller's company; never executes tests."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     row = db.query(SoftwareTaskRun).filter_by(id=run_id, company_id=company_id, project_id=project_id).first()
     if not row:
         raise HTTPException(404, "طلب التنفيذ غير موجود")
@@ -531,11 +539,10 @@ def list_software_task_runs(
     project_id: int,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=1000000),
-    user: User = Depends(current_user),
-    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(software_read),
 ):
     """List run history with bounded pagination and tenant/project scoping."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     if not db.query(SoftwareProject.id).filter_by(id=project_id, company_id=company_id).first():
         raise HTTPException(404, "المشروع البرمجي غير موجود")
     query = db.query(SoftwareTaskRun).filter_by(company_id=company_id, project_id=project_id)
@@ -549,10 +556,10 @@ def list_software_task_runs(
 @app.get("/api/companies/{company_id}/software-projects/{project_id}/quality-metrics")
 def get_software_project_quality_metrics(
     company_id: int, project_id: int,
-    user: User = Depends(current_user), db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(software_read),
 ):
     """Summarize execution and test evidence for one company-scoped project."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     if not db.query(SoftwareProject.id).filter_by(id=project_id, company_id=company_id).first():
         raise HTTPException(404, "المشروع البرمجي غير موجود")
     runs = db.query(SoftwareTaskRun).filter_by(
@@ -561,9 +568,9 @@ def get_software_project_quality_metrics(
     return {"company_id": company_id, "project_id": project_id, **summarize_runs(runs)}
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/repair-attempts", status_code=201)
-def create_software_repair_attempt(company_id: int, project_id: int, body: SoftwareRepairAttemptIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def create_software_repair_attempt(company_id: int, project_id: int, body: SoftwareRepairAttemptIn, ctx: TenantContext = Depends(software_write)):
     """Persist repair evidence. Recording an outcome never approves deployment or promotion."""
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+    user, db = ctx.user, ctx.db
     if not db.query(SoftwareProject.id).filter_by(id=project_id, company_id=company_id).first():
         raise HTTPException(404, "المشروع البرمجي غير موجود")
     if body.estimated_cost_usd is not None and not __import__("math").isfinite(body.estimated_cost_usd):
@@ -596,9 +603,9 @@ def create_software_repair_attempt(company_id: int, project_id: int, body: Softw
     return {"id": row.id, "run_id": row.run_id, "attempt": row.attempt, "outcome": row.outcome, "created_at": row.created_at.isoformat(), "human_review_required": True, "promotion_allowed": False}
 
 @app.get("/api/companies/{company_id}/software-projects/{project_id}/repair-attempts")
-def list_software_repair_attempts(company_id: int, project_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000), user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_software_repair_attempts(company_id: int, project_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000), ctx: TenantContext = Depends(software_read)):
     """Paginated repair history and aggregate metrics, scoped to membership/company/project."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     if not db.query(SoftwareProject.id).filter_by(id=project_id, company_id=company_id).first():
         raise HTTPException(404, "المشروع البرمجي غير موجود")
     from app.software_repair_history import summarize_repair_history
@@ -613,9 +620,9 @@ def list_software_repair_attempts(company_id: int, project_id: int, limit: int =
 
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/runs/{run_id}/repair-report", status_code=201)
-def save_software_repair_cycle_report(company_id: int, project_id: int, run_id: int, body: SoftwareRepairCycleReportIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def save_software_repair_cycle_report(company_id: int, project_id: int, run_id: int, body: SoftwareRepairCycleReportIn, ctx: TenantContext = Depends(software_write)):
     """Build and persist a sanitized repair-cycle report for a tenant-scoped run."""
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+    user, db = ctx.user, ctx.db
     run = db.query(SoftwareTaskRun).filter_by(id=run_id, company_id=company_id, project_id=project_id).first()
     if run is None:
         raise HTTPException(404, "التشغيل غير موجود في هذا المشروع")
@@ -645,9 +652,9 @@ def save_software_repair_cycle_report(company_id: int, project_id: int, run_id: 
 
 
 @app.get("/api/companies/{company_id}/software-projects/{project_id}/runs/{run_id}/repair-report")
-def get_software_repair_cycle_report(company_id: int, project_id: int, run_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def get_software_repair_cycle_report(company_id: int, project_id: int, run_id: int, ctx: TenantContext = Depends(software_read)):
     """Read a saved report only when membership and run tenant/project match."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     run = db.query(SoftwareTaskRun.id).filter_by(id=run_id, company_id=company_id, project_id=project_id).first()
     if run is None:
         raise HTTPException(404, "التشغيل غير موجود في هذا المشروع")
@@ -662,10 +669,10 @@ def list_software_task_run_events(
     company_id: int, project_id: int, run_id: int,
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0, le=1000000),
-    user: User = Depends(current_user), db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(software_read),
 ):
     """Return a paginated, tenant-scoped timeline for one run."""
-    get_membership(company_id, user, db)
+    user, db = ctx.user, ctx.db
     run = db.query(SoftwareTaskRun.id).filter_by(id=run_id, company_id=company_id, project_id=project_id).first()
     if not run:
         raise HTTPException(404, "طلب التنفيذ غير موجود")
@@ -679,8 +686,8 @@ def list_software_task_run_events(
         "pagination": {"limit": limit, "offset": offset, "total": total, "has_more": offset + len(rows) < total}}
 
 @app.post("/api/companies/{company_id}/software-projects/{project_id}/runs/{run_id}/approve")
-def approve_software_task_run(company_id: int, project_id: int, run_id: int, body: SoftwareTaskRunApproval, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, SOFTWARE_ROLES, user, db)
+def approve_software_task_run(company_id: int, project_id: int, run_id: int, body: SoftwareTaskRunApproval, ctx: TenantContext = Depends(software_write)):
+    user, db = ctx.user, ctx.db
     row = db.query(SoftwareTaskRun).filter_by(id=run_id, company_id=company_id, project_id=project_id).first()
     if not row:
         raise HTTPException(404, "طلب التنفيذ غير موجود")

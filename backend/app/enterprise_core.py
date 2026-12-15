@@ -71,11 +71,12 @@ def _apply_rls_org(session, transaction, connection):
         connection.execute(text("SELECT set_config(:k, :v, true)"), {"k": RLS_SETTING, "v": org})
 
 
-def resolve_tenant(db: Session, organization_id: int, user: User) -> TenantContext:
+def resolve_tenant(db: Session, organization_id: int, user: User,
+                   not_found_detail: str = "Organization not found") -> TenantContext:
     """Non-members get 404 (existence of other tenants is not disclosed)."""
     membership = db.query(Membership).filter_by(company_id=organization_id, user_id=user.id).first()
     if membership is None or db.get(Company, organization_id) is None:
-        raise ProblemError(404, "organization_not_found", "Organization not found")
+        raise ProblemError(404, "organization_not_found", not_found_detail)
     set_rls_org(db, organization_id)
     return TenantContext(organization_id, user, membership.role, db)
 
@@ -110,6 +111,37 @@ def build_tenant_dependencies(current_user):
         return dependency
 
     return tenant, require_permission
+
+
+def build_company_permission(current_user, *, not_found_detail: str, denied_detail: str):
+    """Permission dependency for LEGACY `/api/companies/{company_id}/...` paths (increment 7).
+
+    Same engine as `build_tenant_dependencies` (membership -> 404, `app.iam.authorize`, `authz.allow`/`authz.deny`
+    audit chain event for denials and writes, RLS org context via `set_rls_org`), but bound to the legacy
+    `company_id` path parameter and returning the legacy Arabic `detail` strings so existing clients see the same
+    status codes and error bodies. Returns `require_permission(permission) -> dependency`.
+    """
+    def tenant(company_id: int, user=Depends(current_user), db: Session = Depends(get_db)) -> TenantContext:
+        return resolve_tenant(db, company_id, user, not_found_detail=not_found_detail)
+
+    def require_permission(permission: str):
+        def dependency(request: Request, ctx: TenantContext = Depends(tenant)) -> TenantContext:
+            decision = authorize(
+                role=ctx.role, permission=permission, membership_company_id=ctx.organization_id,
+                requested_company_id=ctx.organization_id)
+            if not decision.allowed or request.method not in READ_METHODS:
+                append_audit_event(
+                    ctx.db, ctx.organization_id, ctx.user.id, "authz.allow" if decision.allowed else "authz.deny",
+                    "permission", permission,
+                    {"permission": permission, "reason": decision.reason, "role": ctx.role,
+                     "method": request.method, "path": request.url.path})
+                ctx.db.commit()
+            if not decision.allowed:
+                raise ProblemError(403, "permission_denied", denied_detail)
+            return ctx
+        return dependency
+
+    return require_permission
 
 
 # --- audit chain --------------------------------------------------------------
@@ -582,7 +614,10 @@ def rls_role_problems(connection) -> list[str]:
 RELAXED_ENVIRONMENTS = frozenset({"test", "development", "dev", "local"})
 RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "enterprise_approvals", "outbox_events",
                         "idempotency_records", "tasks", "kernel_agent_executions", "kernel_kill_switches",
-                        "kernel_tenant_allowlists")
+                        "kernel_tenant_allowlists",
+                        # legacy software factory (migration 0030, increment 7)
+                        "software_projects", "software_tasks", "software_task_runs", "software_task_run_events",
+                        "software_repair_attempts", "software_repair_cycle_reports")
 
 
 def is_strict_environment(environment: str | None) -> bool:

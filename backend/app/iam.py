@@ -11,26 +11,29 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "tasks.read", "tasks.create", "tasks.update", "tasks.approve", "tasks.delete",
         "crm.read", "crm.write", "finance.read", "finance.write",
         "projects.read", "projects.write", "agents.read", "agents.manage",
-        "audit.read", "iam.read",
+        "audit.read", "iam.read", "software.read", "software.write",
     }),
     "admin": frozenset({
         "company.read", "members.read", "members.manage", "security.read",
         "tasks.read", "tasks.create", "tasks.update", "tasks.approve", "tasks.delete",
         "crm.read", "crm.write", "finance.read", "finance.write",
         "projects.read", "projects.write", "agents.read", "agents.manage",
-        "audit.read", "iam.read",
+        "audit.read", "iam.read", "software.read", "software.write",
     }),
     "manager": frozenset({
         "company.read", "members.read", "tasks.read", "tasks.create", "tasks.update",
         "tasks.approve", "crm.read", "crm.write", "finance.read",
         "projects.read", "projects.write", "agents.read", "audit.read", "iam.read",
+        "software.read", "software.write",
     }),
     "operator": frozenset({
         "company.read", "tasks.read", "tasks.create", "tasks.update",
         "crm.read", "crm.write", "projects.read", "agents.read", "iam.read",
+        "software.read",
     }),
     "viewer": frozenset({
         "company.read", "tasks.read", "crm.read", "projects.read", "agents.read", "iam.read",
+        "software.read",
     }),
 }
 
