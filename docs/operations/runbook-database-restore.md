@@ -8,13 +8,13 @@ Evidence status: the logical dump -> restore -> verify path is exercised by `ha/
 3. Need a point in time between backups: WAL-based PITR (`scripts/dr/restore_pitr.sh`; unproven here). Logical dumps only give the dump instant.
 
 ## Preconditions
-- Pick the newest backup that **verifies**: `python backend/backup_database.py verify <file>` (runs `pg_restore --list`), and compare `sha256` (note: `backend/scheduled_backup.py:30-32` writes the checksum file with a literal `\n`; compare the hex digest manually).
+- Backups of the HA cluster are taken as `aurora_backup` (see Known risks). Pick the newest backup that **verifies**: `python backend/backup_database.py verify <file>` (runs `pg_restore --list`), and compare `sha256` (note: `backend/scheduled_backup.py:30-32` writes the checksum file with a literal `\n`; compare the hex digest manually).
 - Stop writers (API, workers, relay) or point them away: `docker compose stop backend worker distributed-worker` so nothing writes to the old database during cutover.
 - Keep the damaged database untouched until the restored one is accepted (forensics, audit chain comparison).
 
 ## Procedure (logical dump, as drilled)
 1. New empty target: `createdb ai_business_os_restore` (as the owner/superuser role).
-2. Restore: `python backend/backup_database.py restore "<owner DATABASE_URL to the restore db>" <dump>` which runs `pg_restore --exit-on-error --no-owner --no-acl`. (Alternative with confirmation guard: `CONFIRM_RESTORE=YES scripts/dr/restore_dump.sh <dump> <url>`; note it uses `--clean --if-exists` so only point it at a dedicated empty database.)
+2. Restore (as the owner/superuser, NOT as `aurora_backup`, which is read-only): `python backend/backup_database.py restore "<owner DATABASE_URL to the restore db>" <dump>` which runs `pg_restore --exit-on-error --no-owner --no-acl`. (Alternative with confirmation guard: `CONFIRM_RESTORE=YES scripts/dr/restore_dump.sh <dump> <url>`; note it uses `--clean --if-exists` so only point it at a dedicated empty database.)
 3. **Re-provision the application role** (the dump has no owner/ACL information): as the owner, with `AURORA_APP_DB_USER` / `AURORA_APP_DB_PASSWORD` set: `psql -v ON_ERROR_STOP=1 -f backend/db/provision_app_role.sql`. Without this the API either cannot read the tables or (if it runs as the owner) the strict RLS startup check refuses to start (`runbook-rls-role-misconfiguration.md`).
 4. Migration level: `alembic upgrade head` as the owner (no-op if the dump is current).
 5. **Verify** before cutover:
@@ -29,6 +29,7 @@ Evidence status: the logical dump -> restore -> verify path is exercised by `ha/
 Do not guess: measured numbers from the latest drill are in the drill evidence (`timings.json`) and are for the seeded volume only on a developer machine. Re-run the drill on production-sized data to get a meaningful figure.
 
 ## Known risks to check before you need this
-- `pg_dump` disables row security; run as a role that is a superuser or has BYPASSRLS, otherwise it errors on the FORCE-RLS tables. In the Patroni HA bootstrap the `aurora` user is created with `login, createrole, createdb` (`ha/patroni/patroni1.yml:35-38`) which is neither: **verify the backup role in the HA stack** (unverified).
+- `pg_dump` disables row security (`row_security=off`); a role that is neither superuser nor BYPASSRLS errors on the FORCE-RLS tables. In the HA stack the Patroni `aurora` owner (`login, createrole, createdb`) and the app role `aurora_app` both fail. The HA increment therefore provisions a dedicated read-only role **`aurora_backup`** (LOGIN, BYPASSRLS, `pg_read_all_data`, `default_transaction_read_only=on`, connection limit 3) with `ha/postgres/provision_ha_roles.sql` (one-shot service `ha-db-provision` in `docker-compose.ha.yml`; password `AURORA_BACKUP_DB_PASSWORD`). The compose `backup` service and `scripts/dr/backup_ha.sh` must connect as that role: `DATABASE_URL=postgresql://aurora_backup:<password>@haproxy:5432/ai_business_os`. `backup_ha.sh` checks (when `psql` exists) that the role is superuser/BYPASSRLS and exits 3 otherwise. The role can read all data of the cluster: keep its password only in the backup job's environment, and protect the dump files accordingly. Its role-level behaviour (dump works, writes are refused) was verified on throwaway PostgreSQL; the live HA stack (Patroni/HAProxy path) was **not** exercised.
+- The dump is taken with `--no-owner --no-acl`, so a restored database has **no application grants**: always re-run `backend/db/provision_app_role.sql` after restore (procedure step 3). `aurora_backup` itself is a cluster-level role and is not part of the dump; on a fresh cluster re-run `ha-db-provision`.
 - `scheduled_backup.py` has no alert when it fails (log only) and no offsite copy by default.
 - Backups are only as good as their last restore test; schedule the drill (monthly suggested; owners to decide).

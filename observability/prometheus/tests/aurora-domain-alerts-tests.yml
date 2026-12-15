@@ -1,0 +1,154 @@
+# promtool unit tests for ../rules/aurora-domain-alerts.yml (small on purpose: the authoring host is slow).
+# Run: promtool test rules aurora-domain-alerts-tests.yml
+rule_files:
+  - ../rules/aurora-domain-alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'aurora_outbox_unpublished_events'
+        values: '200+10x40'
+      - series: 'aurora_outbox_oldest_unpublished_age_seconds'
+        values: '400+0x40'
+      - series: 'aurora_outbox_dead_lettered_events'
+        values: '2+0x40'
+      - series: 'aurora_outbox_relay_last_success_timestamp_seconds'
+        values: '0+0x40'
+      - series: 'aurora_kill_switch_active{scope="tenant"}'
+        values: '1+0x40'
+      - series: 'aurora_kill_switch_active{scope="global"}'
+        values: '1+0x40'
+      - series: 'aurora_rls_check_ok{instance="api1"}'
+        values: '0+0x40'
+      - series: 'aurora_agent_executions_total{status="failed",code="agent_execution_failed"}'
+        values: '0+10x40'
+      - series: 'aurora_agent_executions_total{status="succeeded",code="none"}'
+        values: '0+10x40'
+      - series: 'aurora_problem_responses_total{code="agent_not_found"}'
+        values: '0+120x40'
+      - series: 'aurora_problem_responses_total{code="validation_error"}'
+        values: '0+600x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuroraOutboxBacklogGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: outbox}
+            exp_annotations:
+              summary: "Outbox backlog is above 100 events and still growing"
+              description: "500 unpublished outbox events (growth over 15m is positive). The relay is not keeping up or is stuck."
+              runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - eval_time: 30m
+        alertname: AuroraOutboxOldestUnpublishedTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: outbox}
+            exp_annotations:
+              summary: "Oldest unpublished outbox event is older than 5 minutes"
+              description: "Oldest unpublished event age is 6m 40s. Downstream consumers of aurora:events are receiving stale data."
+              runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - eval_time: 30m
+        alertname: AuroraOutboxOldestUnpublishedCritical
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraOutboxDeadLettered
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: outbox}
+            exp_annotations:
+              summary: "Dead-lettered outbox events exist"
+              description: "2 outbox events were dead-lettered (poison events that exceeded the publish attempt limit). They are not retried automatically."
+              runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - eval_time: 30m
+        alertname: AuroraOutboxRelayStale
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: outbox}
+            exp_annotations:
+              summary: "No outbox relay loop iteration has succeeded for 5 minutes"
+              description: "Last successful relay iteration was 30m 0s ago (max over all scraped workers)."
+              runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - eval_time: 30m
+        alertname: AuroraOutboxRelayMetricsAbsent
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraTenantKillSwitchActive
+        exp_alerts:
+          - exp_labels: {severity: info, notify: ticket, component: agent-kernel}
+            exp_annotations:
+              summary: "At least one tenant kill switch is active"
+              description: "1 tenant(s) have an active agent kill switch; their agents are blocked at the next governed tool call. Expected during an incident; make sure it is lifted afterwards."
+              runbook_url: docs/operations/runbook-kill-switch.md
+      - eval_time: 30m
+        alertname: AuroraGlobalKillSwitchActive
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: agent-kernel}
+            exp_annotations:
+              summary: "The GLOBAL agent kill switch is active"
+              description: "All agents of all tenants are blocked. The global switch is break-glass only (no HTTP endpoint); confirm it is intentional."
+              runbook_url: docs/operations/runbook-kill-switch.md
+      - eval_time: 30m
+        alertname: AuroraRlsCheckNotOk
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: database, instance: api1}
+            exp_annotations:
+              summary: "RLS startup check reported problems on api1"
+              description: "aurora_rls_check_ok is 0: the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
+              runbook_url: docs/operations/runbook-rls-role-misconfiguration.md
+      - eval_time: 30m
+        alertname: AuroraAgentExecutionFailureRatioHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: agent-kernel}
+            exp_annotations:
+              summary: "More than 20% of agent executions fail"
+              description: "Agent execution failure ratio is 50% over 15m (at least 10 executions). Break down by code with aurora_agent_executions_total{status=\"failed\"}; consider a kill switch if a runaway agent is suspected."
+              runbook_url: docs/operations/runbook-kill-switch.md
+      # 2 responses/s of agent_not_found fires; 10/s of the excluded validation_error must not
+      - eval_time: 30m
+        alertname: AuroraProblemResponseSpike
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: api, code: agent_not_found}
+            exp_annotations:
+              summary: "Problem responses with code agent_not_found exceed 1/s"
+              description: "Code agent_not_found is being returned at 2 responses/s for 10m."
+              runbook_url: docs/operations/runbook-api-outage.md
+
+  - interval: 1m
+    name: quiet when healthy
+    input_series:
+      - series: 'aurora_outbox_unpublished_events'
+        values: '0+0x40'
+      - series: 'aurora_outbox_oldest_unpublished_age_seconds'
+        values: '0+0x40'
+      - series: 'aurora_outbox_dead_lettered_events'
+        values: '0+0x40'
+      - series: 'aurora_outbox_relay_last_success_timestamp_seconds'
+        values: '1700+60x40'
+      - series: 'aurora_kill_switch_active{scope="tenant"}'
+        values: '0+0x40'
+      - series: 'aurora_kill_switch_active{scope="global"}'
+        values: '0+0x40'
+      - series: 'aurora_rls_check_ok{instance="api1"}'
+        values: '1+0x40'
+      - series: 'aurora_agent_executions_total{status="failed",code="agent_execution_failed"}'
+        values: '0+0x40'
+      - series: 'aurora_agent_executions_total{status="succeeded",code="none"}'
+        values: '0+10x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuroraOutboxBacklogGrowing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraOutboxRelayStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraOutboxDeadLettered
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraTenantKillSwitchActive
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraGlobalKillSwitchActive
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraRlsCheckNotOk
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraAgentExecutionFailureRatioHigh
+        exp_alerts: []

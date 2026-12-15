@@ -21,6 +21,13 @@ scrape_configs:
     static_configs:
       - targets: ["worker-metrics-exporter:9200"]
 
+  # Outbox relay counters live in the distributed worker (AURORA_WORKER_METRICS_PORT, set in the compose files).
+  # Docker DNS returns all replicas for "distributed-worker" but a static target scrapes one; for scaled workers use dns_sd_configs (type A, port 9201).
+  - job_name: aurora-relay
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["distributed-worker:9201"]
+
   # --- Data-plane jobs (targets live in docker-compose.ha.yml on the aurora-ha network; Prometheus joins it) ---
   # Patroni's own REST API exposes /metrics (patroni_primary, patroni_replica, patroni_xlog_*, patroni_postgres_*).
   - job_name: patroni

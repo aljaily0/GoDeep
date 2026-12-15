@@ -1,13 +1,13 @@
 {
   "uid": "aurora-outbox-relay",
   "title": "AURORA / Outbox relay",
-  "description": "The relay has NO metrics. Shown: worker liveness (indirect) and relay log lines.",
+  "description": "Outbox relay: backlog/oldest age/dead letters (API scrape-time gauges), relay counters (worker, job aurora-relay), indirect worker liveness and relay log lines.",
   "tags": [
     "aurora",
     "provisioned"
   ],
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "editable": false,
   "timezone": "utc",
   "refresh": "30s",
@@ -310,20 +310,427 @@
       }
     },
     {
+      "id": 10,
+      "type": "row",
+      "title": "Metrics (aurora_outbox_*; backlog gauges from the API, relay counters need the aurora-relay scrape job)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 50,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Unpublished events",
+      "description": "aurora_outbox_unpublished_events (cluster-wide, read at scrape time by the API)",
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(aurora_outbox_unpublished_events)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "instant": true
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "background"
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Oldest unpublished age",
+      "description": "aurora_outbox_oldest_unpublished_age_seconds (0 when empty). Alerts at 5m / 30m.",
+      "gridPos": {
+        "x": 6,
+        "y": 51,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(aurora_outbox_oldest_unpublished_age_seconds)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "instant": true
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 300
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "background"
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Dead-lettered events",
+      "description": "aurora_outbox_dead_lettered_events; any value above 0 alerts.",
+      "gridPos": {
+        "x": 12,
+        "y": 51,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(aurora_outbox_dead_lettered_events)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "instant": true
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "background"
+      }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Relay last success age",
+      "description": "time() minus aurora_outbox_relay_last_success_timestamp_seconds; 'No data' means the worker is not scraped.",
+      "gridPos": {
+        "x": 18,
+        "y": 51,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - max(aurora_outbox_relay_last_success_timestamp_seconds)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "instant": true
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "background"
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Backlog and oldest age",
+      "description": "",
+      "gridPos": {
+        "x": 0,
+        "y": 55,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(aurora_outbox_unpublished_events)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "unpublished"
+        },
+        {
+          "refId": "B",
+          "expr": "max(aurora_outbox_dead_lettered_events)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "dead-lettered"
+        },
+        {
+          "refId": "C",
+          "expr": "max(aurora_outbox_oldest_unpublished_age_seconds)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "oldest age (s)"
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Published and failed per second",
+      "description": "Process-local counters of the relaying worker.",
+      "gridPos": {
+        "x": 12,
+        "y": 55,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(aurora_outbox_published_total[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "published"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (kind) (rate(aurora_outbox_publish_failures_total[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "publish failures {{kind}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(aurora_outbox_relay_loop_failures_total[$__rate_interval]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "relay loop failures"
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "DB gauges scrape ok",
+      "description": "aurora_db_gauges_scrape_ok: 0 means the backlog/kill-switch gauges are not readable (the alerts are blind).",
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min(aurora_db_gauges_scrape_ok)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${ds}"
+          },
+          "legendFormat": "scrape ok"
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
       "id": 9,
       "type": "text",
       "title": "Read this: what this dashboard cannot show",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 69,
         "w": 24,
         "h": 5
       },
       "targets": [],
       "options": {
         "mode": "markdown",
-        "content": "**Not measured today:** unpublished backlog, oldest unpublished event age (relay lag), publish rate, dead-lettered count (`outbox_events.dead_lettered_at IS NOT NULL`), per-event `attempts`/`last_error`. Until the backend exports them (see `docs/operations/required-instrumentation.md`, items O1-O4) use the SQL in `docs/operations/runbook-outbox-relay-stuck.md`."
+        "content": "**Read this:** the backlog, oldest-age, dead-letter and DB-scrape gauges come from the API (`/metrics`, read from the database at scrape time). The published / failure / last-success panels come from the distributed worker through the `aurora-relay` scrape job and show **No data** until that job is up (`AURORA_WORKER_METRICS_PORT`). Per-event `attempts`/`last_error` are still not exported: use the SQL in `docs/operations/runbook-outbox-relay-stuck.md`. Not verified against a live Prometheus."
       }
     }
   ],

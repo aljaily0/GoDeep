@@ -126,6 +126,8 @@ services:
       JOB_STREAM: aurora:jobs
       EVENT_STREAM: aurora:events
       JOB_CONSUMER_GROUP: aurora-workers
+      # Relay counters (app/metrics.py) are exposed on this port inside the compose network only (never published); scraped by job aurora-relay.
+      AURORA_WORKER_METRICS_PORT: "9201"
     command: ["python", "-m", "distributed_worker"]
     depends_on:
       db-provision:

@@ -24,3 +24,10 @@ scrape_configs:
   - job_name: aurora-workers
     static_configs:
       - targets: ["worker-metrics-exporter:9200"]
+
+  # Outbox relay counters live in the distributed worker (AURORA_WORKER_METRICS_PORT, set in the compose files).
+  # Docker DNS returns all replicas for "distributed-worker" but a static target scrapes one; for scaled workers use dns_sd_configs (type A, port 9201).
+  - job_name: aurora-relay
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["distributed-worker:9201"]

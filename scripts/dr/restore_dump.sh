@@ -13,4 +13,4 @@ NOTICE
 : "${CONFIRM_RESTORE:?Set CONFIRM_RESTORE=YES after verifying the target database}"
 [[ "$CONFIRM_RESTORE" == YES ]] || exit 4
 pg_restore --clean --if-exists --no-owner --no-acl --dbname="$target" "$file"
-echo 'Logical restore command completed; run application-level integrity checks before cutover.'
+echo 'Logical restore command completed. The dump has no owners/ACLs: re-run backend/db/provision_app_role.sql as the owner (AURORA_APP_DB_USER/AURORA_APP_DB_PASSWORD set), then run application-level integrity checks before cutover.'

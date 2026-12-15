@@ -112,6 +112,8 @@ services:
       REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Relay counters (app/metrics.py) are exposed on this port inside the compose network only (never published); scraped by job aurora-relay.
+      AURORA_WORKER_METRICS_PORT: "9201"
     command:
     - python
     - -m

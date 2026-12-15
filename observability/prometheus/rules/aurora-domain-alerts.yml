@@ -1,0 +1,162 @@
+# Domain alerts for the metrics added in backend increment 5 (backend/app/metrics.py). Every name and label below
+# exists there; see backend/OPERATIONS_INSTRUMENTATION_INCREMENT_5.md section 3. Not alerted (no such metric):
+# audit-chain verification, tool denials, DB pool, backup freshness.
+# Notes:
+#   * The DB-derived gauges (outbox backlog/age/dead letters, kill switch) are computed per API replica at scrape time
+#     and are cluster-wide values, so every replica reports the same number: expressions aggregate with max().
+#   * The relay counters/gauge (aurora_outbox_published_total, *_publish_failures_total, *_relay_loop_failures_total,
+#     *_relay_last_success_timestamp_seconds) live in the worker process; they exist in Prometheus only when the
+#     "aurora-relay" scrape job (worker, AURORA_WORKER_METRICS_PORT) is up.
+#   * runbook_url values are repository-relative paths (no documentation site URL is known).
+groups:
+  - name: aurora_domain_outbox
+    rules:
+      - alert: AuroraDbGaugesScrapeFailing
+        expr: min(aurora_db_gauges_scrape_ok) == 0
+        for: 5m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "API cannot read the DB-derived gauges (outbox backlog, kill switch)"
+          description: "aurora_db_gauges_scrape_ok is 0: the outbox and kill-switch alerts below are blind while this fires. Check database reachability and statement timeouts (2 s)."
+          runbook_url: docs/operations/runbook-api-outage.md
+      - alert: AuroraOutboxBacklogGrowing
+        expr: |
+          max(aurora_outbox_unpublished_events) > 100
+          and max(delta(aurora_outbox_unpublished_events[15m])) > 0
+        for: 15m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Outbox backlog is above 100 events and still growing"
+          description: "{{ $value }} unpublished outbox events (growth over 15m is positive). The relay is not keeping up or is stuck."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxOldestUnpublishedTooOld
+        expr: max(aurora_outbox_oldest_unpublished_age_seconds) > 300
+        for: 5m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Oldest unpublished outbox event is older than 5 minutes"
+          description: "Oldest unpublished event age is {{ $value | humanizeDuration }}. Downstream consumers of aurora:events are receiving stale data."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxOldestUnpublishedCritical
+        expr: max(aurora_outbox_oldest_unpublished_age_seconds) > 1800
+        for: 5m
+        labels: {severity: critical, notify: page, component: outbox}
+        annotations:
+          summary: "Oldest unpublished outbox event is older than 30 minutes"
+          description: "Oldest unpublished event age is {{ $value | humanizeDuration }}. The relay has effectively stopped."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxDeadLettered
+        expr: max(aurora_outbox_dead_lettered_events) > 0
+        for: 5m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Dead-lettered outbox events exist"
+          description: "{{ $value }} outbox events were dead-lettered (poison events that exceeded the publish attempt limit). They are not retried automatically."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxPoisonPublishFailures
+        expr: sum(increase(aurora_outbox_publish_failures_total{kind="poison"}[10m])) > 0
+        for: 5m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Outbox events fail to publish as poison"
+          description: "{{ $value }} poison publish failures in 10m; events are counted against their attempt limit and dead-lettered at the limit."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxTransientPublishFailures
+        expr: sum(increase(aurora_outbox_publish_failures_total{kind="transient"}[10m])) > 0
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Outbox relay keeps failing to publish (transient, e.g. Redis outage)"
+          description: "Transient publish failures persisted for 10m ({{ $value }} in the last 10m). Events are retained, not lost, but delivery is delayed."
+          runbook_url: docs/operations/runbook-redis-failover.md
+      - alert: AuroraOutboxRelayLoopFailing
+        expr: sum(increase(aurora_outbox_relay_loop_failures_total[10m])) > 0
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Outbox relay loop iterations are raising"
+          description: "{{ $value }} relay loop failures in 10m (the loop backs off and retries). Check worker logs for 'Outbox relay failed'."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxRelayStale
+        expr: time() - max(aurora_outbox_relay_last_success_timestamp_seconds) > 300
+        for: 5m
+        labels: {severity: critical, notify: page, component: outbox}
+        annotations:
+          summary: "No outbox relay loop iteration has succeeded for 5 minutes"
+          description: "Last successful relay iteration was {{ $value | humanizeDuration }} ago (max over all scraped workers)."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+      - alert: AuroraOutboxRelayMetricsAbsent
+        expr: absent(aurora_outbox_relay_last_success_timestamp_seconds)
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: outbox}
+        annotations:
+          summary: "Outbox relay metrics are not being scraped"
+          description: "No worker exposes aurora_outbox_relay_last_success_timestamp_seconds: AURORA_WORKER_METRICS_PORT is not set, the aurora-relay scrape job is down, or no distributed worker runs. The relay-staleness alert is blind."
+          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+
+  - name: aurora_domain_safety
+    rules:
+      - alert: AuroraTenantKillSwitchActive
+        expr: max(aurora_kill_switch_active{scope="tenant"}) > 0
+        for: 1m
+        labels: {severity: info, notify: ticket, component: agent-kernel}
+        annotations:
+          summary: "At least one tenant kill switch is active"
+          description: "{{ $value }} tenant(s) have an active agent kill switch; their agents are blocked at the next governed tool call. Expected during an incident; make sure it is lifted afterwards."
+          runbook_url: docs/operations/runbook-kill-switch.md
+      - alert: AuroraTenantKillSwitchActiveLong
+        expr: max(aurora_kill_switch_active{scope="tenant"}) > 0
+        for: 24h
+        labels: {severity: warning, notify: ticket, component: agent-kernel}
+        annotations:
+          summary: "A tenant kill switch has been active for 24 hours"
+          description: "{{ $value }} tenant(s) still have an active kill switch after 24h (the count is a number of tenants, never tenant ids). Confirm it is intentional."
+          runbook_url: docs/operations/runbook-kill-switch.md
+      - alert: AuroraGlobalKillSwitchActive
+        expr: max(aurora_kill_switch_active{scope="global"}) > 0
+        for: 1m
+        labels: {severity: critical, notify: page, component: agent-kernel}
+        annotations:
+          summary: "The GLOBAL agent kill switch is active"
+          description: "All agents of all tenants are blocked. The global switch is break-glass only (no HTTP endpoint); confirm it is intentional."
+          runbook_url: docs/operations/runbook-kill-switch.md
+      - alert: AuroraRlsCheckNotOk
+        expr: aurora_rls_check_ok == 0
+        for: 1m
+        labels: {severity: critical, notify: page, component: database}
+        annotations:
+          summary: "RLS startup check reported problems on {{ $labels.instance }}"
+          description: "aurora_rls_check_ok is 0: the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
+          runbook_url: docs/operations/runbook-rls-role-misconfiguration.md
+
+  - name: aurora_domain_agents_and_problems
+    rules:
+      - alert: AuroraAgentExecutionFailureRatioHigh
+        # Failed runs return HTTP 201, so HTTP SLO metrics cannot see them. Minimum 10 executions in the window.
+        expr: |
+          sum(increase(aurora_agent_executions_total{status="failed"}[15m]))
+            / sum(increase(aurora_agent_executions_total[15m])) > 0.2
+          and sum(increase(aurora_agent_executions_total[15m])) >= 10
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: agent-kernel}
+        annotations:
+          summary: "More than 20% of agent executions fail"
+          description: "Agent execution failure ratio is {{ $value | humanizePercentage }} over 15m (at least 10 executions). Break down by code with aurora_agent_executions_total{status=\"failed\"}; consider a kill switch if a runaway agent is suspected."
+          runbook_url: docs/operations/runbook-kill-switch.md
+      - alert: AuroraProblemResponseSpike
+        # Client-error noise codes are excluded; 5xx-class and everything else is watched.
+        expr: sum by (code) (rate(aurora_problem_responses_total{code!~"validation_error|http_400|http_401|http_404|http_405|http_422|http_429"}[5m])) > 1
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: api}
+        annotations:
+          summary: "Problem responses with code {{ $labels.code }} exceed 1/s"
+          description: "Code {{ $labels.code }} is being returned at {{ $value | humanize }} responses/s for 10m."
+          runbook_url: docs/operations/runbook-api-outage.md
+      - alert: AuroraServerErrorProblemResponses
+        expr: sum(rate(aurora_problem_responses_total{code=~"http_500|http_503"}[5m])) > 0.1
+        for: 10m
+        labels: {severity: critical, notify: page, component: api}
+        annotations:
+          summary: "API returns 500/503 problem responses"
+          description: "{{ $value | humanize }} 500/503 problem responses/s for 10m."
+          runbook_url: docs/operations/runbook-api-outage.md
