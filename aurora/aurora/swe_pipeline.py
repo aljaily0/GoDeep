@@ -39,7 +39,7 @@ from .swe_verifiers import (
     VERIFIER_PRINCIPAL, build_verifiers, policy_check,
 )
 from .swe_workers import CodingWorker, WorkerContext
-from .taint import Provenance, Tainted, untrusted, user
+from .taint import Provenance, Tainted, declassify, declassify_allowance, untrusted, user
 from .tool_gateway import ToolDefinition, ToolGateway
 from .trust import GateDecision, TrustGate, Verdict, VerificationRequest, VerifierResult
 
@@ -302,6 +302,10 @@ PipelineStatus = Literal["allowed", "denied", "worker_unavailable", "stale_base"
                          "halted"]
 
 
+_PIPELINE_ALLOWANCE = declassify_allowance(
+    "system:swe-pipeline", "SWE pipeline consumes tool results it orchestrates", "swe_pipeline")
+
+
 @dataclass(frozen=True)
 class SweResult:
     status: PipelineStatus
@@ -416,7 +420,10 @@ class SoftwareEngineeringCenter:
         # facade, not passed per call (I3A-1)
         out = self.gateway.caller(selected_by=Provenance.SYSTEM,
                                   sandbox_root=sandbox_root).call(session, tool, args)
-        return out.value
+        # the pipeline is trusted runtime code that deliberately consumes deterministic tool
+        # results (and feeds some onward as trusted args): audited, but not fingerprinted
+        return declassify(out, f"swe pipeline consumes {tool} result", _PIPELINE_ALLOWANCE,
+                          track=False)
 
     async def _pipeline(self, session: GuardSession, order: WorkOrder, repo_path: str,
                         worker_id: str, run_id: str, called: list[str]) -> SweResult:

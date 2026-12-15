@@ -29,16 +29,25 @@ import hmac
 import secrets
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Callable, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import utc_now
+from .ports import DecisionLedgerStore
 from .principals import is_agent_principal, normalize_principal
 
 from .verification import DeploymentGate, VerificationProvider
+
+
+class ConsumeResult(StrEnum):
+    CONSUMED = "consumed"
+    REPLAYED = "replayed"          # already consumed (this or another process / before a restart)
+    EXPIRED = "expired"            # past its validity window: never consumable
+    INVALID = "invalid"            # not a verified, allowed decision of this gate
+    STORE_ERROR = "store_error"    # the ledger failed: fail closed (not consumed)
 
 
 class _M(BaseModel):
@@ -174,6 +183,48 @@ class TrustGate:
         if age < -5:                       # issued "in the future"
             return False
         return max_age_seconds is None or age <= max_age_seconds
+
+    def decision_expires_at(self, decision: GateDecision,
+                            max_age_seconds: float | None = 300.0) -> datetime | None:
+        """End of the validity window: ``decided_at + max_age_seconds`` (None = no age limit)."""
+        if max_age_seconds is None or decision.decided_at is None:
+            return None
+        return decision.decided_at + timedelta(seconds=max_age_seconds)
+
+    def consume_decision(self, decision: object, ledger: DecisionLedgerStore,
+                         max_age_seconds: float | None = 300.0) -> ConsumeResult:
+        """Verify ``decision`` (signature, freshness) and consume it ONCE in ``ledger``.
+        Fail closed: anything but a clean ``True`` from the ledger (False, non-bool, any
+        exception) is not a consumption. A replay through another gate / ledger instance
+        sharing the same store, or after a restart, is REPLAYED. An expired decision is EXPIRED
+        and never reaches the store."""
+        if not isinstance(decision, GateDecision) or decision.allowed is not True \
+                or not decision.decision_id:
+            return ConsumeResult.INVALID
+        if not self.verify_decision(decision, max_age_seconds):
+            try:
+                if self.verify_decision(decision, None):
+                    return ConsumeResult.EXPIRED
+            except Exception:
+                pass
+            return ConsumeResult.INVALID
+        expires_at = self.decision_expires_at(decision, max_age_seconds)
+        try:
+            ok = ledger.consume(decision.decision_id, expires_at)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            return ConsumeResult.STORE_ERROR
+        if ok is True:
+            return ConsumeResult.CONSUMED
+        # False (or a malformed non-bool answer, treated as False): replayed or expired in-store
+        if expires_at is not None:
+            try:
+                if self._clock() >= expires_at:
+                    return ConsumeResult.EXPIRED
+            except TypeError:
+                pass
+        return ConsumeResult.REPLAYED
 
     @staticmethod
     def _kind(v: Verifier) -> VerifierKind:

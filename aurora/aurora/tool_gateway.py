@@ -20,7 +20,7 @@ from .ports import (
     EventSink, InMemoryKillSwitchStore, InMemoryTenantAllowlistStore, InMemoryToolPinStore,
     KillSwitchStore, ListEventSink, TenantAllowlistStore, ToolPinStore,
 )
-from .taint import Provenance, TaintPolicy, Tainted, unwrap
+from .taint import Provenance, TaintPolicy, Tainted, _strip as unwrap
 
 
 class ToolBlocked(GuardViolation):

@@ -10,16 +10,25 @@ from __future__ import annotations
 import dataclasses
 import datetime as _dt
 import decimal
+import hashlib
 import os
 import pathlib
+import sys
+import threading
+import unicodedata
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import Any
 
 from .principals import Principal, is_agent_principal
+
+
+class TaintError(TypeError):
+    """Implicit conversion of a ``Tainted`` value to plain text/bytes was attempted. Use the
+    audited ``declassify(value, reason, allowance)`` (or keep the value labelled)."""
 
 
 class Provenance(StrEnum):
@@ -34,26 +43,78 @@ class Provenance(StrEnum):
         return self in (Provenance.USER, Provenance.SYSTEM)
 
 
-@dataclass(frozen=True)
+def _raw(t: "Tainted") -> Any:
+    """Unaudited internal read of the wrapped value (gateway/policy plumbing only)."""
+    return object.__getattribute__(t, "value")
+
+
+@dataclass(frozen=True, eq=False)
 class Tainted:
+    """A value with a provenance label.
+
+    Increment 4 hardening (pure Python, best effort; see docs/AGENT_PLATFORM_INCREMENT_4.md):
+      * ``str()``, ``format()``/f-strings, ``%``, ``bytes()`` raise ``TaintError`` - no silent
+        conversion of untrusted content to an untainted string. ``repr()`` is redacted.
+      * Reading ``.value`` of an UNTRUSTED label is recorded as a fingerprint of the strings
+        inside (see ``matches_laundered``), so wrapping that string again with a trusted label
+        (``user(t.value)``, ``dataclasses.replace(t, provenance=USER)``) is downgraded to
+        EXTERNAL and ``TaintPolicy`` refuses it for security-relevant arguments.
+      * ``declassify(value, reason, allowance)`` is the audited way out.
+    """
     value: Any
     provenance: Provenance
     source: str = ""
+
+    def __getattribute__(self, name: str) -> Any:
+        v = object.__getattribute__(self, name)
+        if name == "value":
+            _note_access(self)
+        return v
 
     def __post_init__(self) -> None:
         # A label can never launder content: wrapping a value that already contains untrusted
         # Tainted leaves (nested, dict keys, dataclass/pydantic fields, deque, mappings...)
         # inherits the worst provenance (I2A-6). A trusted label over a value that has opaque
         # content we cannot inspect (custom objects, callables) is downgraded to EXTERNAL
-        # (fail closed, I3A-2).
+        # (fail closed, I3A-2). A trusted label over a string that was previously extracted
+        # from an untrusted value is downgraded too (I4 taint hardening; heuristic).
         if self.provenance.trusted:
-            for leaf in _leaves(self.value):
+            raw = _raw(self)
+            for leaf in _leaves(raw):
                 if isinstance(leaf, Tainted) and not leaf.trusted:
                     object.__setattr__(self, "provenance", leaf.provenance)
                     return
                 if isinstance(leaf, _Opaque):
                     object.__setattr__(self, "provenance", Provenance.EXTERNAL)
                     return
+            if matches_laundered(raw):
+                object.__setattr__(self, "provenance", Provenance.EXTERNAL)
+
+    # --- no implicit laundering through text/bytes conversion -------------
+    def __str__(self) -> str:
+        raise TaintError("implicit str() of a Tainted value is refused; "
+                         "use declassify(value, reason, allowance)")
+
+    def __format__(self, spec: str) -> str:
+        raise TaintError("formatting a Tainted value is refused; "
+                         "use declassify(value, reason, allowance)")
+
+    def __bytes__(self) -> bytes:
+        raise TaintError("bytes() of a Tainted value is refused; "
+                         "use declassify(value, reason, allowance)")
+
+    def __repr__(self) -> str:
+        return (f"Tainted(<redacted>, provenance={self.provenance.value!r}, "
+                f"source={self.source!r})")
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Tainted):
+            return NotImplemented
+        return (_raw(self), self.provenance, self.source) == (
+            _raw(other), other.provenance, other.source)
+
+    def __hash__(self) -> int:
+        return hash((_raw(self), self.provenance, self.source))
 
     @property
     def trusted(self) -> bool:
@@ -128,23 +189,180 @@ def is_trusted(value: Any) -> bool:
     return bool(leaves) and all(isinstance(leaf, Tainted) and leaf.trusted for leaf in leaves)
 
 
-# Known limitation (documented, I3A-2): ``user(unwrap(t))`` / ``user(str(t.value))`` /
-# ``dataclasses.replace(t, provenance=USER)`` / ``object.__setattr__`` re-label data after the
-# label has been stripped. Python cannot track provenance through plain strings. Only trusted
-# runtime code (the gateway/pipeline), never agent code, should be allowed to call ``user()`` /
+# Residual (documented, I3A-2 / I4): Python cannot track provenance through plain strings.
+# Closed in increment 4: str()/format()/bytes() of Tainted raise; ``.value`` / ``unwrap`` /
+# ``declassify`` of untrusted content fingerprint the extracted strings so that an EXACT
+# (normalised, >= 6 chars) re-label with ``user()`` / ``system()`` / ``replace(...)`` is
+# downgraded. NOT closed: ``object.__getattribute__(t, "value")``, ``vars``/``dataclasses.asdict``/
+# ``copy``/``pickle`` of a Tainted, modified strings (slicing, case changes, translation),
+# ``object.__setattr__``. Only trusted runtime code, never agent code, may call ``user()`` /
 # ``system()``; hand agents ``ToolGateway.caller()`` and nothing else.
 
+_FP_MIN_LEN = 6
+_FP_CAP = 8192
+_fp_lock = threading.Lock()
+_fp: "OrderedDict[str, None]" = OrderedDict()
 
-def unwrap(value: Any) -> Any:
+
+def _fingerprint(s: str) -> str | None:
+    norm = " ".join(unicodedata.normalize("NFKC", s).casefold().split())
+    if len(norm) < _FP_MIN_LEN:
+        return None
+    return hashlib.sha256(norm.encode("utf-8", "replace")).hexdigest()
+
+
+def _plain_strings(value: Any, _depth: int = 0):
+    """Every str (bytes decoded leniently) inside ``value``, looking through Tainted."""
+    if _depth > 50:
+        return
+    for leaf in _leaves(value):
+        if isinstance(leaf, Tainted):
+            yield from _plain_strings(_raw(leaf), _depth + 1)
+        elif isinstance(leaf, str):
+            yield leaf
+        elif isinstance(leaf, (bytes, bytearray)):
+            yield bytes(leaf).decode("utf-8", "replace")
+
+
+def _register(value: Any) -> None:
+    n = 0
+    for s in _plain_strings(value):
+        n += 1
+        if n > 10000:
+            break
+        fp = _fingerprint(s)
+        if fp is not None:
+            with _fp_lock:
+                _fp[fp] = None
+                _fp.move_to_end(fp)
+                while len(_fp) > _FP_CAP:
+                    _fp.popitem(last=False)
+
+
+def matches_laundered(value: Any) -> bool:
+    """True if any string inside ``value`` equals (normalised) a string previously extracted
+    from an UNTRUSTED ``Tainted`` via ``.value`` / ``unwrap`` / ``declassify``. Heuristic."""
+    if not _fp:
+        return False
+    for s in _plain_strings(value):
+        fp = _fingerprint(s)
+        if fp is not None:
+            with _fp_lock:
+                if fp in _fp:
+                    return True
+    return False
+
+
+def _note_access(t: "Tainted") -> None:
+    if not object.__getattribute__(t, "provenance").trusted:
+        _register(_raw(t))
+
+
+def _clear_laundered() -> None:      # tests only
+    with _fp_lock:
+        _fp.clear()
+
+
+# --- audited declassification ---------------------------------------------
+DECLASSIFY_TOOL = "taint.declassify"
+
+
+@dataclass(frozen=True)
+class DeclassificationRecord:
+    kind: str                 # "declassify" | "unwrap"
+    reason: str
+    granted_by: str
+    provenance: str           # worst untrusted provenance seen
+    source: str
+    purpose: str | None
+    at: _dt.datetime
+    caller: str               # "file:line" of the call site (best effort)
+
+
+_audit: "deque[DeclassificationRecord]" = deque(maxlen=1000)
+_hook: Any = None
+
+
+def declassification_log() -> tuple[DeclassificationRecord, ...]:
+    return tuple(_audit)
+
+
+def set_declassification_hook(hook: Any) -> None:
+    """Optional ``hook(record)`` for durable audit. If it raises, the declassification fails."""
+    global _hook
+    _hook = hook
+
+
+def declassify_allowance(granted_by: str, reason: str, purpose: str | None = None) -> Allowance:
+    return Allowance(tool=DECLASSIFY_TOOL, arg=purpose, granted_by=granted_by, reason=reason)
+
+
+def _untrusted_leaves(value: Any) -> list["Tainted"]:
+    out: list[Tainted] = []
+
+    def walk(v: Any, depth: int = 0) -> None:
+        for leaf in _leaves(v):
+            if isinstance(leaf, Tainted):
+                if not leaf.trusted:
+                    out.append(leaf)
+                if depth < 50:
+                    walk(_raw(leaf), depth + 1)
+    walk(value)
+    return out
+
+
+def _record(kind: str, value: Any, reason: str, granted_by: str, purpose: str | None,
+            track: bool = True) -> None:
+    bad = _untrusted_leaves(value)
+    if not bad:
+        return
+    try:
+        f = sys._getframe(2)
+        caller = f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}"
+    except Exception:
+        caller = "?"
+    rec = DeclassificationRecord(kind, reason, granted_by, bad[0].provenance.value,
+                                 bad[0].source, purpose, _dt.datetime.now(_dt.timezone.utc),
+                                 caller)
+    if _hook is not None:
+        _hook(rec)                       # a failing audit sink denies the declassification
+    _audit.append(rec)
+    if track:
+        _register(value)
+
+
+def _strip(value: Any) -> Any:
     if isinstance(value, Tainted):
-        return unwrap(value.value)
+        return _strip(_raw(value))
     if isinstance(value, dict):
-        return {unwrap(k): unwrap(v) for k, v in value.items()}
+        return {_strip(k): _strip(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [unwrap(v) for v in value]
+        return [_strip(v) for v in value]
     if isinstance(value, tuple):
-        return tuple(unwrap(v) for v in value)
+        return tuple(_strip(v) for v in value)
     return value
+
+
+def declassify(value: Any, reason: str, allowance: "Allowance", *, track: bool = True) -> Any:
+    """Audited removal of labels. Requires a non-empty ``reason`` and an ``Allowance`` made by
+    ``declassify_allowance`` (granted by a non-agent principal). Records a
+    ``DeclassificationRecord`` for untrusted content. The returned plain value is remembered
+    (fingerprint) so a later trusted re-label of the same string is downgraded, unless
+    ``track=False``: for trusted runtime code that deliberately consumes a deterministic tool
+    result and may legitimately pass it on as trusted (still audited, not fingerprinted)."""
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("declassify needs a reason")
+    if not isinstance(allowance, Allowance) or allowance.tool != DECLASSIFY_TOOL:
+        raise PermissionError("declassify needs a declassify Allowance")
+    _record("declassify", value, reason, str(allowance.granted_by), allowance.arg, track)
+    return _strip(value)
+
+
+def unwrap(value: Any, *, reason: str | None = None) -> Any:
+    """Strip labels (kept for compatibility). Unlike ``declassify`` it needs no Allowance, but
+    stripping UNTRUSTED content is recorded (``declassification_log``) and fingerprinted."""
+    _record("unwrap", value, reason or "", "", None)
+    return _strip(value)
 
 
 @dataclass(frozen=True)
@@ -181,16 +399,21 @@ class TaintPolicy:
             out.append(f"tool '{tool}' selected by "
                        f"{'unlabelled' if selected_by is None else selected_by.value} input")
         for name in sorted(set(security_args) | set(path_args)):
-            if name not in args or is_trusted(args[name]):
+            if name not in args:
                 continue
-            plain = unwrap(args[name])
+            laundered = matches_laundered(args[name])
+            if is_trusted(args[name]) and not laundered:
+                continue
+            plain = _strip(args[name])
             allows = self._find(tool, name)
             permitted = any(a.allowed_values is None or
                             (isinstance(plain, str) and plain in a.allowed_values) for a in allows)
             if name in security_args:
                 if not permitted:
                     out.append(f"untrusted value for security-relevant arg '{name}'"
-                               + (" (not in allowed values)" if allows else ""))
+                               + (" (not in allowed values)" if allows else "")
+                               + (" (matches declassified untrusted content)" if laundered
+                                  else ""))
             elif not permitted and not _inside(plain, sandbox_root):
                 out.append(f"untrusted path arg '{name}' outside sandbox")
         return out

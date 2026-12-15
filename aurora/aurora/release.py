@@ -14,6 +14,7 @@ from .contracts import PromotionDecision, VerificationEvidence
 from .execution import HumanApproval, HumanApprovalGate
 from .ports import InMemoryDecisionLedger
 from .principals import normalize_principal
+from .trust import ConsumeResult
 from .tvcp import AuditLog
 from .verification import DeploymentGate
 
@@ -176,9 +177,16 @@ class ReleaseController:
                         and normalize_principal(trust_decision.approver) != \
                         normalize_principal(approval.approver):
                     reasons.append("trust gate decision approver does not match the approval")
-                if not reasons and not self.decision_ledger.consume(
-                        trust_decision.decision_id or ""):
-                    reasons.append("trust gate decision was already used")
+                if not reasons:
+                    outcome = self.trust_gate.consume_decision(
+                        trust_decision, self.decision_ledger, self.trust_max_age_seconds)
+                    if outcome == ConsumeResult.REPLAYED:
+                        reasons.append("trust gate decision was already used")
+                    elif outcome == ConsumeResult.EXPIRED:
+                        reasons.append("trust gate decision has expired")
+                    elif outcome != ConsumeResult.CONSUMED:
+                        reasons.append("trust gate decision could not be consumed "
+                                       f"({outcome.value}); denied (fail closed)")
         decision = PromotionDecision(
             allowed=not reasons, reasons=reasons, artifact_digest=artifact_digest
         )

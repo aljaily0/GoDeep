@@ -15,9 +15,10 @@ Contract for implementers (important for a database-backed store):
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from .agent_contract import AgentExecutionEvent, AgentManifest, AgentState, AutonomyLevel
 from .contracts import utc_now
@@ -93,11 +94,30 @@ class TenantAllowlistStore(Protocol):
 
 
 @runtime_checkable
-class DecisionLedger(Protocol):
-    """Single-use trust decisions: ``consume`` atomically records a decision id and returns
-    True the first time, False if it was already consumed (a DB adapter needs a unique
-    constraint / INSERT ... ON CONFLICT DO NOTHING)."""
-    def consume(self, decision_id: str) -> bool: ...
+class DecisionLedgerStore(Protocol):
+    """Single-use trust decisions, shareable across processes / restarts (increment 4).
+
+    ``consume(decision_id, expires_at)`` atomically records ``decision_id`` and returns True
+    ONLY the first time. It returns False when the id was already consumed OR when
+    ``expires_at`` is already in the past (an expired decision can never be consumed, even if
+    its row was pruned). ``expires_at`` is timezone-aware; ``None`` means "never expires"
+    (such rows are never pruned; avoid). ``prune(now=None)`` deletes rows whose ``expires_at``
+    has passed and returns how many; pruning is safe because the expiry check in ``consume``
+    does not depend on the row still existing.
+
+    Fail closed: an implementation may raise on a storage error; callers (``trust.py``) treat
+    any exception, and any return value that is not exactly ``True``, as "not consumable".
+    A PostgreSQL adapter is a single statement
+    ``INSERT INTO kernel_consumed_decisions (decision_id, expires_at, consumed_at)
+    VALUES (:id, :exp, now()) ON CONFLICT (decision_id) DO NOTHING`` -> consumed iff one row
+    was inserted (``rowcount == 1``), after rejecting ``expires_at <= now()`` in the same
+    statement or transaction. See docs/AGENT_PLATFORM_INCREMENT_4.md.
+    """
+    def consume(self, decision_id: str, expires_at: datetime | None = None) -> bool: ...
+    def prune(self, now: datetime | None = None) -> int: ...
+
+
+DecisionLedger = DecisionLedgerStore    # legacy name (increment 3)
 
 
 @runtime_checkable
@@ -172,14 +192,49 @@ class InMemoryTenantAllowlistStore:
 
 
 class InMemoryDecisionLedger:
-    def __init__(self) -> None:
-        self._used: set[str] = set()
+    """Default in-memory DecisionLedgerStore. Process-local: two instances do NOT share state
+    unless they are the same object. Thread-safe. Fail closed on malformed input."""
 
-    def consume(self, decision_id: str) -> bool:
-        if decision_id in self._used:
+    def __init__(self, clock: Callable[[], datetime] = utc_now) -> None:
+        self._clock = clock
+        self._used: dict[str, datetime | None] = {}
+        self._lock = threading.Lock()
+
+    def consume(self, decision_id: str, expires_at: datetime | None = None) -> bool:
+        if not isinstance(decision_id, str) or not decision_id:
             return False
-        self._used.add(decision_id)
-        return True
+        with self._lock:
+            if decision_id in self._used:
+                return False
+            if expires_at is not None:
+                try:
+                    if not isinstance(expires_at, datetime) or self._clock() >= expires_at:
+                        return False        # expired (or malformed / naive): never consumable
+                except TypeError:
+                    return False
+            self._used[decision_id] = expires_at
+            return True
+
+    def prune(self, now: datetime | None = None) -> int:
+        with self._lock:
+            at = now if now is not None else self._clock()
+            dead = []
+            for k, exp in self._used.items():
+                try:
+                    if exp is not None and at >= exp:
+                        dead.append(k)
+                except TypeError:
+                    continue            # un-comparable: keep (never widen)
+            for k in dead:
+                del self._used[k]
+            return len(dead)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._used)
+
+
+InMemoryDecisionLedgerStore = InMemoryDecisionLedger
 
 
 class ListEventSink:
