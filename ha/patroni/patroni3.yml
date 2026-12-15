@@ -4,8 +4,17 @@ name: patroni3
 restapi:
   listen: 0.0.0.0:8008
   connect_address: patroni3:8008
+  # Basic auth for the UNSAFE endpoints (PATCH/PUT /config, POST /switchover, /restart, /reload ...). Safe GET
+  # endpoints (/health, /primary, /replica, /metrics) stay open for HAProxy and Prometheus. Rendered by
+  # entrypoint.sh from the environment (.env.ha); never put the values in this file.
+  authentication:
+    username: ${PATRONI_RESTAPI_USERNAME}
+    password: ${PATRONI_RESTAPI_PASSWORD}
 etcd3:
   hosts: etcd1:2379,etcd2:2379,etcd3:2379
+  # etcd client authentication (enabled by the etcd-auth-init service); this account may only touch /service/.
+  username: ${PATRONI_ETCD3_USERNAME}
+  password: ${PATRONI_ETCD3_PASSWORD}
 bootstrap:
   dcs:
     ttl: 30

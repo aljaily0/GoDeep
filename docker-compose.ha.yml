@@ -13,6 +13,9 @@ services:
     - --initial-advertise-peer-urls=http://etcd1:2380
     - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
     - --initial-cluster-state=new
+    environment:
+      # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
+      ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd1_data:/etcd-data
     networks:
@@ -27,6 +30,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      # unhealthy until etcd-auth-init has created the root account and enabled authentication
+      start_period: 150s
     ports:
     - 127.0.0.1:2379:2379
   etcd2:
@@ -42,6 +47,9 @@ services:
     - --initial-advertise-peer-urls=http://etcd2:2380
     - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
     - --initial-cluster-state=new
+    environment:
+      # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
+      ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd2_data:/etcd-data
     networks:
@@ -56,6 +64,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      # unhealthy until etcd-auth-init has created the root account and enabled authentication
+      start_period: 150s
     ports:
     - 127.0.0.1:2381:2379
   etcd3:
@@ -71,6 +81,9 @@ services:
     - --initial-advertise-peer-urls=http://etcd3:2380
     - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
     - --initial-cluster-state=new
+    environment:
+      # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
+      ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd3_data:/etcd-data
     networks:
@@ -85,8 +98,31 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+      # unhealthy until etcd-auth-init has created the root account and enabled authentication
+      start_period: 150s
     ports:
     - 127.0.0.1:2382:2379
+  etcd-auth-init:
+    # One-shot, idempotent (V6-08): creates the etcd root account and a "patroni" account limited to /service/ and
+    # enables etcd client authentication. Runs in the Patroni image (curl) because the etcd image has no shell.
+    # Secrets come from .env.ha only (ETCD_ROOT_PASSWORD, PATRONI_ETCD3_USERNAME/PASSWORD).
+    build: ./ha/patroni
+    restart: 'no'
+    entrypoint:
+    - sh
+    - /opt/ha/etcd-auth-init.sh
+    env_file: ./.env.ha
+    volumes:
+    - ./ha/etcd/auth-init.sh:/opt/ha/etcd-auth-init.sh:ro
+    depends_on:
+      etcd1:
+        condition: service_started
+      etcd2:
+        condition: service_started
+      etcd3:
+        condition: service_started
+    networks:
+    - aurora-ha
   patroni1:
     build: ./ha/patroni
     restart: unless-stopped
@@ -102,6 +138,8 @@ services:
         condition: service_healthy
       etcd3:
         condition: service_healthy
+      etcd-auth-init:
+        condition: service_completed_successfully
     networks:
     - aurora-ha
     ports:
@@ -129,6 +167,8 @@ services:
         condition: service_healthy
       etcd3:
         condition: service_healthy
+      etcd-auth-init:
+        condition: service_completed_successfully
     networks:
     - aurora-ha
     ports:
@@ -156,6 +196,8 @@ services:
         condition: service_healthy
       etcd3:
         condition: service_healthy
+      etcd-auth-init:
+        condition: service_completed_successfully
     networks:
     - aurora-ha
     ports:
@@ -255,9 +297,14 @@ services:
     command:
     - sh
     - -c
-    - if [ ! -f /data/sentinel.conf ]; then cp /etc/redis/sentinel.conf /data/sentinel.conf;
-      echo "sentinel auth-pass aurora-redis $$REDIS_PASSWORD" >> /data/sentinel.conf;
-      fi; exec redis-server /data/sentinel.conf --sentinel
+    - |-
+      : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
+      if [ ! -f /data/sentinel.conf ]; then cp /etc/redis/sentinel.conf /data/sentinel.conf; fi
+      # credentials are (re)written on every start: rotation works and an old volume gets them too
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
+        "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
@@ -271,7 +318,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26379 sentinel master aurora-redis | grep -q name
+      - redis-cli -p 26379 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -282,9 +329,14 @@ services:
     command:
     - sh
     - -c
-    - if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26380/' /etc/redis/sentinel.conf
-      > /data/sentinel.conf; echo "sentinel auth-pass aurora-redis $$REDIS_PASSWORD"
-      >> /data/sentinel.conf; fi; exec redis-server /data/sentinel.conf --sentinel
+    - |-
+      : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
+      if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26380/' /etc/redis/sentinel.conf > /data/sentinel.conf; fi
+      # credentials are (re)written on every start: rotation works and an old volume gets them too
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
+        "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
@@ -298,7 +350,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26380 sentinel master aurora-redis | grep -q name
+      - redis-cli -p 26380 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -309,9 +361,14 @@ services:
     command:
     - sh
     - -c
-    - if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26381/' /etc/redis/sentinel.conf
-      > /data/sentinel.conf; echo "sentinel auth-pass aurora-redis $$REDIS_PASSWORD"
-      >> /data/sentinel.conf; fi; exec redis-server /data/sentinel.conf --sentinel
+    - |-
+      : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
+      if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26381/' /etc/redis/sentinel.conf > /data/sentinel.conf; fi
+      # credentials are (re)written on every start: rotation works and an old volume gets them too
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
+        "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
@@ -325,7 +382,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26381 sentinel master aurora-redis | grep -q name
+      - redis-cli -p 26381 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -351,6 +408,7 @@ services:
       AURORA_BACKUP_DB_PASSWORD: ${AURORA_BACKUP_DB_PASSWORD:?Set AURORA_BACKUP_DB_PASSWORD in the root .env}
     volumes:
     - ./ha/postgres/provision-roles.sh:/opt/ha/provision-roles.sh:ro
+    - ./ha/postgres/scram_verifier.py:/opt/ha/scram_verifier.py:ro
     - ./ha/postgres/provision_ha_roles.sql:/opt/ha/provision_ha_roles.sql:ro
     depends_on:
     - haproxy

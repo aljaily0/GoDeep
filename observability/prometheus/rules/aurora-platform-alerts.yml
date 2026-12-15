@@ -4,8 +4,8 @@
 #   aurora_worker_up / aurora_worker_last_seen_timestamp_seconds (backend/worker_metrics_exporter.py:8-13)
 #   redis_*                                    (oliver006/redis_exporter; scraped ONLY by observability/prometheus.yml
 #                                               single-node job "redis"; prometheus-ha.yml has no Redis job)
-# What the backend does NOT export (outbox lag/dead letters, kill switch, audit-chain verify, RLS check,
-# agent refusal reasons, DB pool/health metrics) is listed in docs/operations/required-instrumentation.md
+# What the backend does NOT export (agent refusal reasons, DB pool/health metrics; outbox, kill switch, audit-chain
+# verify and RLS check ARE exported now and alerted in aurora-domain-alerts.yml) is listed in docs/operations/required-instrumentation.md
 # and deliberately has NO rule here.
 groups:
   - name: aurora_availability_basics

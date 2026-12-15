@@ -71,6 +71,42 @@ def test_scanner_only_looks_at_added_lines_and_never_returns_the_value():
     assert GH not in json.dumps(found) and set(found[0]) == {"path", "line", "rule", "line_length"}
 
 
+# V6-09: shapes the first scanner missed. Values are assembled at runtime (this file must stay scan-clean).
+HEX_LOWER = "a1b2c3d4e5f6" + "0718293a4b5c6d7e8f90"
+HEX_LOWER_DIGIT_FIRST = "9f8e7d6c5b4a" + "39281706f5e4d3c2b1a0"
+ALPHA_LOWER = "qwertyuiopasdf" + "ghjklzxcvbn"
+SPACED = "correct horse " + "battery staple"
+
+
+@pytest.mark.parametrize("line,rule", [
+    (f'secret_key = "{HEX_LOWER}"', "high_entropy_assignment"),               # lowercase hex starting a-f
+    (f'secret_key = "{HEX_LOWER_DIGIT_FIRST}"', "high_entropy_assignment"),
+    (f'api_key = "{ALPHA_LOWER}"', "high_entropy_assignment"),                # lowercase, no separator
+    ('password = "Zx9Qw3Rt7Yp2' + 'Lk5Mn8_sample"', "high_entropy_assignment"),   # placeholder word is a suffix only
+    ('password = "' + SPACED + '"', "high_entropy_assignment"),               # passphrase with spaces
+    ('DATABASE_URL = "postgresql://u:Zx9Qw3Rt7Yp2' + '@db/x"', "url_credentials"),
+    ('amqp://svc:' + 'hQ7vN2xLp9Rt@broker:5672/', "url_credentials"),
+    ('k = "sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc"', "prefixed_api_key"),
+    ('k = "sk-ant-' + 'api03-Zx9Qw3Rt7Yp2Lk5Mn8Bv4Cd"', "prefixed_api_key"),
+    ('Authorization: Bearer ' + 'eyJhbGciOiJIUzI1NiJ9.abc123DEF456ghi', "bearer_credential"),
+    ("headers = {'Authorization': 'Bearer " + "Zx9Qw3Rt7Yp2Lk5Mn8Bv4'}", "bearer_credential"),
+])
+def test_scanner_detects_previously_missed_secret_shapes(line, rule):
+    assert rule in scan_line(line)
+
+
+@pytest.mark.parametrize("line", [
+    "password = 'Enter your password here'", 'label = "Password must be at least 12 characters"',
+    "password = 'REPLACE_WITH_URL_SAFE_HEX_PASSWORD'", "secret = 'your_api_key_here'",
+    "url = 'postgresql://user:password@localhost/db'", "DATABASE_URL=postgresql://user:${DB_PASSWORD}@db/x",
+    "headers = {'Authorization': f'Bearer {token}'}", "k = 'sk_live_" + "x" * 24 + "'",
+    "token = 'authentication_token_value'", "token = 'internationalization'",
+    "password_field = 'user_password_field'", "secret = settings.secret_key_value", "hash = '" + HEX_LOWER + "'",
+])
+def test_scanner_stays_quiet_on_benign_lines(line):
+    assert scan_line(line) == []
+
+
 # ------------------------------------------------------------------ secret verifier (pipeline)
 @pytest.mark.parametrize("secret", [KEY, f"AWS = '{AWS}'", f"t = '{GH}'", f"s = '{SLACK}'",
                                     f"PASSWORD = '{RAND}'"])
@@ -115,11 +151,17 @@ class FixedRunner(SubprocessTestRunner):
         return SandboxResult(self.rc, "", "", self.timed_out)
 
 
-@pytest.mark.parametrize("rc,timed_out", [(127, False), (125, False), (124, True)])
+@pytest.mark.parametrize("rc,timed_out", [(127, False), (125, False), (124, True),
+                                          (2, False), (3, False), (4, False), (137, False), (139, False)])
 def test_baseline_infrastructure_failure_is_inconclusive_and_denies(tmp_path, repo, rc, timed_out):
     e = Env(tmp_path, runner=FixedRunner(rc, timed_out))
     res = e.run(repo, PatchReplayWorker(GOOD))
     assert res.status == "denied" and verdicts(res)[V_BASELINE] == Verdict.INCONCLUSIVE
+
+
+def test_baseline_exit_code_1_is_the_only_demonstrated_failure(tmp_path, repo):
+    res = Env(tmp_path, runner=FixedRunner(1)).run(repo, PatchReplayWorker(GOOD))
+    assert verdicts(res)[V_BASELINE] == Verdict.ALLOW
 
 
 def test_baseline_with_no_collected_tests_denies(tmp_path, repo):

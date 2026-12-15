@@ -357,6 +357,11 @@ class BaselineFailsVerifier(_SweVerifier):
         if rc == 5:
             return (Verdict.DENY, "baseline collected no tests: failure cannot be demonstrated",
                     details, "tool_output")
+        if rc != 1:
+            # pytest: 1 = tests ran and failed. 2 interrupted/collection error, 3 internal error, 4 usage error,
+            # 137/139 killed (OOM/segfault) etc. prove nothing about the target test (V6-10).
+            return (Verdict.INCONCLUSIVE, f"baseline run inconclusive: exit code {rc} is not a test failure (1)",
+                    details, "tool_output")
         return Verdict.ALLOW, f"target test fails on the base tree (rc={rc})", details, "tool_output"
 
 

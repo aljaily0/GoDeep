@@ -34,13 +34,31 @@ _PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
 )
 _GENERIC = re.compile(
     r"""(?ix)
-    (?P<name>[\w.\-]*(?:secret|passw(?:or)?d|passwd|token|api[_\-]?key|private[_\-]?key)[\w.\-]*)
+    (?P<name>[\w.\-]*(?:secret|passw(?:or)?d|passphrase|passwd|token|api[_\-]?key|private[_\-]?key)[\w.\-]*)
     ["']?\s*[:=]\s*
     (?:["'](?P<q>[^"'\s]{12,})["']|(?P<u>[A-Za-z0-9+/_\-=.]{16,})(?=\s*(?:\#.*)?$))""")
-_PLACEHOLDER = re.compile(r"(?i)example|changeme|change_me|placeholder|your[_\-]|dummy|sample|"
-                          r"redacted|xxxx|\*{4}|<[^>]*>|\$\{|\{\{|%\(|os\.environ|getenv|"
-                          r"fixture|not[_\-]?a[_\-]?secret")
+# Quoted passphrase containing spaces (e.g. password = "correct horse battery staple"); only for password-like names.
+_SPACED = re.compile(
+    r"""(?ix)
+    (?P<name>[\w.\-]*(?:secret|passw(?:or)?d|passphrase|passwd)[\w.\-]*)
+    ["']?\s*[:=]\s*["'](?P<v>[^"'\n]*\s[^"'\n]*)["']""")
+# URL with embedded credentials: scheme://user:password@host
+_URL_CRED = re.compile(r"\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@'\"]{1,64}:(?P<v>[^\s@/'\"]{8,})@[^\s'\"]+", re.I)
+# Authorization header / bearer credential with a literal value
+_BEARER = re.compile(
+    r"(?i)(?:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|token|basic)|\bbearer)\s+"
+    r"(?P<v>[A-Za-z0-9._~+/\-]{16,}=*)")
+# Prefix-specific keys whose body is validated by _real_token_body (placeholders such as sk_live_xxxxxxxx are ignored)
+_PREFIXED = re.compile(r"\b(?:[sr]k_live_|pk_live_|sk-ant-|sk-proj-|sk-)(?P<v>[A-Za-z0-9_\-]{20,})")
+
+# Templating / code markers: the value is a reference, never a literal secret.
+_TEMPLATE = re.compile(r"(?i)<[^>]*>|\$\{|\{\{|%\(|os\.environ|getenv|\$\(")
+# Placeholder WORDS. A value is only a placeholder when, once these words are removed, nothing secret-looking is left:
+# "Zx9Qw3Rt7Yp2Lk5Mn8_sample" must still be scanned (V6-09), "changeme-please" must not.
+_PLACEHOLDER_WORDS = re.compile(r"(?i)example|changeme|change_me|placeholder|your[_\-]?|dummy|sample|redacted|"
+                                r"replace[_\-]?with|xxxx+|\*{4,}|fixture|not[_\-]?a[_\-]?secret")
 MIN_ENTROPY = 3.3
+_PURE_ALPHA_MIN_ENTROPY = 3.8        # a long lowercase/alphabetic token that is not an English-like word
 
 
 def shannon_entropy(value: str) -> float:
@@ -50,18 +68,66 @@ def shannon_entropy(value: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in Counter(value).values())
 
 
+def _is_placeholder(value: str) -> bool:
+    if _TEMPLATE.search(value):
+        return True
+    if not _PLACEHOLDER_WORDS.search(value):
+        return False
+    rest = _PLACEHOLDER_WORDS.sub("", value)
+    alnum = re.sub(r"[^A-Za-z0-9]", "", rest)
+    if len(alnum) < 8:
+        return True
+    # what is left is only short lowercase words ("api_key_here"), not a token
+    segs = [x for x in re.split(r"[^A-Za-z0-9]+", rest) if x]
+    return all(re.fullmatch(r"[a-z]{1,10}|[A-Z]{1,10}", x) for x in segs) and len(segs) > 1
+
+
+def _is_code_reference(value: str) -> bool:
+    """snake_case / dotted identifiers (a.b.c, user_password_field) are code, not secrets. A separator is required
+    (plain lowercase hex such as a1b2c3... is NOT a code reference) and digits must be rare."""
+    if "(" in value or not re.fullmatch(r"[a-z_][a-z0-9_.]*", value) or not re.search(r"[_.]", value):
+        return "(" in value
+    digits = sum(ch.isdigit() for ch in value)
+    return digits / len(value) <= 0.15
+
+
+def _looks_secret(value: str) -> bool:
+    if _is_placeholder(value) or len(set(value)) < 6 or _is_code_reference(value):
+        return False
+    if re.fullmatch(r"[A-Za-z]+", value):       # no digits/symbols: only random-looking strings count, not words
+        return shannon_entropy(value) >= _PURE_ALPHA_MIN_ENTROPY
+    return shannon_entropy(value) >= MIN_ENTROPY
+
+
+# words that make a spaced value a human-readable message rather than a passphrase
+_MESSAGE_WORDS = re.compile(r"(?i)\b(?:password|passphrase|secret|token|key|enter|invalid|incorrect|required|must|"
+                            r"please|error|missing|forgot|reset|change|expired|confirm|wrong|your|the|not|is|are)\b")
+
+
+def _spaced_passphrase(value: str) -> bool:
+    words = value.split()
+    if not 3 <= len(words) <= 10 or len(value) < 16 or value.rstrip()[-1:] in ".?!:;" or _is_placeholder(value):
+        return False
+    if _MESSAGE_WORDS.search(value) or any(ch in value for ch in "{}()[]"):
+        return False
+    return shannon_entropy(value) >= MIN_ENTROPY
+
+
 def scan_line(line: str) -> list[str]:
     """Rule names that match one added line (no values returned)."""
     hits = [rule for rule, rx in _PATTERNS if rx.search(line)]
     for m in _GENERIC.finditer(line):
-        value = m.group("q") or m.group("u") or ""
-        if _PLACEHOLDER.search(value) or len(set(value)) < 6:
-            continue
-        # code references (a.b.c, snake_case_call) are not secrets
-        if re.fullmatch(r"[a-z_][a-z0-9_.]*", value) or "(" in value:
-            continue
-        if shannon_entropy(value) >= MIN_ENTROPY:
+        if _looks_secret(m.group("q") or m.group("u") or ""):
             hits.append("high_entropy_assignment")
+    if any(_spaced_passphrase(m.group("v")) for m in _SPACED.finditer(line)):
+        hits.append("high_entropy_assignment")
+    if any(_looks_secret(m.group("v")) for m in _URL_CRED.finditer(line)):
+        hits.append("url_credentials")
+    if any(not _is_placeholder(m.group("v")) and shannon_entropy(m.group("v")) >= MIN_ENTROPY
+           for m in _BEARER.finditer(line)):
+        hits.append("bearer_credential")
+    if any(not _is_placeholder(m.group("v")) and len(set(m.group("v"))) >= 8 for m in _PREFIXED.finditer(line)):
+        hits.append("prefixed_api_key")
     return hits
 
 

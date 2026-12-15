@@ -1,6 +1,6 @@
 # Runbook: audit chain verification failure
 
-Detection today: manual call of `GET /api/v1/organizations/{organization_id}/audit-events/verify` (permission `audit.read`, `backend/app/enterprise_api.py:84-86`). A failure is a **200 response with `"valid": false`**, not an HTTP error. There is no metric, scheduled verification or log line yet (`required-instrumentation.md` section 2); the restore drill (`ha/dr-drill/restore_drill.sh`) also verifies every organization's chain after a restore.
+Detection: the distributed worker runs a periodic sweep (`AUDIT_VERIFY_INTERVAL_SECONDS`, default 900 in the compose files; `backend/app/integrity_jobs.py`) over every organization and exposes `aurora_audit_chain_invalid_orgs`, `aurora_audit_chain_unverifiable_orgs`, `aurora_audit_chain_last_verified_timestamp_seconds` and `aurora_audit_chain_verifications_total{result}` on the `aurora-relay` scrape job. Alerts (`observability/prometheus/rules/aurora-domain-alerts.yml`, group `aurora_domain_integrity`): `AuroraAuditChainInvalid` (critical, page), `AuroraAuditChainUnverifiable` (warning), `AuroraAuditChainVerificationStale` (warning; also fires when the job is disabled). The worker log lines `audit chain INVALID` / `audit chain UNVERIFIABLE` carry `organization_id`, `reason`, `first_invalid_seq`. Manual check: `GET /api/v1/organizations/{organization_id}/audit-events/verify` (permission `audit.read`); a failure is a **200 response with `"valid": false`**, not an HTTP error. The restore drill (`ha/dr-drill/restore_drill.sh`) also verifies every organization's chain after a restore.
 
 Treat every `valid:false` as a potential security incident until proven to be a data-handling accident.
 
@@ -30,4 +30,4 @@ SELECT count(*), max(seq) FROM enterprise_audit_events WHERE organization_id = :
 Never "repair" hashes in place. Options after the investigation: restore the tables from the last verified backup into a scratch database, verify that chain, and decide with the security owner whether to replace the production rows (this loses events after the backup; the outbox and application logs can help to reconcile) or keep production data and document the broken range as a known-tampered segment. Any such action must itself be recorded outside the chain.
 
 ## 5. Verify and follow up
-Re-run verify for the organization (and, until the scheduled job exists, for all organizations: `SELECT id FROM companies`). Add detection (A1-A3) to the backlog if not yet implemented.
+Re-run verify for the organization; the scheduled sweep re-checks all organizations and clears the gauges on its next pass (at most `AUDIT_VERIFY_INTERVAL_SECONDS`).

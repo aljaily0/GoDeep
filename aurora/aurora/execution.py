@@ -49,6 +49,9 @@ class DockerSandboxRunner:
         self.workspace = Path(workspace).resolve()
         if not self.workspace.is_dir():
             raise ValueError("workspace must be an existing directory")
+        if "," in str(self.workspace) or "\x00" in str(self.workspace):
+            # the path is placed in a comma-separated --mount option: a comma would inject further options
+            raise ValueError("workspace path must not contain a comma")
         if not _DIGEST_IMAGE.fullmatch(image):
             raise ValueError("sandbox image must be pinned by sha256 digest")
         if timeout_seconds <= 0 or pids_limit <= 0:
@@ -76,7 +79,7 @@ class DockerSandboxRunner:
         )
 
     def build_command(self, argv: Command, container_name: str | None = None) -> list[str]:
-        if not argv or any(not isinstance(part, str) or not part or "\\x00" in part for part in argv):
+        if not argv or any(not isinstance(part, str) or not part or "\x00" in part for part in argv):
             raise ValueError("container command must be a non-empty argv sequence")
         name = container_name or f"aurora-job-{uuid4().hex}"
         return [

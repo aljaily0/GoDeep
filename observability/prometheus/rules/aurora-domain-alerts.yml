@@ -1,7 +1,13 @@
 # Domain alerts for the metrics added in backend increment 5 (backend/app/metrics.py). Every name and label below
-# exists there; see backend/OPERATIONS_INSTRUMENTATION_INCREMENT_5.md section 3. Not alerted (no such metric):
-# audit-chain verification, tool denials, DB pool, backup freshness.
+# exists there; see backend/OPERATIONS_INSTRUMENTATION_INCREMENT_5.md section 3. Audit-chain verification and the
+# periodic RLS re-check (increment 6 metrics) are alerted in groups aurora_domain_integrity / aurora_domain_safety.
+# Not alerted (no such metric): tool denials, DB pool, backup freshness, and "the RLS re-check job stopped running"
+# (aurora_rls_check_ok has no timestamp companion).
 # Notes:
+#   * The integrity gauges (aurora_audit_chain_*, aurora_rls_check_*) are set by the periodic integrity job in the
+#     distributed worker (AUDIT_VERIFY_INTERVAL_SECONDS / RLS_RECHECK_INTERVAL_SECONDS, set in the compose files;
+#     scraped by job "aurora-relay"). The API process exports the same names but never runs the job, so its
+#     values stay at the Gauge default 0: expressions aggregate with max() so the worker's value wins.
 #   * The DB-derived gauges (outbox backlog/age/dead letters, kill switch) are computed per API replica at scrape time
 #     and are cluster-wide values, so every replica reports the same number: expressions aggregate with max().
 #   * The relay counters/gauge (aurora_outbox_published_total, *_publish_failures_total, *_relay_loop_failures_total,
@@ -125,8 +131,8 @@ groups:
         for: 1m
         labels: {severity: critical, notify: page, component: database}
         annotations:
-          summary: "RLS startup check reported problems on {{ $labels.instance }}"
-          description: "aurora_rls_check_ok is 0: the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
+          summary: "RLS check reported problems on {{ $labels.instance }}"
+          description: "aurora_rls_check_ok is 0 (startup check in the API, periodic re-check in the worker; a worker whose RLS_RECHECK_INTERVAL_SECONDS is 0 never sets it and also reads 0): the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
           runbook_url: docs/operations/runbook-rls-role-misconfiguration.md
 
   - name: aurora_domain_agents_and_problems
@@ -160,3 +166,36 @@ groups:
           summary: "API returns 500/503 problem responses"
           description: "{{ $value | humanize }} 500/503 problem responses/s for 10m."
           runbook_url: docs/operations/runbook-api-outage.md
+
+  - name: aurora_domain_integrity
+    # Audit-chain tamper detection (increment 6). Thresholds assume AUDIT_VERIFY_INTERVAL_SECONDS=900 (compose
+    # default): the stale threshold is 4 intervals. Scale it if the interval is changed.
+    rules:
+      - alert: AuroraAuditChainInvalid
+        expr: max(aurora_audit_chain_invalid_orgs) > 0
+        for: 1m
+        labels: {severity: critical, notify: page, component: audit}
+        annotations:
+          summary: "Audit chain proven invalid for {{ $value }} organization(s)"
+          description: "The last verification sweep found {{ $value }} organization(s) whose audit chain does not verify (edited, reordered or deleted rows, head mismatch). Treat as a potential security incident; the worker log line 'audit chain INVALID' carries organization_id, reason and first_invalid_seq."
+          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      - alert: AuroraAuditChainUnverifiable
+        expr: max(aurora_audit_chain_unverifiable_orgs) > 0
+        for: 15m
+        labels: {severity: warning, notify: ticket, component: audit}
+        annotations:
+          summary: "Audit chain could not be verified for {{ $value }} organization(s)"
+          description: "The last sweep could not verify {{ $value }} organization(s) (missing/unknown audit key id, unknown algorithm, DB error). Unverifiable is never reported as valid: fix the key configuration or the database error, then the next sweep clears it."
+          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      - alert: AuroraAuditChainVerificationStale
+        # last_verified only advances when a sweep finished with NO error, so this also fires while unverifiable
+        # organizations persist, and when the job is disabled (gauge stays 0 -> huge age) or the worker is gone.
+        expr: |
+          (time() - max(aurora_audit_chain_last_verified_timestamp_seconds) > 3600)
+          or absent(aurora_audit_chain_last_verified_timestamp_seconds)
+        for: 15m
+        labels: {severity: warning, notify: ticket, component: audit}
+        annotations:
+          summary: "No complete audit-chain verification sweep in over an hour"
+          description: "aurora_audit_chain_last_verified_timestamp_seconds is older than 1h (or missing). Check that the distributed worker runs with AUDIT_VERIFY_INTERVAL_SECONDS > 0 and that job aurora-relay is up; tampering is undetected while this fires."
+          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md

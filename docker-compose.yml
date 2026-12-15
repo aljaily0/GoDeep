@@ -64,7 +64,10 @@ services:
       DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@postgres:5432/ai_business_os
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
     ports:
-      - "8000:8000"
+      # Loopback only: /metrics is served on the same port and has no authentication (V6-16). Prometheus scrapes
+      # backend:8000 on the compose network and is not affected. Put a reverse proxy in front for public access and
+      # deny /metrics there; set BACKEND_BIND_ADDRESS=0.0.0.0 only behind such a proxy/firewall.
+      - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     depends_on:
       db-provision:
         condition: service_completed_successfully
@@ -128,6 +131,11 @@ services:
       JOB_CONSUMER_GROUP: aurora-workers
       # Relay counters (app/metrics.py) are exposed on this port inside the compose network only (never published); scraped by job aurora-relay.
       AURORA_WORKER_METRICS_PORT: "9201"
+      # Periodic integrity jobs (V6-03), non-zero by default: audit-chain verification of every organization and the RLS
+      # role/policy re-check. They publish aurora_audit_chain_* / aurora_rls_check_* on the port above; see the
+      # AuroraAuditChain* and AuroraRlsCheckNotOk alerts. The alert thresholds assume 900 s for the audit sweep.
+      AUDIT_VERIFY_INTERVAL_SECONDS: ${AUDIT_VERIFY_INTERVAL_SECONDS:-900}
+      RLS_RECHECK_INTERVAL_SECONDS: ${RLS_RECHECK_INTERVAL_SECONDS:-300}
     command: ["python", "-m", "distributed_worker"]
     depends_on:
       db-provision:

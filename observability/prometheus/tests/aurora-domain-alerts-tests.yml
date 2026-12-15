@@ -88,8 +88,8 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, notify: page, component: database, instance: api1}
             exp_annotations:
-              summary: "RLS startup check reported problems on api1"
-              description: "aurora_rls_check_ok is 0: the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
+              summary: "RLS check reported problems on api1"
+              description: "aurora_rls_check_ok is 0 (startup check in the API, periodic re-check in the worker; a worker whose RLS_RECHECK_INTERVAL_SECONDS is 0 never sets it and also reads 0): the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
               runbook_url: docs/operations/runbook-rls-role-misconfiguration.md
       - eval_time: 30m
         alertname: AuroraAgentExecutionFailureRatioHigh
@@ -152,3 +152,83 @@ tests:
       - eval_time: 30m
         alertname: AuroraAgentExecutionFailureRatioHigh
         exp_alerts: []
+
+  # --- audit-chain integrity alerts (V6-03) -------------------------------------------------------------------
+  # Tampered chain, one unverifiable org, and a verification timestamp that never advanced (API-process style 0).
+  # The extra "api" series at 0 proves max() lets the worker's value win over the API's Gauge default.
+  - interval: 1m
+    input_series:
+      - series: 'aurora_audit_chain_invalid_orgs{job="aurora-relay"}'
+        values: '0 0 0 1+0x120'
+      - series: 'aurora_audit_chain_invalid_orgs{job="ai-business-os-api"}'
+        values: '0+0x123'
+      - series: 'aurora_audit_chain_unverifiable_orgs{job="aurora-relay"}'
+        values: '2+0x123'
+      - series: 'aurora_audit_chain_last_verified_timestamp_seconds{job="aurora-relay"}'
+        values: '0+0x123'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AuroraAuditChainInvalid
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AuroraAuditChainInvalid
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: audit}
+            exp_annotations:
+              summary: "Audit chain proven invalid for 1 organization(s)"
+              description: "The last verification sweep found 1 organization(s) whose audit chain does not verify (edited, reordered or deleted rows, head mismatch). Treat as a potential security incident; the worker log line 'audit chain INVALID' carries organization_id, reason and first_invalid_seq."
+              runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      - eval_time: 10m
+        alertname: AuroraAuditChainUnverifiable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AuroraAuditChainUnverifiable
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: audit}
+            exp_annotations:
+              summary: "Audit chain could not be verified for 2 organization(s)"
+              description: "The last sweep could not verify 2 organization(s) (missing/unknown audit key id, unknown algorithm, DB error). Unverifiable is never reported as valid: fix the key configuration or the database error, then the next sweep clears it."
+              runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      - eval_time: 90m
+        alertname: AuroraAuditChainVerificationStale
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: audit}
+            exp_annotations:
+              summary: "No complete audit-chain verification sweep in over an hour"
+              description: "aurora_audit_chain_last_verified_timestamp_seconds is older than 1h (or missing). Check that the distributed worker runs with AUDIT_VERIFY_INTERVAL_SECONDS > 0 and that job aurora-relay is up; tampering is undetected while this fires."
+              runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+
+  # Healthy: sweeps keep finishing (timestamp tracks time(), value = seconds), nothing invalid -> silent.
+  - interval: 1m
+    input_series:
+      - series: 'aurora_audit_chain_invalid_orgs{job="aurora-relay"}'
+        values: '0+0x123'
+      - series: 'aurora_audit_chain_unverifiable_orgs{job="aurora-relay"}'
+        values: '0+0x123'
+      - series: 'aurora_audit_chain_last_verified_timestamp_seconds{job="aurora-relay"}'
+        values: '0+60x123'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AuroraAuditChainInvalid
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: AuroraAuditChainUnverifiable
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: AuroraAuditChainVerificationStale
+        exp_alerts: []
+
+  # Metric missing entirely (no scrape of any process exporting it): absent() branch fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ai-business-os-api"}'
+        values: '1+0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuroraAuditChainVerificationStale
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: audit}
+            exp_annotations:
+              summary: "No complete audit-chain verification sweep in over an hour"
+              description: "aurora_audit_chain_last_verified_timestamp_seconds is older than 1h (or missing). Check that the distributed worker runs with AUDIT_VERIFY_INTERVAL_SECONDS > 0 and that job aurora-relay is up; tampering is undetected while this fires."
+              runbook_url: docs/operations/runbook-audit-chain-verification-failure.md

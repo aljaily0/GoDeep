@@ -47,10 +47,20 @@ def test_sandbox_rejects_unpinned_image(tmp_path, image):
 def test_sandbox_rejects_invalid_argv_and_reports_missing_docker(tmp_path):
     sandbox = DockerSandboxRunner(tmp_path, image=IMAGE, runner=lambda c, t: (_ for _ in ()).throw(FileNotFoundError("docker")))
     with pytest.raises(ValueError):
-        sandbox.execute(["python", "bad\\x00arg"])
+        sandbox.execute(["python", "bad\x00arg"])          # a real NUL byte (V6-17)
     result = sandbox.execute(["python", "--version"])
     assert result.returncode == 127
     assert "unavailable" in result.stderr
+
+
+def test_sandbox_accepts_the_literal_text_backslash_x00_and_rejects_a_workspace_path_with_a_comma(tmp_path):
+    sandbox = DockerSandboxRunner(tmp_path, image=IMAGE)
+    cmd = sandbox.build_command(["python", "-c", "print('\\x00')"])   # four characters, not a NUL
+    assert cmd[-1] == "print('\\x00')"
+    bad = tmp_path / "a,readonly"
+    bad.mkdir()
+    with pytest.raises(ValueError, match="comma"):
+        DockerSandboxRunner(bad, image=IMAGE)
 
 
 def test_human_approval_is_bound_to_digest_action_and_trusted_signature():

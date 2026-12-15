@@ -2,6 +2,9 @@
 set -Eeuo pipefail
 : "${PATRONI_API_BASES:=http://localhost:8008,http://localhost:8009,http://localhost:8010}"
 : "${ETCD_ENDPOINTS:=http://localhost:2379,http://localhost:2381,http://localhost:2382}"
+# etcd client authentication is enabled in the HA stack (V6-08): export ETCD_USER=root:<ETCD_ROOT_PASSWORD> (etcdctl
+# reads ETCDCTL_USER); it is never passed on the command line. Patroni GET /health needs no credentials.
+[[ -z "${ETCD_USER:-}" ]] || export ETCDCTL_USER="$ETCD_USER"
 command -v curl >/dev/null
 command -v etcdctl >/dev/null
 healthy=0
