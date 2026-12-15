@@ -95,8 +95,43 @@ def test_sandbox_timeout_requests_container_termination(tmp_path):
         return subprocess.CompletedProcess(command, 0, "killed", "")
 
     sandbox = DockerSandboxRunner(tmp_path, image=IMAGE, timeout_seconds=2, runner=runner)
+    sandbox.sleep = lambda seconds: None
     result = sandbox.execute(["python", "-c", "pass"])
     assert result.timed_out
     assert result.returncode == 124
     assert calls[1][:2] == ["docker", "kill"]
     assert calls[1][2].startswith("aurora-job-")
+
+
+def test_sandbox_timeout_retries_removal_when_container_is_created_late(tmp_path):
+    # Race seen under load: the CLI times out before the daemon creates the container,
+    # the first `rm -f` finds nothing, and the container then appears (state Created).
+    calls = []
+    inspections = iter([0, 0, 1])          # exists, still exists, then gone
+
+    def runner(command, timeout):
+        calls.append(command)
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, timeout)
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(command, next(inspections), "", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    sandbox = DockerSandboxRunner(tmp_path, image=IMAGE, timeout_seconds=2, runner=runner)
+    sandbox.sleep = lambda seconds: None
+    result = sandbox.execute(["python", "-c", "pass"])
+    assert result.timed_out and result.returncode == 124
+    assert [c[:2] for c in calls].count(["docker", "rm"]) == 3
+    assert "NOT confirmed" not in result.stderr
+
+
+def test_sandbox_timeout_reports_unconfirmed_removal(tmp_path):
+    def runner(command, timeout):
+        if command[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(command, 0, "", "")   # inspect always finds it
+
+    sandbox = DockerSandboxRunner(tmp_path, image=IMAGE, timeout_seconds=2, runner=runner)
+    sandbox.sleep = lambda seconds: None
+    result = sandbox.execute(["python", "-c", "pass"])
+    assert result.timed_out and "removal NOT confirmed" in result.stderr

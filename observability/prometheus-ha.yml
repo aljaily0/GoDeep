@@ -2,6 +2,10 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  # Mount ./observability/prometheus/rules at /etc/prometheus/rules (compose owner); a glob with no match is not an error.
+  - /etc/prometheus/rules/*.yml
+
 scrape_configs:
   - job_name: ai-business-os-api
     metrics_path: /metrics

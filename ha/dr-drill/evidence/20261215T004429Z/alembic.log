@@ -1,0 +1,64 @@
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial_schema, Create initial schema and add fields missing from early MVP databases.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001_initial_schema, Create initial schema and add fields missing from early MVP databases.
+INFO  [alembic.runtime.migration] Running upgrade 0001_initial_schema -> 0002_business_modules, Add CRM, projects, products, finance, knowledge, automation and execution tables.
+INFO  [alembic.runtime.migration] Running upgrade 0001_initial_schema -> 0002_business_modules, Add CRM, projects, products, finance, knowledge, automation and execution tables.
+INFO  [alembic.runtime.migration] Running upgrade 0002_business_modules -> 0003_ai_ceo_plan_idempotency, Add idempotency records for AI CEO plan approvals.
+INFO  [alembic.runtime.migration] Running upgrade 0002_business_modules -> 0003_ai_ceo_plan_idempotency, Add idempotency records for AI CEO plan approvals.
+INFO  [alembic.runtime.migration] Running upgrade 0003_ai_ceo_plan_idempotency -> 0004_ai_ceo_agent_task_assignment, Add optional AI agent assignment to tasks.
+INFO  [alembic.runtime.migration] Running upgrade 0003_ai_ceo_plan_idempotency -> 0004_ai_ceo_agent_task_assignment, Add optional AI agent assignment to tasks.
+INFO  [alembic.runtime.migration] Running upgrade 0004_ai_ceo_agent_task_assignment -> 0005_agent_execution_idempotency, Add request-level idempotency to agent task execution.
+INFO  [alembic.runtime.migration] Running upgrade 0004_ai_ceo_agent_task_assignment -> 0005_agent_execution_idempotency, Add request-level idempotency to agent task execution.
+INFO  [alembic.runtime.migration] Running upgrade 0005_agent_execution_idempotency -> 0006_task_action_directive, Separate executable task directives from descriptive/AI-generated prose.
+INFO  [alembic.runtime.migration] Running upgrade 0005_agent_execution_idempotency -> 0006_task_action_directive, Separate executable task directives from descriptive/AI-generated prose.
+INFO  [alembic.runtime.migration] Running upgrade 0006_task_action_directive -> 0007_revoked_tokens, Add persistent access-token revocation for logout.
+INFO  [alembic.runtime.migration] Running upgrade 0006_task_action_directive -> 0007_revoked_tokens, Add persistent access-token revocation for logout.
+INFO  [alembic.runtime.migration] Running upgrade 0007_revoked_tokens -> 0008_user_token_version, Add token version for global session invalidation.
+INFO  [alembic.runtime.migration] Running upgrade 0007_revoked_tokens -> 0008_user_token_version, Add token version for global session invalidation.
+INFO  [alembic.runtime.migration] Running upgrade 0008_user_token_version -> 0009_password_reset_tokens, Add single-use password reset token storage.
+INFO  [alembic.runtime.migration] Running upgrade 0008_user_token_version -> 0009_password_reset_tokens, Add single-use password reset token storage.
+INFO  [alembic.runtime.migration] Running upgrade 0009_password_reset_tokens -> 0010_ownership_transfer_audit, Ownership transfer is represented by existing membership roles; no schema change.
+INFO  [alembic.runtime.migration] Running upgrade 0009_password_reset_tokens -> 0010_ownership_transfer_audit, Ownership transfer is represented by existing membership roles; no schema change.
+INFO  [alembic.runtime.migration] Running upgrade 0010_ownership_transfer_audit -> 0011_finance_composite_indexes, Add composite indexes for company-scoped finance queries.
+INFO  [alembic.runtime.migration] Running upgrade 0010_ownership_transfer_audit -> 0011_finance_composite_indexes, Add composite indexes for company-scoped finance queries.
+INFO  [alembic.runtime.migration] Running upgrade 0011_finance_composite_indexes -> 0012_tenant_query_indexes, Add composite indexes for tenant-scoped CRM, product and finance filters.
+INFO  [alembic.runtime.migration] Running upgrade 0011_finance_composite_indexes -> 0012_tenant_query_indexes, Add composite indexes for tenant-scoped CRM, product and finance filters.
+INFO  [alembic.runtime.migration] Running upgrade 0012_tenant_query_indexes -> 0013_ai_software_factory, Add tenant-scoped AI Software Factory project and task tracking.
+INFO  [alembic.runtime.migration] Running upgrade 0012_tenant_query_indexes -> 0013_ai_software_factory, Add tenant-scoped AI Software Factory project and task tracking.
+INFO  [alembic.runtime.migration] Running upgrade 0013_ai_software_factory -> 0014_software_task_dependencies, Add priorities and task dependencies to software factory tasks.
+INFO  [alembic.runtime.migration] Running upgrade 0013_ai_software_factory -> 0014_software_task_dependencies, Add priorities and task dependencies to software factory tasks.
+INFO  [alembic.runtime.migration] Running upgrade 0014_software_task_dependencies -> 0015_software_task_runs, Add auditable software task execution requests.
+INFO  [alembic.runtime.migration] Running upgrade 0014_software_task_dependencies -> 0015_software_task_runs, Add auditable software task execution requests.
+INFO  [alembic.runtime.migration] Running upgrade 0015_software_task_runs -> 0016_software_worker_artifacts, Persist worker result metadata and generated artifact location.
+INFO  [alembic.runtime.migration] Running upgrade 0015_software_task_runs -> 0016_software_worker_artifacts, Persist worker result metadata and generated artifact location.
+INFO  [alembic.runtime.migration] Running upgrade 0003_ai_ceo_plan_idempotency, 0016_software_worker_artifacts -> 0017_software_run_event_timeline, Merge existing migration heads and add Software Factory run timeline events.
+INFO  [alembic.runtime.migration] Running upgrade 0003_ai_ceo_plan_idempotency, 0016_software_worker_artifacts -> 0017_software_run_event_timeline, Merge existing migration heads and add Software Factory run timeline events.
+INFO  [alembic.runtime.migration] Running upgrade 0017_software_run_event_timeline -> 0018_software_repair_attempts, Persist company-scoped software repair attempts.
+INFO  [alembic.runtime.migration] Running upgrade 0017_software_run_event_timeline -> 0018_software_repair_attempts, Persist company-scoped software repair attempts.
+INFO  [alembic.runtime.migration] Running upgrade 0018_software_repair_attempts -> 0019_software_repair_cycle_reports, Persist sanitized repair-cycle reports per Software Factory run.
+INFO  [alembic.runtime.migration] Running upgrade 0018_software_repair_attempts -> 0019_software_repair_cycle_reports, Persist sanitized repair-cycle reports per Software Factory run.
+INFO  [alembic.runtime.migration] Running upgrade 0019_software_repair_cycle_reports -> 0020_distributed_runtime, Add PostgreSQL durable job ledger and transactional Redis outbox.
+INFO  [alembic.runtime.migration] Running upgrade 0019_software_repair_cycle_reports -> 0020_distributed_runtime, Add PostgreSQL durable job ledger and transactional Redis outbox.
+INFO  [alembic.runtime.migration] Running upgrade 0020_distributed_runtime -> 0021_iam_sessions_mfa, Add persistent authentication sessions and encrypted TOTP MFA fields.
+INFO  [alembic.runtime.migration] Running upgrade 0020_distributed_runtime -> 0021_iam_sessions_mfa, Add persistent authentication sessions and encrypted TOTP MFA fields.
+INFO  [alembic.runtime.migration] Running upgrade 0021_iam_sessions_mfa -> 0022_enterprise_core, Enterprise core: hash-chained audit events, approvals, transactional outbox, idempotency records.
+INFO  [alembic.runtime.migration] Running upgrade 0021_iam_sessions_mfa -> 0022_enterprise_core, Enterprise core: hash-chained audit events, approvals, transactional outbox, idempotency records.
+INFO  [alembic.runtime.migration] Running upgrade 0022_enterprise_core -> 0023_enterprise_hardening, Increment 2 hardening: audit chain heads, TRUNCATE guard, approval expiry/single-use columns.
+INFO  [alembic.runtime.migration] Running upgrade 0022_enterprise_core -> 0023_enterprise_hardening, Increment 2 hardening: audit chain heads, TRUNCATE guard, approval expiry/single-use columns.
+INFO  [alembic.runtime.migration] Running upgrade 0023_enterprise_hardening -> 0024_row_level_security, PostgreSQL Row-Level Security for enterprise tables and tasks (ADR-0002).
+INFO  [alembic.runtime.migration] Running upgrade 0023_enterprise_hardening -> 0024_row_level_security, PostgreSQL Row-Level Security for enterprise tables and tasks (ADR-0002).
+INFO  [alembic.runtime.migration] Running upgrade 0024_row_level_security -> 0025_kernel_agent_executions, Governed aurora-kernel agent executions (ADR-0008) with tenant RLS.
+INFO  [alembic.runtime.migration] Running upgrade 0024_row_level_security -> 0025_kernel_agent_executions, Governed aurora-kernel agent executions (ADR-0008) with tenant RLS.
+INFO  [alembic.runtime.migration] Running upgrade 0025_kernel_agent_executions -> 0026_backfill_approval_expiry, I2B-3: increment-1 approvals had NULL expires_at (= never expired). Backfill created_at + 24h.
+INFO  [alembic.runtime.migration] Running upgrade 0025_kernel_agent_executions -> 0026_backfill_approval_expiry, I2B-3: increment-1 approvals had NULL expires_at (= never expired). Backfill created_at + 24h.
+INFO  [alembic.runtime.migration] Running upgrade 0026_backfill_approval_expiry -> 0027_kernel_state_stores, Persistent aurora-kernel state (increment 4): manifests, autonomy grants, kill switches, tool pins, tenant
+tool allow-lists. Kill switches and allow-lists are tenant-scoped with Row-Level Security (same unset = unrestricted
+convention as 0024); manifests/grants/pins are platform-wide (the aurora ports carry no tenant).
+INFO  [alembic.runtime.migration] Running upgrade 0026_backfill_approval_expiry -> 0027_kernel_state_stores, Persistent aurora-kernel state (increment 4): manifests, autonomy grants, kill switches, tool pins, tenant
+tool allow-lists. Kill switches and allow-lists are tenant-scoped with Row-Level Security (same unset = unrestricted
+convention as 0024); manifests/grants/pins are platform-wide (the aurora ports carry no tenant).
+INFO  [alembic.runtime.migration] Running upgrade 0027_kernel_state_stores -> 0028_outbox_sequence_deadletter, Outbox ordering by a database sequence and poison-event handling (increment 4, I3B-5).
+INFO  [alembic.runtime.migration] Running upgrade 0027_kernel_state_stores -> 0028_outbox_sequence_deadletter, Outbox ordering by a database sequence and poison-event handling (increment 4, I3B-5).

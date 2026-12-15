@@ -32,11 +32,11 @@ from .swe_contract import (
 )
 from .swe_localize import localize
 from .swe_patch import (
-    PatchError, UnsafePath, apply_diff, resolve_inside, snapshot_tree, tree_digest,
+    PatchError, UnsafePath, apply_diff, parse_unified_diff, resolve_inside, snapshot_tree, tree_digest,
 )
 from .swe_verifiers import (
-    ALL_VERIFIER_IDS, TestRunner, VerificationContext, VERIFIER_PRINCIPAL, build_verifiers,
-    policy_check,
+    ALL_VERIFIER_IDS, DEFAULT_REQUIRED_L1, DEFAULT_REQUIRED_L2, TestRunner, VerificationContext,
+    VERIFIER_PRINCIPAL, build_verifiers, policy_check,
 )
 from .swe_workers import CodingWorker, WorkerContext
 from .taint import Provenance, Tainted, untrusted, user
@@ -44,7 +44,7 @@ from .tool_gateway import ToolDefinition, ToolGateway
 from .trust import GateDecision, TrustGate, Verdict, VerificationRequest, VerifierResult
 
 SWE_AGENT_ID = "swe_center"
-SWE_AGENT_VERSION = "0.1.0"
+SWE_AGENT_VERSION = "0.2.0"
 SWE_POLICY_VERSION = "swe-policy/v1"
 TOOL_SNAPSHOT = "swe_snapshot"
 TOOL_LOCALIZE = "swe_localize"
@@ -53,8 +53,9 @@ TOOL_REPAIR = "swe_repair"
 TOOL_POLICY = "swe_policy_check"
 TOOL_APPLY = "swe_apply_patch"
 TOOL_TESTS = "swe_run_tests"
+TOOL_STATIC = "swe_static_analysis"
 SWE_TOOL_NAMES = (TOOL_SNAPSHOT, TOOL_LOCALIZE, TOOL_READ, TOOL_REPAIR, TOOL_POLICY, TOOL_APPLY,
-                  TOOL_TESTS)
+                  TOOL_TESTS, TOOL_STATIC)
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,63}$")
 MAX_CONTEXT_FILES = 6
 MAX_CONTEXT_FILE_CHARS = 16_000
@@ -176,7 +177,8 @@ class _TestsTool(_Tool):
     def call(self, base_dir: str, diff: str, argv: list, timeout: float) -> dict[str, Any]:
         with self.box.scratch(base_dir) as work:
             try:
-                apply_diff(work, diff)
+                if diff:                 # empty diff = run on the unpatched base (baseline check)
+                    apply_diff(work, diff)
             except (PatchError, UnsafePath, OSError):
                 return {"applied": False, "returncode": -1, "timed_out": False, "output": "",
                         "isolation": self.box.runner.isolation}
@@ -184,6 +186,48 @@ class _TestsTool(_Tool):
             return {"applied": True, "returncode": res.returncode, "timed_out": res.timed_out,
                     "output": (res.stdout + ("\n" + res.stderr if res.stderr else ""))[-20000:],
                     "isolation": self.box.runner.isolation}
+
+
+class _StaticTool(_Tool):
+    name, description = TOOL_STATIC, "ruff on touched Python files: base copy vs patched copy"
+    security = ("select", "ignore")
+    paths = ("base_dir",)
+
+    def call(self, base_dir: str, diff: str, select: list, ignore: list,
+             timeout: float) -> dict[str, Any]:
+        from .swe_scan import diff_findings, ruff_available, run_ruff, validate_rules
+        res: dict[str, Any] = {"status": "unavailable", "error": "", "files": [], "base_count": 0,
+                               "patched_count": 0, "new_findings": []}
+        try:
+            sel, ign = validate_rules(select), validate_rules(ignore)
+            if not sel:
+                raise ValueError("empty rule selection")
+            files = sorted(p.path for p in parse_unified_diff(diff)
+                           if p.path.endswith((".py", ".pyi")) and not p.is_delete)
+        except (ValueError, PatchError) as exc:
+            res["error"] = f"bad input: {exc}"[:200]
+            return res
+        res["files"] = files
+        if not files:
+            res["status"] = "ok"
+            return res
+        if not ruff_available():
+            res["error"] = "ruff is not installed"
+            return res
+        with self.box.scratch(base_dir) as work:
+            try:
+                before = run_ruff(work, files, sel, ign, float(timeout))
+                apply_diff(work, diff)
+                after = run_ruff(work, files, sel, ign, float(timeout))
+            except RuntimeError as exc:
+                res["error"] = str(exc)[:200]
+                return res
+            except (PatchError, UnsafePath, OSError) as exc:
+                res["error"] = f"patch did not apply: {exc}"[:200]
+                return res
+        res.update(status="ok", base_count=len(before), patched_count=len(after),
+                   new_findings=diff_findings(before, after))
+        return res
 
 
 class SweToolbox:
@@ -202,10 +246,10 @@ class SweToolbox:
 
     def register(self, gateway: ToolGateway, registered_by: str,
                  tenants: "set[str] | frozenset[str]", allow_actor: str | None = None) -> None:
-        """Register the seven tools and allow-list them for ``tenants`` (human principals only;
+        """Register the eight tools and allow-list them for ``tenants`` (human principals only;
         the gateway refuses agent principals)."""
         for cls in (_SnapshotTool, _LocalizeTool, _ReadTool, _RepairTool, _PolicyTool,
-                    _ApplyTool, _TestsTool):
+                    _ApplyTool, _TestsTool, _StaticTool):
             gateway.register_tool(cls(self), registered_by)
         for t in tenants:
             gateway.set_tenant_allowlist(t, set(SWE_TOOL_NAMES), allow_actor or registered_by)
@@ -285,7 +329,11 @@ class SoftwareEngineeringCenter:
     def __init__(self, guard: ExecutionGuard, gateway: ToolGateway, toolbox: SweToolbox, *,
                  signing_key: bytes | None = None, verifier_principal: str = VERIFIER_PRINCIPAL,
                  allow_unisolated_tests: bool = False, gate_timeout_seconds: float = 600.0,
-                 limits: ExecutionLimits | None = None, keep_workspaces: bool = False) -> None:
+                 limits: ExecutionLimits | None = None, keep_workspaces: bool = False,
+                 required_l1: "frozenset[str] | set[str] | None" = None,
+                 required_l2: "frozenset[str] | set[str] | None" = None,
+                 static_select: tuple[str, ...] = ("E9", "F"),
+                 static_ignore: tuple[str, ...] = (), static_timeout: float = 120.0) -> None:
         if is_agent_principal(verifier_principal):
             raise ValueError("verifier principal must not be an agent principal")
         import secrets
@@ -297,11 +345,23 @@ class SoftwareEngineeringCenter:
         self._limits = limits or ExecutionLimits(max_steps=60, max_depth=1, timeout_seconds=900,
                                                  cost_budget=1.0)
         self._keep = keep_workspaces
+        # required verifier ids per autonomy level (operator-configurable); every id must exist
+        self._required = {AutonomyLevel.L1: frozenset(required_l1 or DEFAULT_REQUIRED_L1),
+                          AutonomyLevel.L2: frozenset(required_l2 or DEFAULT_REQUIRED_L2)}
+        known = DEFAULT_REQUIRED_L2
+        for lvl, ids in self._required.items():
+            if not ids <= known or not ids:
+                raise ValueError(f"unknown or empty required verifier set for {lvl}")
+        self._static = (tuple(static_select), tuple(static_ignore), float(static_timeout))
         self._caller = gateway.caller()
 
     # operator API ------------------------------------------------------
-    def make_gate(self, verifiers: list) -> TrustGate:
-        return TrustGate(verifiers, set(ALL_VERIFIER_IDS), self._gate_timeout,
+    def required_for(self, order: WorkOrder) -> frozenset[str]:
+        return self._required[order.autonomy_level]
+
+    def make_gate(self, verifiers: list, required: "frozenset[str] | set[str] | None" = None
+                  ) -> TrustGate:
+        return TrustGate(verifiers, set(required or ALL_VERIFIER_IDS), self._gate_timeout,
                          signing_key=self._key)
 
     def verify_decision(self, decision: object, max_age_seconds: float | None = 300.0) -> bool:
@@ -409,9 +469,12 @@ class SoftwareEngineeringCenter:
                 untrusted_args={k: (v, Provenance.EXTERNAL) for k, v in (untrusted or {}).items()},
                 sandbox_root=base_dir),
             runner_isolation=self.toolbox.runner.isolation,
-            allow_unisolated=self._allow_unisolated, principal=self._vprincipal)
-        verifiers = build_verifiers(vctx)
-        gate = self.make_gate(verifiers)
+            allow_unisolated=self._allow_unisolated, principal=self._vprincipal,
+            static_select=self._static[0], static_ignore=self._static[1],
+            static_timeout=self._static[2])
+        required = self.required_for(order)
+        verifiers = build_verifiers(vctx, required)
+        gate = self.make_gate(verifiers, required)
         fam = proposal.worker.model_family
         decision = await gate.evaluate(VerificationRequest(
             subject_digest=proposal.digest(), subject_kind="patch_proposal",

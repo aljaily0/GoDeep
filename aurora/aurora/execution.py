@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from uuid import uuid4
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,6 +43,7 @@ class DockerSandboxRunner:
         memory_limit: str = "1g",
         cpu_limit: str = "1.0",
         pids_limit: int = 128,
+        workspace_read_only: bool = False,
         runner: CommandRunner | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
@@ -60,7 +62,11 @@ class DockerSandboxRunner:
         self.memory_limit = memory_limit
         self.cpu_limit = cpu_limit
         self.pids_limit = pids_limit
+        self.workspace_read_only = bool(workspace_read_only)
         self.runner = runner or self._run
+        self.cleanup_attempts = 6
+        self.cleanup_backoff_seconds = 2.0
+        self.sleep = time.sleep
 
     @staticmethod
     def _run(command: Command, timeout: float) -> subprocess.CompletedProcess[str]:
@@ -77,9 +83,12 @@ class DockerSandboxRunner:
             "docker", "run", "--rm", "--init", "--name", name, "--network=none", "--read-only",
             "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
             "--pids-limit", str(self.pids_limit), "--memory", self.memory_limit,
+            "--memory-swap", self.memory_limit,      # no swap beyond the memory limit
             "--cpus", self.cpu_limit, "--user", "65532:65532",
+            "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "HOME=/tmp",
             "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-            "--mount", f"type=bind,src={self.workspace},dst=/workspace,rw",
+            "--mount", f"type=bind,src={self.workspace},dst=/workspace"
+                       + (",readonly" if self.workspace_read_only else ""),
             "--workdir", "/workspace", self.image, *argv,
         ]
 
@@ -100,14 +109,37 @@ class DockerSandboxRunner:
                 self.runner(["docker", "kill", container_name], min(10.0, self.timeout_seconds))
             except (OSError, subprocess.TimeoutExpired, ValueError):
                 pass
+            removed = self._remove_until_gone(container_name)
             return SandboxResult(
                 returncode=124,
                 stdout=str(exc.stdout or "")[-20000:],
-                stderr="sandbox execution timed out; termination requested",
+                stderr="sandbox execution timed out; termination requested"
+                       + ("" if removed else "; container removal NOT confirmed: " + container_name),
                 timed_out=True,
             )
         except OSError as exc:
             return SandboxResult(returncode=127, stdout="", stderr=f"sandbox unavailable: {exc}")
+
+    def _remove_until_gone(self, container_name: str) -> bool:
+        """Force-remove the container and confirm it is gone.
+
+        When the CLI times out before the daemon has finished creating the container,
+        a single ``rm -f`` can run before the container exists and the daemon then
+        creates it anyway (left in state ``Created``). Retry, bounded, until
+        ``docker inspect`` no longer finds it.
+        """
+        for attempt in range(self.cleanup_attempts):
+            try:
+                self.runner(["docker", "rm", "-f", container_name], 10.0)
+                probe = self.runner(
+                    ["docker", "inspect", "--format", "{{.Id}}", container_name], 10.0)
+                if probe.returncode != 0:
+                    return True
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                pass
+            if attempt + 1 < self.cleanup_attempts:
+                self.sleep(self.cleanup_backoff_seconds)
+        return False
 
 
 @dataclass(frozen=True)

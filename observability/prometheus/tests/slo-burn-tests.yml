@@ -1,0 +1,44 @@
+# STATUS: NOT VALIDATED. `promtool test rules` on this file did not finish within 400s on the authoring workstation (a trivial
+# one-alert test finished in 55s, so the host was just slow or this test has a problem); no pass/fail result exists. Do not treat as proof.
+# promtool unit tests: prove the burn-rate alerts fire on synthetic series shaped like the real metrics
+# (label names/values from backend/app/observability.py) and stay quiet when healthy.
+# Run:  promtool test rules slo-burn-tests.yml   (rule files referenced relative to this file)
+rule_files:
+  - ../rules/aurora-slo-recording.yml
+  - ../rules/aurora-slo-alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # v1_tasks: 9% of requests are 5xx for the whole window -> above 14.4x burn (7.2%) on 1h and 5m
+      - series: 'ai_business_os_http_requests_total{method="GET",route="/api/v1/organizations/{organization_id}/tasks",status="200"}'
+        values: '0+1000x200'
+      - series: 'ai_business_os_http_requests_total{method="GET",route="/api/v1/organizations/{organization_id}/tasks",status="500"}'
+        values: '0+100x200'
+      # legacy_api: healthy, 0 errors
+      - series: 'ai_business_os_http_requests_total{method="GET",route="/api/companies",status="200"}'
+        values: '0+1000x200'
+      - series: 'ai_business_os_http_requests_total{method="GET",route="/api/companies",status="500"}'
+        values: '0+0x200'
+      # unmatched 404 scanner traffic must not count
+      - series: 'ai_business_os_http_requests_total{method="GET",route="unmatched",status="500"}'
+        values: '0+5000x200'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AuroraApiAvailabilityBurn_v1_tasks_1h
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              route_group: v1_tasks
+              slo: availability
+              notify: page
+            exp_annotations:
+              summary: "v1_tasks: availability error budget burning at >=14.4x (1h/5m windows)"
+              description: "5xx ratio 9.091% over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
+              runbook: docs/operations/runbook-api-outage.md
+      - eval_time: 90m
+        alertname: AuroraApiAvailabilityBurn_legacy_api_1h
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: AuroraApiAvailabilityBurn_v1_enterprise_1h
+        exp_alerts: []

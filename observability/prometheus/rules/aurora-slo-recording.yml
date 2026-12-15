@@ -1,0 +1,274 @@
+# Recording rules for the AURORA HTTP SLIs (machine-generated, regular structure: 4 route groups x 7 windows).
+# Source metrics (the ONLY ones that exist today): ai_business_os_http_requests_total{method,route,status}
+# and ai_business_os_http_request_duration_seconds_{bucket,count}{method,route}   (backend/app/observability.py:15-24)
+# `route` is the FastAPI route TEMPLATE (e.g. /api/v1/organizations/{organization_id}/tasks/{task_id}), so
+# route groups are regexes over it. Routes that did not match have route="unmatched" and are excluded on purpose.
+# Latency SLI: share of requests slower than a per-group threshold, from the default prometheus_client buckets
+# (le="0.5","1.0","5.0" exist in the default bucket set). Thresholds are INITIAL PROPOSALS, not measured baselines.
+groups:
+  - name: aurora_http_sli_5m
+    rules:
+      - record: aurora:http_requests:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[5m]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[5m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[5m]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate5m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[5m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[5m])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[5m]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[5m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[5m]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate5m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[5m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[5m])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[5m]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[5m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[5m]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate5m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[5m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[5m])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[5m]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate5m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[5m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[5m]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate5m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[5m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[5m])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_30m
+    rules:
+      - record: aurora:http_requests:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[30m]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[30m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[30m]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate30m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[30m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[30m])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[30m]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[30m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[30m]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate30m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[30m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[30m])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[30m]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[30m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[30m]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate30m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[30m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[30m])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[30m]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate30m
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[30m])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[30m]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate30m
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[30m])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[30m])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_1h
+    rules:
+      - record: aurora:http_requests:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[1h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate1h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[1h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1h])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[1h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate1h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[1h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1h])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[1h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate1h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[1h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1h])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[1h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate1h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[1h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[1h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate1h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[1h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[1h])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_2h
+    rules:
+      - record: aurora:http_requests:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[2h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[2h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[2h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate2h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[2h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[2h])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[2h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[2h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[2h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate2h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[2h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[2h])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[2h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[2h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[2h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate2h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[2h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[2h])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[2h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate2h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[2h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[2h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate2h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[2h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[2h])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_6h
+    rules:
+      - record: aurora:http_requests:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[6h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[6h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[6h]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate6h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[6h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[6h])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[6h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[6h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[6h]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate6h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[6h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[6h])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[6h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[6h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[6h]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate6h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[6h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[6h])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[6h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate6h
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[6h])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[6h]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate6h
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[6h])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[6h])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_1d
+    rules:
+      - record: aurora:http_requests:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1d]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[1d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1d]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate1d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[1d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[1d])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1d]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[1d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1d]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate1d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[1d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[1d])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1d]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[1d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1d]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate1d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[1d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[1d])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[1d]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate1d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[1d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[1d]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate1d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[1d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[1d])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}
+  - name: aurora_http_sli_3d
+    rules:
+      - record: aurora:http_requests:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[3d]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_error_ratio:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",status=~"5.."}[3d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[3d]))
+        labels: {route_group: v1_enterprise}
+      - record: aurora:http_slow_ratio:rate3d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*",le="0.5"}[3d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/(approvals|audit-events).*"}[3d])))
+        labels: {route_group: v1_enterprise, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[3d]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_error_ratio:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*",status=~"5.."}[3d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/tasks.*"}[3d]))
+        labels: {route_group: v1_tasks}
+      - record: aurora:http_slow_ratio:rate3d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/tasks.*",le="0.5"}[3d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/tasks.*"}[3d])))
+        labels: {route_group: v1_tasks, threshold_seconds: "0.5"}
+      - record: aurora:http_requests:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[3d]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_error_ratio:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*",status=~"5.."}[3d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[3d]))
+        labels: {route_group: v1_agent_executions}
+      - record: aurora:http_slow_ratio:rate3d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/v1/organizations/[^/]+/agent-executions.*",le="5.0"}[3d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/v1/organizations/[^/]+/agent-executions.*"}[3d])))
+        labels: {route_group: v1_agent_executions, threshold_seconds: "5.0"}
+      - record: aurora:http_requests:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[3d]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_error_ratio:rate3d
+        expr: sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*",status=~"5.."}[3d])) / sum(rate(ai_business_os_http_requests_total{route=~"/api/(companies|auth|me|setup).*"}[3d]))
+        labels: {route_group: legacy_api}
+      - record: aurora:http_slow_ratio:rate3d
+        expr: 1 - (sum(rate(ai_business_os_http_request_duration_seconds_bucket{route=~"/api/(companies|auth|me|setup).*",le="1.0"}[3d])) / sum(rate(ai_business_os_http_request_duration_seconds_count{route=~"/api/(companies|auth|me|setup).*"}[3d])))
+        labels: {route_group: legacy_api, threshold_seconds: "1.0"}

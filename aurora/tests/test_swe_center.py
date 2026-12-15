@@ -28,7 +28,7 @@ from aurora.swe_pipeline import (
     TOOL_READ, TOOL_REPAIR, TOOL_TESTS, evaluate_delivery, swe_center_manifest,
 )
 from aurora.swe_verifiers import (
-    ALL_VERIFIER_IDS, DockerTestRunner, SubprocessTestRunner, V_APPLIES, V_BUDGET, V_DEPS,
+    ALL_VERIFIER_IDS, DEFAULT_REQUIRED_L2, DockerTestRunner, SubprocessTestRunner, V_APPLIES, V_BUDGET, V_DEPS,
     V_SCOPE, V_TESTS, is_dependency_path, is_protected_path,
 )
 from aurora.swe_workers import OpenHandsWorker, PatchReplayWorker, WorkerContext
@@ -254,7 +254,7 @@ def test_good_patch_allowed_with_signed_decision_and_evidence(env, repo):
     d = res.decision
     assert d.allowed and d.verdict == Verdict.ALLOW and env.center.verify_decision(d)
     assert d.subject_digest == res.proposal.digest() == res.bundle.proposal_digest
-    assert {i.verifier_id for i in res.bundle.items} == set(ALL_VERIFIER_IDS)
+    assert {i.verifier_id for i in res.bundle.items} == set(DEFAULT_REQUIRED_L2)   # L2 order
     assert all(i.verdict == Verdict.ALLOW and i.digest.startswith("sha256:")
                for i in res.bundle.items)
     assert res.localization.suspect_files == ("calc.py",)

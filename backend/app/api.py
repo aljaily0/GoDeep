@@ -128,7 +128,8 @@ async def stop_lightweight_scheduler():
         _scheduler_task = None
 app.add_middleware(CORSMiddleware, allow_origins=[x.strip() for x in settings.cors_origins.split(",") if x.strip()],
                    allow_credentials=True, allow_methods=["GET","POST","PATCH","DELETE","OPTIONS"],
-                   allow_headers=["Authorization","Content-Type"])
+                   allow_headers=["Authorization","Content-Type","Idempotency-Key"],
+                   expose_headers=["X-Correlation-ID","Idempotent-Replay"])
 app.add_middleware(
     SecurityHeadersMiddleware,
     production=settings.environment.lower() in {"production", "prod"},

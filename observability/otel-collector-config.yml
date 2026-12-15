@@ -1,0 +1,83 @@
+# OpenTelemetry Collector (contrib distribution) for AURORA. See docs/enterprise/adr/ADR-0010-observability-opentelemetry.md.
+#
+# STATUS: the backend does NOT emit OTLP yet (no opentelemetry-* dependency). This collector is ready for when the
+# backend owner applies docs/operations/required-instrumentation.md section "OpenTelemetry". Not deployed by any compose file.
+#
+# Pipelines
+#   traces  : otlp -> memory_limiter -> attributes(redact) -> tail_sampling -> batch -> Tempo (OTLP/gRPC)
+#   logs    : otlp -> memory_limiter -> attributes(redact) -> batch -> Loki 3.x native OTLP endpoint
+#   metrics : Prometheus remains the metrics source of truth (it scrapes /metrics, observability/prometheus*.yml).
+#             No OTLP metrics pipeline is defined on purpose (avoids two parallel HTTP metric systems); only the
+#             collector's own health metrics are exposed on :8888 for Prometheus to scrape.
+#
+# Env (set by the deployment, never commit values): TEMPO_ENDPOINT (default tempo:4317), LOKI_OTLP_ENDPOINT
+# (default http://loki:3100/otlp), DEPLOYMENT_ENVIRONMENT (default production).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 20
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: ${env:DEPLOYMENT_ENVIRONMENT:-production}
+        action: upsert
+  # Defence in depth: never ship credentials or token-like values even if an instrumentation library captured them.
+  attributes/redact:
+    actions:
+      - {key: http.request.header.authorization, action: delete}
+      - {key: http.request.header.cookie, action: delete}
+      - {key: http.response.header.set-cookie, action: delete}
+      - {key: http.request.header.x-api-key, action: delete}
+      - {key: db.statement, action: delete}          # SQL text can embed tenant data; keep db.operation / db.name only
+      - {key: url.query, action: delete}
+  # Keep every error and every slow trace, plus a small baseline of everything else. Policies are ORed.
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    expected_new_traces_per_sec: 200
+    policies:
+      - {name: errors, type: status_code, status_code: {status_codes: [ERROR]}}
+      - {name: slow, type: latency, latency: {threshold_ms: 1000}}
+      - {name: baseline, type: probabilistic, probabilistic: {sampling_percentage: 10}}
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+
+exporters:
+  otlp/tempo:
+    endpoint: ${env:TEMPO_ENDPOINT:-tempo:4317}
+    tls:
+      insecure: true            # inside the private observability network; enable TLS/mTLS outside it
+  otlphttp/loki:
+    endpoint: ${env:LOKI_OTLP_ENDPOINT:-http://loki:3100/otlp}
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      level: normal
+      address: 0.0.0.0:8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/redact, tail_sampling, batch]
+      exporters: [otlp/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/redact, batch]
+      exporters: [otlphttp/loki]

@@ -21,6 +21,7 @@ from .execution import DockerSandboxRunner, SandboxResult
 from .swe_contract import EvidenceItem, PatchProposal, WorkOrder, PatchScope, sha256_text
 from .swe_localize import is_test_path
 from .swe_patch import PatchError, diff_paths, parse_unified_diff
+from .swe_scan import DEFAULT_RUFF_SELECT, redact_output, scan_added_lines, sbom_delta
 from .trust import VerificationRequest, VerifierKind, VerifierLineage, VerifierResult, Verdict
 
 VERIFIER_PRINCIPAL = "service:swe-verifier"
@@ -29,7 +30,15 @@ V_SCOPE = "swe.scope"
 V_BUDGET = "swe.diff_budget"
 V_DEPS = "swe.dependency_files"
 V_TESTS = "swe.tests_pass"
-ALL_VERIFIER_IDS = frozenset({V_APPLIES, V_SCOPE, V_BUDGET, V_DEPS, V_TESTS})
+V_SECRETS = "swe.secret_scan"
+V_SBOM = "swe.dependency_sbom"
+V_BASELINE = "swe.baseline_fails"
+V_STATIC = "swe.static_analysis"
+ALL_VERIFIER_IDS = frozenset({V_APPLIES, V_SCOPE, V_BUDGET, V_DEPS, V_TESTS})    # Increment 1
+EXTENDED_VERIFIER_IDS = frozenset({V_SECRETS, V_SBOM, V_BASELINE, V_STATIC})     # Increment 2
+# Required by default: L1 (sandbox-only) keeps the Increment-1 set, L2 (branch/PR) requires all.
+DEFAULT_REQUIRED_L1 = ALL_VERIFIER_IDS
+DEFAULT_REQUIRED_L2 = ALL_VERIFIER_IDS | EXTENDED_VERIFIER_IDS
 
 # ------------------------------------------------------------------ path classes
 _PROTECTED_SEGMENTS = frozenset({".git", ".github", ".gitlab", ".circleci", ".husky", ".azure",
@@ -96,6 +105,15 @@ def policy_check(check: str, diff: str, scope: PatchScope,
             reasons.append(f"too many changed lines: {lines} > {scope.max_changed_lines}")
         if size > scope.max_diff_bytes:
             reasons.append(f"diff too large: {size} > {scope.max_diff_bytes} bytes")
+    elif check == "secrets":
+        found = scan_added_lines(diff)
+        details["findings"] = found          # rule/path/line/length only: never the value
+        for f in found[:10]:
+            reasons.append(f"secret-like content ({f['rule']}) at {f['path']}:{f['line']}")
+        if len(found) > 10:
+            reasons.append(f"... and {len(found) - 10} more secret findings")
+    elif check == "sbom":
+        details["sbom"] = sbom_delta(diff)    # evidence only; gating is the dependency check
     elif check == "dependency":
         deps = [p for p in paths if is_dependency_path(p)]
         details["dependency_files"] = deps
@@ -171,6 +189,9 @@ class VerificationContext:
     runner_isolation: str
     allow_unisolated: bool = False
     principal: str = VERIFIER_PRINCIPAL
+    static_select: tuple[str, ...] = DEFAULT_RUFF_SELECT
+    static_ignore: tuple[str, ...] = ()
+    static_timeout: float = 120.0
 
 
 class _SweVerifier:
@@ -269,7 +290,8 @@ class RequiredTestsVerifier(_SweVerifier):
                    untrusted={"diff": c.proposal.diff})
         details = {"argv": list(c.order.test_command), "isolation": r["isolation"],
                    "returncode": r["returncode"], "timed_out": r["timed_out"],
-                   "output_sha256": sha256_text(r["output"]), "output_tail": r["output"][-1500:],
+                   "output_sha256": sha256_text(redact_output(r["output"])),
+                   "output_tail": redact_output(r["output"])[-1500:],
                    "applied": r["applied"]}
         if not r["applied"]:
             return Verdict.DENY, "patch did not apply; tests not run", details, "deterministic"
@@ -280,6 +302,95 @@ class RequiredTestsVerifier(_SweVerifier):
                 details, "tool_output")
 
 
-def build_verifiers(ctx: VerificationContext) -> list[_SweVerifier]:
-    return [PatchAppliesVerifier(ctx), ScopeVerifier(ctx), DiffBudgetVerifier(ctx),
-            DependencyFilesVerifier(ctx), RequiredTestsVerifier(ctx)]
+class SecretScanVerifier(_SweVerifier):
+    """Pure-Python scan of the ADDED lines for high-confidence secrets. Evidence is redacted."""
+    verifier_id = V_SECRETS
+
+    def _check(self):
+        v, summary, details, prov = self._policy("secrets")
+        if v == Verdict.ALLOW:
+            summary = "no secret patterns in added lines"
+        return v, summary, {"findings": details.get("findings", []),
+                            "rules": sorted({f["rule"] for f in details.get("findings", [])})}, prov
+
+
+class DependencySbomVerifier(_SweVerifier):
+    """Records package name/version deltas of changed dependency files as evidence. Whether such
+    a change is permitted at all is decided by DependencyFilesVerifier (scope)."""
+    verifier_id = V_SBOM
+
+    def _check(self):
+        v, summary, details, prov = self._policy("sbom")
+        sbom = details.get("sbom", {})
+        if v != Verdict.ALLOW:
+            return v, summary, {}, prov
+        n = len(sbom.get("files", {})) + len(sbom.get("unparsed_files", []))
+        return (Verdict.ALLOW, "no dependency files changed" if not n else
+                f"dependency delta recorded for {n} file(s)", {"sbom": sbom}, prov)
+
+
+class BaselineFailsVerifier(_SweVerifier):
+    """The order's test command must FAIL on the unpatched base tree (same sandbox); a test that
+    already passes means the patch is not a fix. Infrastructure trouble is INCONCLUSIVE (= deny)."""
+    verifier_id = V_BASELINE
+
+    def _check(self):
+        c = self.ctx
+        if c.runner_isolation != "container" and not c.allow_unisolated:
+            return (Verdict.DENY, "baseline not run: no isolated sandbox is configured",
+                    {"isolation": c.runner_isolation}, "deterministic")
+        r = c.call("swe_run_tests",
+                   trusted={"base_dir": c.base_dir, "argv": list(c.order.test_command),
+                            "timeout": c.order.test_timeout_seconds},
+                   untrusted={"diff": ""})                    # empty diff = the base tree itself
+        details = {"argv": list(c.order.test_command), "isolation": r["isolation"],
+                   "returncode": r["returncode"], "timed_out": r["timed_out"],
+                   "output_sha256": sha256_text(redact_output(r["output"])),
+                   "output_tail": redact_output(r["output"])[-800:]}
+        rc = r["returncode"]
+        if r["timed_out"] or rc in (125, 126, 127):
+            return (Verdict.INCONCLUSIVE, f"baseline run inconclusive (rc={rc}, "
+                    f"timed_out={r['timed_out']})", details, "tool_output")
+        if rc == 0:
+            return (Verdict.DENY, "not a fix: the target test already passes on the base tree",
+                    details, "tool_output")
+        if rc == 5:
+            return (Verdict.DENY, "baseline collected no tests: failure cannot be demonstrated",
+                    details, "tool_output")
+        return Verdict.ALLOW, f"target test fails on the base tree (rc={rc})", details, "tool_output"
+
+
+class StaticAnalysisVerifier(_SweVerifier):
+    """ruff on the touched Python files of the base copy vs the patched copy; any NEW finding
+    denies. ruff missing / failing -> INCONCLUSIVE (the gate treats it as deny)."""
+    verifier_id = V_STATIC
+
+    def _check(self):
+        c = self.ctx
+        r = c.call("swe_static_analysis",
+                   trusted={"base_dir": c.base_dir, "select": list(c.static_select),
+                            "ignore": list(c.static_ignore), "timeout": c.static_timeout},
+                   untrusted={"diff": c.proposal.diff})
+        base = {"tool": "ruff", "select": list(c.static_select), "ignore": list(c.static_ignore),
+                "files": r["files"]}
+        if r["status"] != "ok":
+            return (Verdict.INCONCLUSIVE, f"static analysis unavailable: {r['error']}"[:900],
+                    base, "deterministic")
+        details = {**base, "base_findings": r["base_count"], "patched_findings": r["patched_count"],
+                   "new_findings": r["new_findings"][:50]}
+        if r["new_findings"]:
+            top = "; ".join(f"{f['path']}:{f['line']} {f['code']}" for f in r["new_findings"][:5])
+            return (Verdict.DENY, f"{len(r['new_findings'])} new static-analysis finding(s): {top}"
+                    [:900], details, "deterministic")
+        return Verdict.ALLOW, "no new static-analysis findings", details, "deterministic"
+
+
+def build_verifiers(ctx: VerificationContext, required: "frozenset[str] | set[str] | None" = None
+                    ) -> list[_SweVerifier]:
+    """Verifiers for the ``required`` ids (default: Increment-1 five). Cheap pure checks first, the
+    sandbox / tool runs (static, baseline, tests) last. All are DETERMINISTIC."""
+    want = ALL_VERIFIER_IDS if required is None else frozenset(required)
+    order = (PatchAppliesVerifier, ScopeVerifier, DiffBudgetVerifier, DependencyFilesVerifier,
+             SecretScanVerifier, DependencySbomVerifier, StaticAnalysisVerifier,
+             BaselineFailsVerifier, RequiredTestsVerifier)
+    return [cls(ctx) for cls in order if cls.verifier_id in want]

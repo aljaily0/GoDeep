@@ -306,7 +306,7 @@ def test_pg_http_requests_as_nosuperuser_role_and_db_enforced_isolation(role_env
     with owner_engine.connect() as c:
         owner_problems = rls_role_problems(c)
     if owner_problems:      # the disposable test server's login role is a superuser
-        with pytest.raises(RuntimeError, match="bypasses Row-Level Security"):
+        with pytest.raises(RuntimeError, match="not enforced"):
             enforce_rls_role(owner_engine, "production")
 
     # --- real /api/v1 requests for both tenants through the app role --------------------------------------------

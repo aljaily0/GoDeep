@@ -1,0 +1,210 @@
+{
+  "audit_chains": {
+    "1": {
+      "checked": 400,
+      "first_invalid_seq": null,
+      "valid": true
+    },
+    "2": {
+      "checked": 400,
+      "first_invalid_seq": null,
+      "valid": true
+    },
+    "3": {
+      "checked": 400,
+      "first_invalid_seq": null,
+      "valid": true
+    }
+  },
+  "sequences": {
+    "agent_executions_id_seq": null,
+    "agents_id_seq": null,
+    "ai_ceo_plan_approvals_id_seq": null,
+    "audit_logs_id_seq": null,
+    "automation_rules_id_seq": null,
+    "companies_id_seq": 3,
+    "customers_id_seq": null,
+    "departments_id_seq": null,
+    "distributed_outbox_id_seq": null,
+    "finance_entries_id_seq": null,
+    "idempotency_records_id_seq": null,
+    "kernel_agent_executions_id_seq": null,
+    "knowledge_documents_id_seq": null,
+    "memberships_id_seq": null,
+    "notifications_id_seq": null,
+    "outbox_events_seq_seq": 300,
+    "products_id_seq": null,
+    "projects_id_seq": null,
+    "software_projects_id_seq": null,
+    "software_repair_attempts_id_seq": null,
+    "software_repair_cycle_reports_id_seq": null,
+    "software_task_run_events_id_seq": null,
+    "software_task_runs_id_seq": null,
+    "software_tasks_id_seq": null,
+    "task_comments_id_seq": null,
+    "tasks_id_seq": 300,
+    "users_id_seq": 1
+  },
+  "tables": {
+    "agent_executions": {
+      "md5": "",
+      "rows": 0
+    },
+    "agents": {
+      "md5": "",
+      "rows": 0
+    },
+    "ai_ceo_plan_approvals": {
+      "md5": "",
+      "rows": 0
+    },
+    "alembic_version": {
+      "md5": "207eee3d4ed8c6e7a484ffb422ce033c",
+      "rows": 1
+    },
+    "audit_logs": {
+      "md5": "",
+      "rows": 0
+    },
+    "auth_sessions": {
+      "md5": "",
+      "rows": 0
+    },
+    "automation_rules": {
+      "md5": "",
+      "rows": 0
+    },
+    "companies": {
+      "md5": "e8280770baf2f4e68318c7bd83748c85",
+      "rows": 3
+    },
+    "customers": {
+      "md5": "",
+      "rows": 0
+    },
+    "departments": {
+      "md5": "",
+      "rows": 0
+    },
+    "distributed_jobs": {
+      "md5": "",
+      "rows": 0
+    },
+    "distributed_outbox": {
+      "md5": "",
+      "rows": 0
+    },
+    "enterprise_approvals": {
+      "md5": "",
+      "rows": 0
+    },
+    "enterprise_audit_events": {
+      "md5": "18f68409dcb7dd85b8aa678e4cfe89df",
+      "rows": 1200
+    },
+    "enterprise_audit_heads": {
+      "md5": "d700e7df25be15572bd93dcb195dd9ea",
+      "rows": 3
+    },
+    "finance_entries": {
+      "md5": "",
+      "rows": 0
+    },
+    "idempotency_records": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_agent_executions": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_autonomy_grants": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_kill_switches": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_manifests": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_tenant_allowlists": {
+      "md5": "",
+      "rows": 0
+    },
+    "kernel_tool_pins": {
+      "md5": "",
+      "rows": 0
+    },
+    "knowledge_documents": {
+      "md5": "",
+      "rows": 0
+    },
+    "memberships": {
+      "md5": "",
+      "rows": 0
+    },
+    "notifications": {
+      "md5": "",
+      "rows": 0
+    },
+    "outbox_events": {
+      "md5": "03acc63c1a2c775721746ab085e4fdb2",
+      "rows": 300
+    },
+    "password_reset_tokens": {
+      "md5": "",
+      "rows": 0
+    },
+    "products": {
+      "md5": "",
+      "rows": 0
+    },
+    "projects": {
+      "md5": "",
+      "rows": 0
+    },
+    "revoked_tokens": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_projects": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_repair_attempts": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_repair_cycle_reports": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_task_run_events": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_task_runs": {
+      "md5": "",
+      "rows": 0
+    },
+    "software_tasks": {
+      "md5": "",
+      "rows": 0
+    },
+    "task_comments": {
+      "md5": "",
+      "rows": 0
+    },
+    "tasks": {
+      "md5": "eeaaf3ab38793c74113cc948711fb0b7",
+      "rows": 300
+    },
+    "users": {
+      "md5": "81596bbd19932ad75a1fdc4e1b6df68a",
+      "rows": 1
+    }
+  }
+}

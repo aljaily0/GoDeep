@@ -1,0 +1,1 @@
+{"organization": 1, "before": {"valid": true, "checked": 40, "first_invalid_seq": null}, "update_blocked_by_append_only_trigger": true, "after_trigger_bypassed_tamper": {"valid": false, "checked": 5, "first_invalid_seq": 6}, "after_rollback": {"valid": true, "checked": 40, "first_invalid_seq": null}}

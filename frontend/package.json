@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "start": "next start"
   },
   "dependencies": {
@@ -16,7 +17,8 @@
   "devDependencies": {
     "@types/node": "20.14.10",
     "@types/react": "18.3.3",
-    "typescript": "5.5.4"
+    "typescript": "5.5.4",
+    "vitest": "2.1.8"
   },
   "engines": {
     "node": ">=20 <23",

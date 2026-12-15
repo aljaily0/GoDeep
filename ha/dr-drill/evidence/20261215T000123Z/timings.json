@@ -1,0 +1,12 @@
+{
+  "image": "postgres:16-alpine",
+  "seed": {"orgs": 3, "audit_events_per_org": 400, "tasks_per_org": 100},
+  "backup_seconds": 24.87,
+  "backup_bytes": 262025,
+  "backup_toc_entries": 392,
+  "backup_sha256": "b83c13492b22aab1844f9249da37fa39f88b2391624405c6bc852bda0b333cf9",
+  "fresh_container_ready_seconds": 145.00,
+  "pg_restore_seconds": 114.73,
+  "snapshot_and_verify_seconds": 56.08,
+  "note": "Seeded-volume timings on a developer workstation. NOT an RTO/RPO; targets must be set with the organization."
+}
