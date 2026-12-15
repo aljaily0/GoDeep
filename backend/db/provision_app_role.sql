@@ -10,6 +10,13 @@
 \set ON_ERROR_STOP on
 \getenv app_user AURORA_APP_DB_USER
 \getenv app_password AURORA_APP_DB_PASSWORD
+-- Optional (V6-18; generate with `python db/scram_verifier.py AURORA_APP_DB_PASSWORD`, stdlib only, password read from
+-- the environment): a precomputed SCRAM verifier ('SCRAM-SHA-256$4096:salt$stored:server') in
+-- AURORA_APP_DB_PASSWORD_SCRAM replaces the clear password in the ALTER ROLE statement, so nothing reusable appears in
+-- pg_stat_activity / the server log. Generate it offline on a scratch PostgreSQL (SET password_encryption =
+-- 'scram-sha-256'; CREATE ROLE tmp PASSWORD '<pw>'; SELECT rolpassword FROM pg_authid WHERE rolname = 'tmp'), or with
+-- any SCRAM-SHA-256 implementation. AURORA_APP_DB_PASSWORD must still be set (non-empty) and is then ignored here.
+\getenv app_scram AURORA_APP_DB_PASSWORD_SCRAM
 \if :{?app_user}
 \else
   \set app_user aurora_app
@@ -19,6 +26,21 @@
   \echo 'AURORA_APP_DB_PASSWORD is not set; refusing to provision the application role'
   \quit 3
 \endif
+-- V6-18: keep the password out of the server log. log_statement / log_min_error_statement are superuser-only
+-- settings, so this is best effort: applied when the provisioning role is a superuser, skipped otherwise (then use the
+-- SCRAM verifier above, or make sure log_statement is not 'ddl'/'all' for the run).
+SELECT 'SET log_statement = ''none''' WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
+SELECT 'SET log_min_error_statement = ''panic''' WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
+\if :{?app_scram}
+  SELECT (:'app_scram' LIKE 'SCRAM-SHA-256$%') AS scram_ok \gset
+  \if :scram_ok
+    \set app_password :app_scram
+  \else
+    \echo 'AURORA_APP_DB_PASSWORD_SCRAM is not a SCRAM-SHA-256 verifier; refusing'
+    \quit 3
+  \endif
+\endif
+
 SELECT (:'app_user' = '' OR :'app_password' = '' OR :'app_user' = current_user) AS bad \gset
 \if :bad
   \echo 'AURORA_APP_DB_USER/PASSWORD empty, or app role equals the owner role; refusing'

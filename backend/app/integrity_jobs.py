@@ -8,6 +8,7 @@ organization's audit rows, the same as the API does. No organization id is ever 
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from typing import Callable
@@ -18,7 +19,7 @@ from app.enterprise_core import (
     rls_policy_problems, rls_role_problems, set_rls_org, verify_audit_chain,
 )
 from app.metrics import (
-    AUDIT_CHAIN_INVALID_ORGS, AUDIT_CHAIN_LAST_VERIFIED, AUDIT_CHAIN_UNVERIFIABLE_ORGS, AUDIT_CHAIN_VERIFICATIONS,
+    AUDIT_CHAIN_EVENTS_TOTAL, AUDIT_CHAIN_INVALID_ORGS, AUDIT_CHAIN_LAST_VERIFIED, AUDIT_CHAIN_ORGS_WITH_EVENTS, AUDIT_CHAIN_UNVERIFIABLE_ORGS, AUDIT_CHAIN_VERIFICATIONS,
     record_rls_check,
 )
 from app.models import Company
@@ -29,6 +30,7 @@ log = logging.getLogger("ai_business_os.integrity")
 def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.time) -> dict:
     """One sweep. Returns {"valid": n, "invalid": n, "error": n, "organizations": n}."""
     counts = {"valid": 0, "invalid": 0, "error": 0}
+    anchor_lines: list[str] = []        # "org:last_seq:last_hash" of every VALID chain, for the external anchor
     lister = session_factory()
     try:
         org_ids = [r[0] for r in lister.execute(select(Company.id).order_by(Company.id))]
@@ -58,6 +60,8 @@ def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.
         reason = res.get("reason")
         if res["valid"]:
             counts["valid"] += 1
+            if res.get("last_seq"):
+                anchor_lines.append(f"{org_id}:{res['last_seq']}:{res['last_hash']}")
             AUDIT_CHAIN_VERIFICATIONS.labels("valid").inc()
         elif reason in ("key_unavailable", "unknown_algorithm"):     # cannot be verified: fail closed, never valid
             counts["error"] += 1
@@ -75,7 +79,16 @@ def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.
     AUDIT_CHAIN_UNVERIFIABLE_ORGS.set(counts["error"])
     if counts["error"] == 0:
         AUDIT_CHAIN_LAST_VERIFIED.set(now())
-    return {**counts, "organizations": len(org_ids)}
+    # External anchor (V6-02): whole-chain deletion (events + head) cannot be seen from inside the database. Each sweep
+    # logs a digest over every verified (org, last_seq, last_hash) and exports totals; ship the log line / metrics to
+    # storage the DB attacker cannot write. Totals must never decrease. Hashes are not secret (no key material).
+    total = sum(int(line.split(":")[1]) for line in anchor_lines)
+    AUDIT_CHAIN_EVENTS_TOTAL.set(total)
+    AUDIT_CHAIN_ORGS_WITH_EVENTS.set(len(anchor_lines))
+    anchor = hashlib.sha256("\n".join(anchor_lines).encode("utf-8")).hexdigest()
+    log.info("audit chain anchor", extra={"event": "audit_chain_anchor", "anchor": anchor, "orgs_with_events": len(anchor_lines),
+                                          "events_total": total, "invalid": counts["invalid"], "error": counts["error"]})
+    return {**counts, "organizations": len(org_ids), "anchor": anchor, "events_total": total}
 
 
 _last_rls_ok: bool | None = None

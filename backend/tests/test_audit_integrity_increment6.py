@@ -249,7 +249,7 @@ def test_sweep_counts_logs_and_gauges(env, keys, caplog):
     v0, i0, e0 = (val("aurora_audit_chain_verifications_total", {"result": r}) for r in ("valid", "invalid", "error"))
     with caplog.at_level(logging.ERROR, logger="ai_business_os.integrity"):
         out = jobs.verify_all_audit_chains(Session, now=lambda: 1234.0)
-    assert out == {"valid": 2, "invalid": 0, "error": 0, "organizations": 2}
+    assert {k: out[k] for k in ("valid", "invalid", "error", "organizations")} == {"valid": 2, "invalid": 0, "error": 0, "organizations": 2}
     assert val("aurora_audit_chain_last_verified_timestamp_seconds") == 1234.0
     assert val("aurora_audit_chain_invalid_orgs") == 0 and not integ(caplog)
 
@@ -273,7 +273,7 @@ def test_sweep_counts_logs_and_gauges(env, keys, caplog):
             conn.execute(text("UPDATE enterprise_audit_events SET action='test.event' WHERE organization_id=:o AND seq=2"),
                          {"o": ids["b"]})
             tx.commit()
-    assert out == {"valid": 1, "invalid": 1, "error": 0, "organizations": 2}
+    assert {k: out[k] for k in ("valid", "invalid", "error", "organizations")} == {"valid": 1, "invalid": 1, "error": 0, "organizations": 2}
     assert val("aurora_audit_chain_verifications_total", {"result": "invalid"}) == i0 + 1
     assert val("aurora_audit_chain_verifications_total", {"result": "valid"}) == v0 + 3
     assert val("aurora_audit_chain_invalid_orgs") == 1

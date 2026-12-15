@@ -235,12 +235,19 @@ def read_global_kill(session: Session) -> bool:
 
 
 def write_tenant_kill(session: Session, tenant_id: str, on: bool) -> bool:
-    """Upsert the tenant switch on `session` (caller commits); returns the previous state."""
+    """Set the tenant switch on `session` (caller commits); returns the TRUE previous state (V6-14).
+
+    Ensures the row exists (INSERT .. ON CONFLICT DO NOTHING, an absent row means off), then locks it with
+    SELECT .. FOR UPDATE before reading, so concurrent PUTs serialise on the row and each sees the state the
+    previous one committed. SQLite has no row locks (single writer): the FOR UPDATE is a no-op there."""
     t = kernel_kill_switches
-    previous = read_tenant_kill(session, tenant_id)
-    ins = _insert(session, t).values(scope=TENANT_SCOPE, tenant_id=str(tenant_id), active=bool(on), updated_at=_now())
-    session.execute(ins.on_conflict_do_update(index_elements=[t.c.scope, t.c.tenant_id],
-                                              set_={"active": bool(on), "updated_at": _now()}))
+    tid = str(tenant_id)
+    session.execute(_insert(session, t).values(scope=TENANT_SCOPE, tenant_id=tid, active=False, updated_at=_now())
+                    .on_conflict_do_nothing(index_elements=[t.c.scope, t.c.tenant_id]))
+    previous = bool(session.execute(select(t.c.active).where(t.c.scope == TENANT_SCOPE, t.c.tenant_id == tid)
+                                    .with_for_update()).scalar())
+    session.execute(update(t).where(t.c.scope == TENANT_SCOPE, t.c.tenant_id == tid)
+                    .values(active=bool(on), updated_at=_now()))
     return previous
 
 

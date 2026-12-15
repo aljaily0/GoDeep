@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Literal
 from email.message import EmailMessage
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Form
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -710,8 +710,15 @@ def software_run_json(row):
     return {"id": row.id, "project_id": row.project_id, "task_id": row.task_id, "request_id": row.request_id, "status": row.status, "execution_mode": row.execution_mode, "approval_note": row.approval_note, "result": result, "artifact_path": row.artifact_path, "requested_by": row.requested_by, "created_at": row.created_at.isoformat(), "updated_at": row.updated_at.isoformat()}
 
 @app.get("/metrics", include_in_schema=False)
-def prometheus_metrics():
-    """Prometheus scrape endpoint; restrict exposure at the network/reverse-proxy layer."""
+def prometheus_metrics(request: Request):
+    """Prometheus scrape endpoint. Open by default (restrict at the network layer); when METRICS_BEARER_TOKEN is set it
+    requires `Authorization: Bearer <token>` (constant-time compare, 401 otherwise)."""
+    token = settings.metrics_bearer_token
+    if token:
+        import hmac
+        supplied = request.headers.get("authorization", "")
+        if not hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
     return metrics_response()
 
 

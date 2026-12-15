@@ -28,12 +28,31 @@ class Settings(BaseSettings):
     audit_hmac_key: str = ""
     audit_hmac_key_id: str = "k1"
     audit_hmac_previous_keys: str = ""        # "id1:key1,id2:key2": retired keys, verification only
+    # V6-01: when true, a head that is not sealed (no keyed head MAC) fails verification ("head_unsealed").
+    # None = on in strict environments (everything except test/development/dev/local), off otherwise.
+    audit_require_sealed_heads: bool | None = None
+    # /metrics bearer token (V6-16). Empty = endpoint open (network-level restriction, the default); set it to require
+    # "Authorization: Bearer <token>" (Prometheus: authorization.credentials / credentials_file).
+    metrics_bearer_token: str = ""
     # Periodic jobs in distributed_worker.py; 0 = off.
     audit_verify_interval_seconds: int = 0
     rls_recheck_interval_seconds: int = 0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
+
+
+def integrity_job_problems(config: Settings = settings) -> list[str]:
+    """V6-03: in strict environments the worker must run both periodic integrity jobs (interval > 0)."""
+    from app.enterprise_core import is_strict_environment
+    if not is_strict_environment(config.environment):
+        return []
+    out = []
+    if config.audit_verify_interval_seconds <= 0:
+        out.append("AUDIT_VERIFY_INTERVAL_SECONDS must be > 0")
+    if config.rls_recheck_interval_seconds <= 0:
+        out.append("RLS_RECHECK_INTERVAL_SECONDS must be > 0")
+    return out
 
 
 def validate_production_settings(config: Settings = settings) -> None:

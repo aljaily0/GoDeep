@@ -5,13 +5,14 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Request
-from sqlalchemy import delete, event, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -177,6 +178,23 @@ def _load_head(db: Session, organization_id: int):
                       .execution_options(populate_existing=True)).scalar_one_or_none()
 
 
+def _head_canonical(organization_id: int, seq: int, event_hash: str, key_id: str, keyed_since_seq: int | None) -> bytes:
+    body = {"kind": "audit-head", "v": 1, "organization_id": organization_id, "seq": seq, "event_hash": event_hash,
+            "hash_key_id": key_id, "keyed_since_seq": keyed_since_seq}
+    return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def compute_head_mac(organization_id: int, seq: int, event_hash: str, key_id: str, key: bytes,
+                     keyed_since_seq: int | None) -> str:
+    return hmac_hex(key, _head_canonical(organization_id, seq, event_hash, key_id, keyed_since_seq))
+
+
+def seal_head(head: EnterpriseAuditHead, key_id: str, key: bytes, keyed_since_seq: int | None) -> None:
+    """Set the keyed seal fields on `head` for its CURRENT seq/event_hash (caller flushes)."""
+    head.head_key_id, head.keyed_since_seq = key_id, keyed_since_seq
+    head.head_mac = compute_head_mac(head.organization_id, head.seq, head.event_hash, key_id, key, keyed_since_seq)
+
+
 def append_audit_event(db: Session, organization_id: int, actor_user_id: int | None, action: str,
                        target_type: str, target_id, details: dict | None = None) -> EnterpriseAuditEvent:
     """Append to the org chain inside the caller's transaction (caller commits)."""
@@ -204,78 +222,159 @@ def append_audit_event(db: Session, organization_id: int, actor_user_id: int | N
     db.add(row)
     head = _load_head(db, organization_id)
     if head is None:
-        db.add(EnterpriseAuditHead(organization_id=organization_id, seq=row.seq, event_hash=row.event_hash,
-                                   updated_at=now_utc()))
+        head = EnterpriseAuditHead(organization_id=organization_id, seq=row.seq, event_hash=row.event_hash,
+                                   updated_at=now_utc())
+        db.add(head)
     else:
         head.seq, head.event_hash, head.updated_at = row.seq, row.event_hash, now_utc()
+    if current is not None:
+        # keyed floor (V6-01): set once, at the first keyed append; carried by every later seal
+        seal_head(head, current[0], current[1], head.keyed_since_seq or row.seq)
     db.flush()
     return row
 
 
-def verify_audit_chain(db: Session, organization_id: int) -> dict:
-    """Recompute the chain (streamed, constant memory) and compare its tail with the separately stored head.
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_hex64(value) -> bool:
+    return isinstance(value, str) and _HEX64.fullmatch(value) is not None
+
+
+def _eq(a: str, b: str) -> bool:
+    """Constant-time comparison of two hex strings that never raises (non-ASCII / NULL are simply unequal)."""
+    try:
+        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except (AttributeError, UnicodeError):
+        return False
+
+
+def audit_sealing_required() -> bool:
+    from app.config import settings
+    flag = getattr(settings, "audit_require_sealed_heads", None)
+    return is_strict_environment(settings.environment) if flag is None else bool(flag)
+
+
+def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: bool | None = None) -> dict:
+    """Recompute the chain (streamed, constant memory) and compare its tail with the separately stored, keyed head.
 
     Mixed chains: rows with hash_alg NULL are legacy unkeyed SHA-256; rows with 'hmac-sha256' are verified with the
-    key named by hash_key_id from the key ring (AUDIT_HMAC_KEY / AUDIT_HMAC_PREVIOUS_KEYS). Fail closed: an unknown
-    key id (or an unknown algorithm) makes the result invalid with reason 'key_unavailable' / 'unknown_algorithm';
-    a legacy row AFTER a keyed row is a downgrade and invalid ('downgrade').
-    Result: valid, checked, first_invalid_seq, optional reason/key_id, and `segments` (consecutive runs sharing an
-    algorithm + key id: alg, key_id, from_seq, to_seq, count) covering the rows checked before the verdict.
+    key named by hash_key_id from the key ring (AUDIT_HMAC_KEY / AUDIT_HMAC_PREVIOUS_KEYS). Fail closed reasons:
+    'key_unavailable' / 'unknown_algorithm' (unknown key id / algorithm), 'downgrade' (a legacy row after a keyed row, or
+    at/after the head's keyed_since_seq floor), 'key_regression' (an older key signing after a newer one),
+    'malformed_hash' (non-hex hash data), 'head_mac_invalid' (the head seal does not verify), 'head_unsealed' (no seal
+    where one is required: `require_sealed`, default = strict environments / AUDIT_REQUIRE_SEALED_HEADS),
+    'head_mismatch' (tail truncated, or events beyond the head).
+    Result: valid, checked, first_invalid_seq, optional reason/key_id, `sealed`, `keyed_since_seq`, `last_seq`,
+    `last_hash`, and `segments` (runs sharing an algorithm + key id: alg, key_id, from_seq, to_seq, count).
 
-    Detects edits, reordering, middle deletions and tail truncation. An attacker with database write access but
-    WITHOUT the HMAC key cannot forge keyed events; legacy (unkeyed) segments remain forgeable by such an attacker.
-    See AUDIT_INTEGRITY_INCREMENT_6.md for the threat model.
+    The head is read FIRST and only events up to head.seq are streamed, so appends committed during verification
+    cannot cause a false mismatch (V6-12); a head that moved meanwhile is re-read (bounded retries).
+
+    Detects edits, reordering, middle deletions and, once the head is sealed, tail truncation + head rewrite and
+    downgrade of the whole chain to legacy rows by an attacker WITHOUT the key. NOT detectable without an external
+    anchor: deleting every event AND the head of an org, or restoring an older (event, head) pair together (rollback).
+    See AUDIT_INTEGRITY_INCREMENT_6.md and REVIEW_4_6_FIXES_BACKEND.md.
     """
+    if require_sealed is None:
+        require_sealed = audit_sealing_required()
+    res: dict = {}
+    for _ in range(3):
+        res = _verify_chain_once(db, organization_id, require_sealed)
+        if not res.pop("_retry", False):
+            break
+    res.pop("_retry", None)
+    return res
+
+
+def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool) -> dict:
     try:
         ring = get_keyring()
     except ValueError:          # AuditKeyConfigError: cannot trust any keyed row
         ring = None
-    stream = db.execute(
-        select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == organization_id)
-        .order_by(EnterpriseAuditEvent.seq).execution_options(yield_per=500))
-    prev, expected_seq, checked = GENESIS_HASH, 1, 0
+    head = _load_head(db, organization_id)
+    sealed = bool(head is not None and (head.head_mac is not None or head.head_key_id is not None))
+    floor = None
     segments: list[dict] = []
-    seen_keyed = False
+    checked = 0
+    prev, expected_seq = GENESIS_HASH, 1
 
-    def fail(row, reason=None, **extra):
-        out = {"valid": False, "checked": checked, "first_invalid_seq": row.seq, "segments": segments}
+    def result(valid, row_seq=None, reason=None, **extra):
+        out = {"valid": valid, "checked": checked, "first_invalid_seq": row_seq, "segments": segments,
+               "sealed": sealed, "keyed_since_seq": floor, "last_seq": checked, "last_hash": prev}
         if reason:
             out["reason"] = reason
         out.update(extra)
         return out
 
+    head_problem = None         # reported AFTER the rows so the more precise per-row failure wins
+    if sealed:
+        key = None if ring is None or not head.head_key_id else ring.get(head.head_key_id)
+        if key is None:
+            head_problem = ("key_unavailable", {"key_id": head.head_key_id})
+        elif not _is_hex64(head.head_mac) or not _is_hex64(head.event_hash) or not _eq(
+                head.head_mac, compute_head_mac(organization_id, head.seq, head.event_hash, head.head_key_id, key,
+                                                head.keyed_since_seq)):
+            head_problem = ("head_mac_invalid", {})
+        else:
+            floor = head.keyed_since_seq if head.keyed_since_seq is not None else 1
+    elif head is not None and require_sealed:
+        head_problem = ("head_unsealed", {})
+    q = select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == organization_id)
+    if head is not None:
+        q = q.where(EnterpriseAuditEvent.seq <= head.seq)
+    stream = db.execute(q.order_by(EnterpriseAuditEvent.seq).execution_options(yield_per=500))
+    seen_keyed, last_key_id, retired = False, None, set()
     for (row,) in stream:
         if row.seq != expected_seq or row.prev_hash != prev:
-            return fail(row)
+            return result(False, row.seq)
         if row.hash_alg is None and row.hash_key_id is None:
             alg, key_id, expected = HASH_ALG_LEGACY, None, compute_event_hash(row)
-            if seen_keyed:
-                return fail(row, "downgrade")
+            if seen_keyed or (floor is not None and row.seq >= floor):
+                return result(False, row.seq, "downgrade")
         elif row.hash_alg == HASH_ALG_HMAC and row.hash_key_id:
             alg, key_id, seen_keyed = HASH_ALG_HMAC, row.hash_key_id, True
+            if key_id != last_key_id:
+                if key_id in retired:       # V6-13: a key that was replaced must not sign later events
+                    return result(False, row.seq, "key_regression", key_id=key_id)
+                if last_key_id is not None:
+                    retired.add(last_key_id)
+                last_key_id = key_id
             key = None if ring is None else ring.get(row.hash_key_id)
             if key is None:
-                return fail(row, "key_unavailable", key_id=row.hash_key_id)
+                return result(False, row.seq, "key_unavailable", key_id=row.hash_key_id)
             expected = compute_event_hash_keyed(row, row.hash_key_id, key)
         else:
-            return fail(row, "unknown_algorithm")
-        if not hmac.compare_digest(row.event_hash, expected):
-            return fail(row)
+            return result(False, row.seq, "unknown_algorithm")
+        if not _is_hex64(row.event_hash) or not _eq(row.event_hash, expected):
+            return result(False, row.seq, None if _is_hex64(row.event_hash) else "malformed_hash")
         if segments and segments[-1]["alg"] == alg and segments[-1]["key_id"] == key_id:
             segments[-1]["to_seq"] = row.seq
             segments[-1]["count"] += 1
         else:
             segments.append({"alg": alg, "key_id": key_id, "from_seq": row.seq, "to_seq": row.seq, "count": 1})
         prev, expected_seq, checked = row.event_hash, expected_seq + 1, checked + 1
-    head = _load_head(db, organization_id)
+    if head_problem is not None:
+        return result(False, head.seq, head_problem[0], **head_problem[1])
+    if sealed and last_key_id is not None and head.head_key_id != last_key_id:
+        return result(False, checked + 1, "key_regression", key_id=head.head_key_id)
     if head is None:
-        ok = checked == 0
-    else:
-        ok = head.seq == checked and head.event_hash == prev
-    if not ok:
-        return {"valid": False, "checked": checked, "first_invalid_seq": checked + 1, "reason": "head_mismatch",
-                "segments": segments}
-    return {"valid": True, "checked": checked, "first_invalid_seq": None, "segments": segments}
+        if checked == 0:
+            return result(True)
+        again = _load_head(db, organization_id)     # the first event may have been committed during the scan
+        return {"_retry": True} if again is not None else result(False, checked + 1, "head_mismatch")
+    if head.seq != checked or not _eq(head.event_hash, prev):
+        return result(False, checked + 1, "head_mismatch")
+    seen_seq, seen_hash = head.seq, head.event_hash     # the ORM row is refreshed in place by the next _load_head
+    beyond = db.execute(select(func.max(EnterpriseAuditEvent.seq)).where(
+        EnterpriseAuditEvent.organization_id == organization_id,
+        EnterpriseAuditEvent.seq > seen_seq)).scalar()
+    if beyond is not None:                          # appended meanwhile (head moved) or events outside the head
+        moved = _load_head(db, organization_id)
+        if moved is not None and (moved.seq != seen_seq or moved.event_hash != seen_hash):
+            return {"_retry": True}
+        return result(False, checked + 1, "head_mismatch")
+    return result(True)
 
 
 @event.listens_for(EnterpriseAuditEvent, "before_update")
@@ -504,9 +603,26 @@ _TRANSIENT_NAMES = {"ConnectionError", "TimeoutError", "BusyLoadingError", "Read
                     "MasterDownError", "TryAgainError"}
 
 
+_REDIS_POISON_NAMES = frozenset({"DataError", "ResponseError", "InvalidResponse"})   # exact class names only
+
+
 def _is_transient_publish_error(exc: BaseException) -> bool:
-    """Redis outages affect every event: they must not count against (or dead-letter) the head of the queue."""
-    return isinstance(exc, (ConnectionError, TimeoutError, OSError)) or type(exc).__name__ in _TRANSIENT_NAMES
+    """Is this publish failure a property of Redis / the network (affects EVERY event) rather than of this event?
+
+    Transient (back off, never counted against the event): builtin connection/timeout/OS errors and every redis-py
+    error EXCEPT the payload errors below, so Sentinel `MasterNotFoundError`, `AuthenticationError`, `NoPermissionError`,
+    `OutOfMemoryError`, `ReadOnlyError`, `BusyLoadingError`, cluster errors... never dead-letter good events during a
+    failover / OOM / credential rotation (V6-05). Poison = a payload-specific error: redis `DataError` (value cannot be
+    encoded), a plain `ResponseError` / `InvalidResponse` (server rejected this command), or any non-redis exception
+    (e.g. TypeError/ValueError from the event data). Matching is by MRO class names + module, so it needs no redis import.
+    """
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+        return True
+    cls = type(exc)
+    if cls.__name__ in _TRANSIENT_NAMES:
+        return True
+    is_redis = any((c.__module__ or "").split(".")[0] == "redis" and c.__name__ == "RedisError" for c in cls.__mro__)
+    return is_redis and cls.__name__ not in _REDIS_POISON_NAMES
 
 
 def _record_relay_failure(db: Session, event_id: str, exc: BaseException) -> bool:

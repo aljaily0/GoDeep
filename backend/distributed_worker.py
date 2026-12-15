@@ -31,6 +31,10 @@ def start_integrity_jobs() -> threading.Thread | None:
     """Audit-chain verification and RLS re-check (app/integrity_jobs.py); off unless an interval is > 0."""
     from app.config import settings
     audit_s, rls_s = settings.audit_verify_interval_seconds, settings.rls_recheck_interval_seconds
+    from app.config import integrity_job_problems
+    problems = integrity_job_problems(settings)
+    if problems:    # strict environments: a worker without the integrity jobs must not start (V6-03)
+        raise RuntimeError("Worker integrity jobs are required outside development/test: " + "; ".join(problems))
     if audit_s <= 0 and rls_s <= 0:
         return None
     from app.db import SessionLocal, engine

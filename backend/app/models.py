@@ -404,6 +404,11 @@ class EnterpriseAuditHead(Base):
     seq: Mapped[int] = mapped_column(nullable=False)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    # Keyed head seal (migration 0031, V6-01/V6-02): HMAC over (org, seq, event_hash, head_key_id, keyed_since_seq).
+    # NULL on heads that were never written while a key was configured ("unsealed").
+    head_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    head_mac: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    keyed_since_seq: Mapped[int | None] = mapped_column(nullable=True)   # every event with seq >= this MUST be keyed
 
 
 class OutboxEvent(Base):

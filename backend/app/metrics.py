@@ -62,6 +62,8 @@ KILL_SWITCH_CHANGES = Counter("aurora_kill_switch_changes_total",
 
 # ---- RLS startup check -------------------------------------------------------------------------------------------
 RLS_CHECK_OK = Gauge("aurora_rls_check_ok", "1 when the last RLS role/policy check found no problem, else 0")
+RLS_CHECK_LAST_RUN = Gauge("aurora_rls_check_last_run_timestamp_seconds",
+                           "Unix time of the last RLS role/policy check run (any outcome); alert when stale (V6-03)")
 RLS_CHECK_PROBLEMS = Gauge("aurora_rls_check_problems",
                            "1 for each problem class found by the last RLS check (table names stripped)",
                            ("problem",))
@@ -73,6 +75,7 @@ def record_rls_check(problems: list[str], check_failed: bool = False) -> None:
     found = {p.split(":", 1)[0] for p in problems}
     if check_failed:
         found.add("check_failed")
+    RLS_CHECK_LAST_RUN.set(time.time())
     RLS_CHECK_OK.set(0 if found else 1)
     for cls in RLS_PROBLEM_CLASSES:
         RLS_CHECK_PROBLEMS.labels(cls).set(1 if cls in found else 0)
@@ -90,6 +93,13 @@ AUDIT_CHAIN_INVALID_ORGS = Gauge("aurora_audit_chain_invalid_orgs",
                                  "Organizations whose chain was proven invalid in the last sweep")
 AUDIT_CHAIN_UNVERIFIABLE_ORGS = Gauge("aurora_audit_chain_unverifiable_orgs",
                                       "Organizations the last sweep could not verify (missing key, DB error)")
+
+AUDIT_CHAIN_EVENTS_TOTAL = Gauge(
+    "aurora_audit_chain_events",
+    "Sum of the verified chain lengths (last seq) over all organizations in the last sweep. It must never decrease: "
+    "alert on a drop (whole-chain deletion is only detectable against an external anchor, V6-02)")
+AUDIT_CHAIN_ORGS_WITH_EVENTS = Gauge("aurora_audit_chain_orgs_with_events",
+                                     "Organizations with a non-empty audit chain in the last sweep")
 
 # ---- tool gateway denials ----------------------------------------------------------------------------------------
 TOOL_DENIALS = Counter("aurora_tool_denials_total", "ToolGateway/guard tool denials by code", ("code",))
