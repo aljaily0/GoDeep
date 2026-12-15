@@ -313,6 +313,15 @@ _company_permission = build_company_permission(
 software_read = _company_permission("software.read")
 software_write = _company_permission("software.write")
 
+# Tasks family (increment 8): same engine. tasks.read = every member; tasks.create/tasks.update = owner/admin/manager/operator
+# (the former operator-inclusive gate); tasks.approve and tasks.manage = owner/admin/manager. `tasks.manage` is new:
+# the legacy delete/planning/agent-executions gate includes manager, which `tasks.delete` (owner/admin) does not.
+tasks_read = _company_permission("tasks.read")
+tasks_create = _company_permission("tasks.create")
+tasks_update = _company_permission("tasks.update")
+tasks_approve = _company_permission("tasks.approve")
+tasks_manage = _company_permission("tasks.manage")
+
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
                     entity_type=entity_type, entity_id=str(entity_id),
@@ -1029,8 +1038,8 @@ def disable_mfa(password: str = Form(...), code: str = Form(...),
     return {"ok": True, "mfa_enabled": False, "sessions_invalidated": True}
 
 @app.get("/api/companies/{company_id}/dashboard")
-def dashboard(company_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ROLES, user, db)
+def dashboard(company_id: int, ctx: TenantContext = Depends(tasks_read)):
+    user, db = ctx.user, ctx.db
     counts = dict(db.query(Task.status, func.count(Task.id)).filter_by(company_id=company_id).group_by(Task.status).all())
     finance_rows = db.query(FinanceEntry.currency, FinanceEntry.entry_type, func.sum(FinanceEntry.amount_minor)).filter_by(company_id=company_id).group_by(FinanceEntry.currency, FinanceEntry.entry_type).all()
     finance_summary = {}
@@ -1051,9 +1060,9 @@ def dashboard(company_id: int, user: User = Depends(current_user), db: Session =
     }
 
 @app.post("/api/companies/{company_id}/ai-ceo/plans/preview")
-def ai_ceo_plan_preview(company_id: int, body: GoalIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def ai_ceo_plan_preview(company_id: int, body: GoalIn, ctx: TenantContext = Depends(tasks_create)):
     """Prepare a proposed work plan without writing tasks or executing business actions."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     tasks, source = make_plan(body.goal, "AI CEO company operations", ["task.read", "plan.generate"])
     return {
         "goal": body.goal,
@@ -1064,9 +1073,9 @@ def ai_ceo_plan_preview(company_id: int, body: GoalIn, user: User = Depends(curr
     }
 
 @app.post("/api/companies/{company_id}/ai-ceo/plans/approve")
-def ai_ceo_plan_approve(company_id: int, body: PlanApproveIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def ai_ceo_plan_approve(company_id: int, body: PlanApproveIn, ctx: TenantContext = Depends(tasks_approve)):
     """Create pending tasks once per client request_id; replay returns the original result."""
-    require_company(company_id, ("owner", "admin", "manager"), user, db)
+    user, db = ctx.user, ctx.db
     request_fingerprint = hashlib.sha256(json.dumps(
         {"goal": body.goal, "tasks": [row.model_dump() for row in body.tasks]},
         ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -1111,9 +1120,9 @@ def ai_ceo_plan_approve(company_id: int, body: PlanApproveIn, user: User = Depen
         raise
 
 @app.get("/api/companies/{company_id}/ai-ceo/briefing")
-def ai_ceo_briefing(company_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def ai_ceo_briefing(company_id: int, ctx: TenantContext = Depends(tasks_read)):
     """Read-only executive briefing based on persisted business records; it does not execute actions."""
-    require_company(company_id, ROLES, user, db)
+    user, db = ctx.user, ctx.db
     now = datetime.now(timezone.utc)
 
     task_counts = dict(db.query(Task.status, func.count(Task.id)).filter_by(company_id=company_id).group_by(Task.status).all())
@@ -1175,9 +1184,9 @@ def ai_ceo_briefing(company_id: int, user: User = Depends(current_user), db: Ses
 
 
 @app.get("/api/companies/{company_id}/tasks")
-def list_tasks(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_tasks(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), ctx: TenantContext = Depends(tasks_read)):
     """Return a paginated, tenant-scoped task list with optional server-side filters."""
-    require_company(company_id, ROLES, user, db)
+    user, db = ctx.user, ctx.db
     q = db.query(Task).filter_by(company_id=company_id)
     if status and status != "all":
         if status not in ("pending","approved","rejected","in_progress","completed"):
@@ -1190,8 +1199,8 @@ def list_tasks(company_id: int, limit: int = Query(50, ge=1, le=100), offset: in
     return {"items":[task_json(x) for x in rows],"total":total,"limit":limit,"offset":offset}
 
 @app.post("/api/companies/{company_id}/tasks")
-def create_task(company_id: int, body: TaskIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner","admin","manager","operator"), user, db)
+def create_task(company_id: int, body: TaskIn, ctx: TenantContext = Depends(tasks_create)):
+    user, db = ctx.user, ctx.db
     if body.assigned_to and not db.query(Membership).filter_by(company_id=company_id,user_id=body.assigned_to).first(): raise HTTPException(422,"المستخدم المسند إليه ليس عضوًا في الشركة")
     task=Task(company_id=company_id,title=body.title.strip(),description=body.description,action_directive=body.action_directive,priority=body.priority,created_by=user.id,assigned_to=body.assigned_to,due_at=body.due_at)
     db.add(task); db.flush(); audit(db,company_id,user.id,"task.created","task",task.id,{"title":task.title})
@@ -1210,8 +1219,8 @@ def create_task(company_id: int, body: TaskIn, user: User = Depends(current_user
     db.commit(); db.refresh(task); return task_json(task)
 
 @app.patch("/api/companies/{company_id}/tasks/{task_id}")
-def update_task(company_id: int, task_id: int, body: TaskPatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id,("owner","admin","manager","operator"),user,db)
+def update_task(company_id: int, task_id: int, body: TaskPatch, ctx: TenantContext = Depends(tasks_update)):
+    user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     changes=body.model_dump(exclude_unset=True)
@@ -1225,32 +1234,31 @@ def update_task(company_id: int, task_id: int, body: TaskPatch, user: User = Dep
     audit(db,company_id,user.id,"task.updated","task",task.id,{"before":before,"after":changes,"status_after":task.status}); db.commit(); db.refresh(task); return task_json(task)
 
 @app.delete("/api/companies/{company_id}/tasks/{task_id}")
-def delete_task(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db)
+def delete_task(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_manage)):
+    user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     audit(db,company_id,user.id,"task.deleted","task",task.id,{"title":task.title}); db.delete(task); db.commit(); return {"ok":True}
 
-def review_task(company_id, task_id, target, user, db):
-    require_company(company_id,("owner","admin","manager"),user,db)
+def review_task(company_id, task_id, target, ctx: TenantContext):
+    user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     if task.created_by==user.id:
-        membership = get_membership(company_id, user, db)
         member_count = db.query(Membership).filter_by(company_id=company_id).count()
-        if membership.role != "owner" or member_count != 1:
+        if ctx.role != "owner" or member_count != 1:
             raise HTTPException(403,"لا يمكنك اعتماد أو رفض مهمة أنشأتها بنفسك إلا إذا كنت المالك الوحيد للشركة")
     if task.status!="pending": raise HTTPException(409,"لا يمكن مراجعة إلا المهام المنتظرة")
     task.status=target; audit(db,company_id,user.id,f"task.{target}","task",task.id); db.commit(); db.refresh(task); return task_json(task)
 @app.post("/api/companies/{company_id}/tasks/{task_id}/approve")
-def approve(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)): return review_task(company_id,task_id,"approved",user,db)
+def approve(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_approve)): return review_task(company_id,task_id,"approved",ctx)
 @app.post("/api/companies/{company_id}/tasks/{task_id}/reject")
-def reject(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)): return review_task(company_id,task_id,"rejected",user,db)
+def reject(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_approve)): return review_task(company_id,task_id,"rejected",ctx)
 
 # Lightweight task workflow: approval -> execution -> completion.
 @app.get("/api/companies/{company_id}/workflow/overview")
-def workflow_overview(company_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ROLES, user, db)
+def workflow_overview(company_id: int, ctx: TenantContext = Depends(tasks_read)):
+    user, db = ctx.user, ctx.db
     counts = dict(db.query(Task.status, func.count(Task.id)).filter_by(company_id=company_id).group_by(Task.status).all())
     now = datetime.now(timezone.utc)
     overdue = []
@@ -1276,9 +1284,9 @@ def workflow_overview(company_id: int, user: User = Depends(current_user), db: S
     }
 
 @app.get("/api/companies/{company_id}/workflow/overdue")
-def workflow_overdue(company_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def workflow_overdue(company_id: int, ctx: TenantContext = Depends(tasks_read)):
     """Return overdue, nonterminal tasks. This endpoint reports overdue work; it does not run a scheduler."""
-    require_company(company_id, ROLES, user, db)
+    user, db = ctx.user, ctx.db
     now = datetime.now(timezone.utc)
     rows = db.query(Task).filter_by(company_id=company_id).filter(Task.due_at.is_not(None)).filter(Task.status.notin_(["completed", "rejected"])).order_by(Task.due_at.asc()).all()
     result = []
@@ -1290,8 +1298,8 @@ def workflow_overdue(company_id: int, user: User = Depends(current_user), db: Se
             result.append(task_json(task))
     return {"items": result, "count": len(result), "as_of": now.isoformat(), "note": "Computed on request; no background scheduler or automatic notification is active."}
 
-def transition_task(company_id: int, task_id: int, target: str, user: User, db: Session):
-    membership = require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+def transition_task(company_id: int, task_id: int, target: str, ctx: TenantContext):
+    user, db = ctx.user, ctx.db
     task = db.query(Task).filter_by(company_id=company_id, id=task_id).first()
     if not task:
         raise HTTPException(404, "المهمة غير موجودة")
@@ -1300,9 +1308,9 @@ def transition_task(company_id: int, task_id: int, target: str, user: User, db: 
     if not expected or task.status != expected:
         raise HTTPException(409, f"انتقال سير العمل غير صالح: {task.status} -> {target}")
     # Operators can only advance tasks assigned to them (or tasks they created when unassigned).
-    if membership.role == "operator" and task.assigned_to not in (None, user.id) and task.created_by != user.id:
+    if ctx.role == "operator" and task.assigned_to not in (None, user.id) and task.created_by != user.id:
         raise HTTPException(403, "لا يمكنك تنفيذ مهمة مسندة إلى عضو آخر")
-    if membership.role == "operator" and task.assigned_to not in (None, user.id):
+    if ctx.role == "operator" and task.assigned_to not in (None, user.id):
         raise HTTPException(403, "المهمة مسندة إلى عضو آخر")
     task.status = target
     audit(db, company_id, user.id, f"task.workflow.{target}", "task", task.id, {"from": expected, "to": target})
@@ -1310,12 +1318,12 @@ def transition_task(company_id: int, task_id: int, target: str, user: User, db: 
     return task_json(task)
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/start")
-def start_task(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return transition_task(company_id, task_id, "in_progress", user, db)
+def start_task(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_update)):
+    return transition_task(company_id, task_id, "in_progress", ctx)
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/complete")
-def complete_task(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return transition_task(company_id, task_id, "completed", user, db)
+def complete_task(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_update)):
+    return transition_task(company_id, task_id, "completed", ctx)
 
 @app.get("/api/companies/{company_id}/audit")
 def audit_logs(company_id: int, limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0), user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1341,9 +1349,9 @@ def create_agent(company_id:int,body:AgentIn,user:User=Depends(current_user),db:
     if body.department_id and not db.query(Department).filter_by(id=body.department_id,company_id=company_id).first(): raise HTTPException(422,"القسم غير موجود في هذه الشركة")
     x=Agent(company_id=company_id,name=body.name,purpose=body.purpose,department_id=body.department_id,allowed_tools_json=json.dumps(body.allowed_tools),is_enabled=True); db.add(x); db.flush(); audit(db,company_id,user.id,"agent.created","agent",x.id,{"tools":body.allowed_tools}); db.commit(); db.refresh(x); return {"id":x.id,"name":x.name,"purpose":x.purpose,"department_id":x.department_id,"allowed_tools":body.allowed_tools,"is_enabled":x.is_enabled}
 @app.post("/api/companies/{company_id}/ai-ceo/agents/assign-tasks")
-def ai_ceo_assign_tasks(company_id: int, body: AgentTaskAssignmentIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def ai_ceo_assign_tasks(company_id: int, body: AgentTaskAssignmentIn, ctx: TenantContext = Depends(tasks_update)):
     """Assign existing pending tasks to an enabled company agent; assignment is not execution."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     if len(body.task_ids) != len(set(body.task_ids)):
         raise HTTPException(422, "لا يجوز تكرار معرف المهمة في الطلب")
     agent = db.query(Agent).filter_by(id=body.agent_id, company_id=company_id, is_enabled=True).first()
@@ -1385,11 +1393,10 @@ def ai_ceo_agent_task_queue(
     status: str | None = Query(default=None, pattern=r"^(pending|approved|in_progress|completed|rejected)$"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    user: User = Depends(current_user),
-    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(tasks_read),
 ):
     """Observe agent-assigned work. Listing tasks never starts or completes execution."""
-    require_company(company_id, ROLES, user, db)
+    user, db = ctx.user, ctx.db
     if agent_id is not None:
         agent = db.query(Agent).filter_by(company_id=company_id, id=agent_id).first()
         if not agent:
@@ -1436,11 +1443,10 @@ def ai_ceo_execute_assigned_tasks(
     company_id: int,
     agent_id: int,
     body: AgentTaskExecuteIn,
-    user: User = Depends(current_user),
-    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(tasks_update),
 ):
     """Execute only explicitly-authored, allowlisted internal actions for tasks assigned to this agent."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     canonical_task_ids = sorted(body.task_ids)
     fingerprint = hashlib.sha256(json.dumps({"agent_id": agent_id, "task_ids": canonical_task_ids}, separators=(",", ":")).encode("utf-8")).hexdigest()
     prior = db.query(AgentExecution).filter_by(company_id=company_id, request_id=body.request_id).first()
@@ -1509,7 +1515,7 @@ def ai_ceo_execute_assigned_tasks(
                     "message": "أُعيدت نتيجة الطلب السابق؛ لم تُشغّل الإجراءات مرة أخرى."}
         raise HTTPException(409, "تعذر حجز request_id؛ أعد المحاولة بمعرّف جديد بعد التحقق من سجل التنفيذ")
     try:
-        result = run_internal_actions(company_id, InternalActionRunIn(task_ids=body.task_ids), user, db)
+        result = run_internal_actions(company_id, InternalActionRunIn(task_ids=body.task_ids), ctx)
         failed = int(result.get("failed", 0))
         execution.status = "completed" if failed == 0 else "failed"
         execution.result_json = json.dumps(result, ensure_ascii=False, default=str)
@@ -1543,11 +1549,10 @@ def ai_ceo_agent_execution_history(
     status: str | None = Query(default=None, pattern=r"^(queued|running|completed|failed|cancelled)$"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    user: User = Depends(current_user),
-    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(tasks_update),
 ):
     """Return company-scoped agent run history without exposing other companies' records."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     if agent_id is not None and not db.query(Agent.id).filter_by(company_id=company_id, id=agent_id).first():
         raise HTTPException(404, "الوكيل غير موجود في هذه الشركة")
     query = db.query(AgentExecution).filter(AgentExecution.company_id == company_id)
@@ -1576,8 +1581,8 @@ def ai_ceo_agent_execution_history(
 
 
 @app.post("/api/companies/{company_id}/agents/{agent_id}/run")
-def run_agent(company_id:int,agent_id:int,body:AgentRunIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager","operator"),user,db)
+def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = Depends(tasks_update)):
+    user, db = ctx.user, ctx.db
     # Migration backlog: this endpoint runs agents outside the governed aurora kernel (use /api/v1/.../agent-executions).
     legacy_on = settings.allow_legacy_agent_run if settings.allow_legacy_agent_run is not None else settings.environment.strip().lower() not in {"production","prod"}
     if not legacy_on:
@@ -1703,8 +1708,8 @@ def change_member_status(company_id: int, user_id: int, body: MemberStatusPatch,
 
 
 @app.post("/api/companies/{company_id}/planning/generate")
-def plan(company_id:int,body:GoalIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db)
+def plan(company_id:int,body:GoalIn,ctx: TenantContext = Depends(tasks_manage)):
+    user, db = ctx.user, ctx.db
     tasks,source=make_plan(body.goal, "General planning", ["plan.generate"]); created=[]
     for item in tasks:
         x=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id); db.add(x); db.flush(); created.append(task_json(x))
@@ -1941,24 +1946,24 @@ def create_automation(company_id:int,body:AutomationIn,user:User=Depends(current
     return {"id":x.id,"name":x.name,"trigger_event":x.trigger_event,"action_type":x.action_type,"config":body.config,"is_enabled":x.is_enabled}
 
 @app.get("/api/companies/{company_id}/tasks/{task_id}/comments")
-def list_task_comments(company_id:int,task_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,ROLES,user,db)
+def list_task_comments(company_id:int,task_id:int,ctx: TenantContext = Depends(tasks_read)):
+    user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     rows=db.query(TaskComment,User).join(User,User.id==TaskComment.user_id).filter(TaskComment.company_id==company_id,TaskComment.task_id==task_id).order_by(TaskComment.id.asc()).all()
     return [{"id":c.id,"user_id":c.user_id,"full_name":u.full_name,"body":c.body,"created_at":_row_time(c.created_at)} for c,u in rows]
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/comments")
-def create_task_comment(company_id:int,task_id:int,body:CommentIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager","operator"),user,db)
+def create_task_comment(company_id:int,task_id:int,body:CommentIn,ctx: TenantContext = Depends(tasks_update)):
+    user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     x=TaskComment(company_id=company_id,task_id=task_id,user_id=user.id,body=body.body); db.add(x); db.flush(); audit(db,company_id,user.id,"task.comment_added","task",task_id,{"comment_id":x.id}); db.commit(); db.refresh(x)
     return {"id":x.id,"task_id":task_id,"body":x.body,"created_at":_row_time(x.created_at)}
 
 @app.get("/api/companies/{company_id}/agent-executions")
-def list_agent_executions(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); q=db.query(AgentExecution).filter_by(company_id=company_id); total=q.count(); rows=q.order_by(AgentExecution.id.desc()).offset(offset).limit(limit).all()
+def list_agent_executions(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),ctx: TenantContext = Depends(tasks_manage)):
+    user, db = ctx.user, ctx.db; q=db.query(AgentExecution).filter_by(company_id=company_id); total=q.count(); rows=q.order_by(AgentExecution.id.desc()).offset(offset).limit(limit).all()
     return {"items":[{"id":x.id,"agent_id":x.agent_id,"requested_by":x.requested_by,"goal":x.goal,"status":x.status,"result":json.loads(x.result_json or "{}"),"error_message":x.error_message,"created_at":_row_time(x.created_at),"finished_at":_row_time(x.finished_at)} for x in rows],"total":total,"limit":limit,"offset":offset}
 
 
@@ -1975,8 +1980,8 @@ def mark_notification_read(company_id:int,notification_id:int,user:User=Depends(
 
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/status")
-def change_task_status(company_id:int,task_id:int,body:TaskStatusIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager","operator"),user,db); task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
+def change_task_status(company_id:int,task_id:int,body:TaskStatusIn,ctx: TenantContext = Depends(tasks_update)):
+    user, db = ctx.user, ctx.db; task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     if task.status not in ("approved","in_progress"): raise HTTPException(409,"يجب اعتماد المهمة أولًا قبل بدء التنفيذ")
     if body.status=="completed" and task.status!="in_progress": raise HTTPException(409,"يجب أن تكون المهمة قيد التنفيذ قبل إكمالها")
@@ -1985,9 +1990,9 @@ def change_task_status(company_id:int,task_id:int,body:TaskStatusIn,user:User=De
 
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/complete-after-review")
-def complete_task_after_review(company_id: int, task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def complete_task_after_review(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_update)):
     """Complete a task only after a human confirms that an AI-generated work product was reviewed."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     task = db.query(Task).filter_by(company_id=company_id, id=task_id).first()
     if not task:
         raise HTTPException(404, "المهمة غير موجودة")
@@ -2024,9 +2029,9 @@ class TaskLifecycleIn(BaseModel):
 
 
 @app.post("/api/companies/{company_id}/tasks/execute-bulk")
-def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantContext = Depends(tasks_update)):
     """Generate reviewable AI work products for selected tasks; does not perform external actions."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     if not settings.openai_api_key or not settings.openai_model:
         raise HTTPException(503, "يلزم ضبط OPENAI_API_KEY و OPENAI_MODEL لتوليد مخرجات المهام.")
     ids = list(dict.fromkeys(body.task_ids))
@@ -2104,9 +2109,9 @@ def _parse_action_directive(text_value: str) -> dict[str, str] | None:
 
 
 @app.post("/api/companies/{company_id}/tasks/preview-internal-actions")
-def preview_internal_actions(company_id: int, body: InternalActionRunIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def preview_internal_actions(company_id: int, body: InternalActionRunIn, ctx: TenantContext = Depends(tasks_read)):
     """Validate explicit internal action directives without writing to the database."""
-    require_company(company_id, ("owner", "admin", "manager", "operator", "viewer"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     rows = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {row.id: row for row in rows}
@@ -2151,9 +2156,9 @@ def preview_internal_actions(company_id: int, body: InternalActionRunIn, user: U
 
 
 @app.post("/api/companies/{company_id}/tasks/run-internal-actions")
-def run_internal_actions(company_id: int, body: InternalActionRunIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def run_internal_actions(company_id: int, body: InternalActionRunIn, ctx: TenantContext = Depends(tasks_update)):
     """Run a narrow allowlist of explicit internal create/update actions. No AI interpretation or external calls."""
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     tasks = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {task.id: task for task in tasks}
@@ -2269,9 +2274,9 @@ class TaskRoutingPreviewIn(BaseModel):
 
 
 @app.post("/api/companies/{company_id}/tasks/preview-routing")
-def preview_task_routing(company_id: int, body: TaskRoutingPreviewIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def preview_task_routing(company_id: int, body: TaskRoutingPreviewIn, ctx: TenantContext = Depends(tasks_read)):
     """Preview heuristic routing without executing tasks or calling an AI provider."""
-    require_company(company_id, ("owner", "admin", "manager", "operator", "viewer"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     rows = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {row.id: row for row in rows}
@@ -2304,13 +2309,13 @@ class InternalReportRunIn(BaseModel):
 
 
 @app.post("/api/companies/{company_id}/tasks/run-internal-reports")
-def run_internal_reports(company_id: int, body: InternalReportRunIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def run_internal_reports(company_id: int, body: InternalReportRunIn, ctx: TenantContext = Depends(tasks_update)):
     """Generate deterministic reports from company data already stored in this application.
 
     This deliberately does not call external services or mark tasks completed. Only tasks
     whose title/description indicate a report or summary are processed.
     """
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     tasks = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {task.id: task for task in tasks}
@@ -2376,9 +2381,9 @@ class TaskExportIn(BaseModel):
 
 
 @app.post("/api/companies/{company_id}/tasks/export-bulk")
-def export_task_outputs_bulk(company_id: int, body: TaskExportIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def export_task_outputs_bulk(company_id: int, body: TaskExportIn, ctx: TenantContext = Depends(tasks_read)):
     """Export selected tasks and their saved comments as a ZIP of Markdown files."""
-    require_company(company_id, ("owner", "admin", "manager", "operator", "viewer"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     if len(ids) > 50:
         raise HTTPException(422, "يمكن تصدير 50 مهمة كحد أقصى في كل مرة")
@@ -2412,9 +2417,9 @@ def export_task_outputs_bulk(company_id: int, body: TaskExportIn, user: User = D
 
 
 @app.get("/api/companies/{company_id}/tasks/execution-history")
-def task_execution_history(company_id: int, limit: int = 100, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def task_execution_history(company_id: int, limit: int = 100, ctx: TenantContext = Depends(tasks_read)):
     """Return a company-scoped, read-only timeline of task execution attempts."""
-    require_company(company_id, ("owner", "admin", "manager", "operator", "viewer"), user, db)
+    user, db = ctx.user, ctx.db
     limit = max(1, min(limit, 200))
     actions = ("task.ai_output_generated", "task.ai_output_failed", "task.internal_report_generated", "task.internal_report_skipped", "task.status_changed", "task.completed_after_review", "task.outputs_exported", "task.internal_action_executed", "task.internal_action_failed", "task.internal_action_skipped")
     rows = (db.query(AuditLog)
@@ -2438,9 +2443,9 @@ def task_execution_history(company_id: int, limit: int = 100, user: User = Depen
 
 
 @app.post("/api/companies/{company_id}/tasks/lifecycle-summary")
-def task_lifecycle_summary(company_id: int, body: TaskLifecycleIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def task_lifecycle_summary(company_id: int, body: TaskLifecycleIn, ctx: TenantContext = Depends(tasks_read)):
     """Return an evidence-based lifecycle summary from current task status and audit events."""
-    require_company(company_id, ("owner", "admin", "manager", "operator", "viewer"), user, db)
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     tasks = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {task.id: task for task in tasks}
@@ -2491,8 +2496,8 @@ def task_lifecycle_summary(company_id: int, body: TaskLifecycleIn, user: User = 
 
 
 @app.post("/api/companies/{company_id}/tasks/start-bulk")
-def start_tasks_bulk(company_id: int, body: BulkTaskStartIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+def start_tasks_bulk(company_id: int, body: BulkTaskStartIn, ctx: TenantContext = Depends(tasks_update)):
+    user, db = ctx.user, ctx.db
     ids = list(dict.fromkeys(body.task_ids))
     rows = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {row.id: row for row in rows}

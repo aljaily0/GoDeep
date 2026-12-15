@@ -733,7 +733,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         "kernel_tenant_allowlists",
                         # legacy software factory (migration 0030, increment 7)
                         "software_projects", "software_tasks", "software_task_runs", "software_task_run_events",
-                        "software_repair_attempts", "software_repair_cycle_reports")
+                        "software_repair_attempts", "software_repair_cycle_reports",
+                        # legacy tasks family (migration 0033, increment 8)
+                        "task_comments", "agent_executions", "ai_ceo_plan_approvals")
 
 
 def is_strict_environment(environment: str | None) -> bool:
