@@ -28,7 +28,7 @@ def run_once() -> Path:
     verification = verify_backup(archive)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(archive.suffix + ".sha256").write_text(
-        f"{digest}  {archive.name}\\n", encoding="utf-8"
+        f"{digest}  {archive.name}\n", encoding="utf-8"
     )
     log.info("Backup verified: file=%s size_bytes=%s toc_entries=%s sha256=%s",
              archive.name, verification["size_bytes"], verification["toc_entries"], digest)

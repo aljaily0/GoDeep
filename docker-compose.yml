@@ -164,10 +164,25 @@ services:
       - "--storage.tsdb.retention.time=15d"
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     depends_on:
       backend:
         condition: service_healthy
+    networks: [internal]
+
+  alertmanager:
+    # Default config has NO notification integration (receiver "null"): alerts are visible, nobody is notified.
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
     networks: [internal]
 
   worker-metrics-exporter:
@@ -237,6 +252,7 @@ volumes:
   postgres_backups:
   redis_data:
   prometheus_data:
+  alertmanager_data:
   grafana_data:
 
 networks:

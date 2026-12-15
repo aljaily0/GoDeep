@@ -30,10 +30,13 @@ from app.problem import install_problem_handling
 from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
+from app.kill_switch_api import create_kill_switch_router
+from app.metrics import register_db_gauges
 
 log = logging.getLogger(__name__)
 
 configure_logging()
+register_db_gauges()   # outbox backlog + kill-switch gauges, computed at scrape time (app/metrics.py)
 validate_production_settings()
 app = FastAPI(title=settings.app_name, version="2.53.0")
 app.add_middleware(PrometheusMiddleware)
@@ -2533,3 +2536,4 @@ def delete_product(company_id:int,product_id:int,user:User=Depends(current_user)
 app.include_router(create_enterprise_router(current_user))
 app.include_router(create_tasks_router(current_user))
 app.include_router(create_agent_executions_router(current_user))
+app.include_router(create_kill_switch_router(current_user))

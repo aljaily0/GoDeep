@@ -221,6 +221,29 @@ class PgKillSwitchStore(_Base):
         self._set(TENANT_SCOPE, str(tenant_id), str(tenant_id), on)
 
 
+# Same rows as PgKillSwitchStore, but on a CALLER-OWNED session so the state change commits in the same transaction
+# as its audit and outbox events (admin API). The session must already be RLS-scoped to `tenant_id`.
+def read_tenant_kill(session: Session, tenant_id: str) -> bool:
+    t = kernel_kill_switches
+    return bool(session.execute(select(t.c.active).where(t.c.scope == TENANT_SCOPE,
+                                                         t.c.tenant_id == str(tenant_id))).scalar())
+
+
+def read_global_kill(session: Session) -> bool:
+    t = kernel_kill_switches
+    return bool(session.execute(select(t.c.active).where(t.c.scope == GLOBAL_SCOPE, t.c.tenant_id == "")).scalar())
+
+
+def write_tenant_kill(session: Session, tenant_id: str, on: bool) -> bool:
+    """Upsert the tenant switch on `session` (caller commits); returns the previous state."""
+    t = kernel_kill_switches
+    previous = read_tenant_kill(session, tenant_id)
+    ins = _insert(session, t).values(scope=TENANT_SCOPE, tenant_id=str(tenant_id), active=bool(on), updated_at=_now())
+    session.execute(ins.on_conflict_do_update(index_elements=[t.c.scope, t.c.tenant_id],
+                                              set_={"active": bool(on), "updated_at": _now()}))
+    return previous
+
+
 # --- tool pins (first writer wins) -------------------------------------------------------------------------------
 class PgToolPinStore(_Base):
     def get(self, tool_name: str) -> str | None:

@@ -169,7 +169,7 @@ services:
       retries: 12
       start_period: 40s
   haproxy:
-    image: haproxy:3.0-alpine
+    image: haproxy:3.0.32-alpine
     restart: unless-stopped
     ports:
     - 127.0.0.1:5432:5432
@@ -188,7 +188,8 @@ services:
     command:
     - sh
     - -c
-    - exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"
+    - exec redis-server --appendonly yes --appendfsync everysec --masterauth "$$REDIS_PASSWORD"
+      --requirepass "$$REDIS_PASSWORD"
     env_file: ./.env.ha
     volumes:
     - redis_primary_data:/data
@@ -329,6 +330,78 @@ services:
       timeout: 3s
       retries: 12
       start_period: 15s
+  ha-db-provision:
+    # One-shot, idempotent: creates the least-privilege monitoring role (aurora_monitor) and the backup role
+    # (aurora_backup, BYPASSRLS) through the HAProxy write endpoint as the cluster superuser. Safe to re-run on
+    # an existing cluster (Patroni's bootstrap.users only runs on a brand-new cluster). See
+    # docs/operations/HA_OBSERVABILITY_WIRING_INCREMENT_5.md.
+    build: ./ha/patroni
+    restart: 'no'
+    entrypoint:
+    - sh
+    - /opt/ha/provision-roles.sh
+    environment:
+      PGHOST: haproxy
+      PGPORT: '5432'
+      PGDATABASE: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?Set PATRONI_SUPERUSER_PASSWORD in the root .env}
+      AURORA_MONITOR_DB_PASSWORD: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+      AURORA_BACKUP_DB_USER: ${AURORA_BACKUP_DB_USER:-aurora_backup}
+      AURORA_BACKUP_DB_PASSWORD: ${AURORA_BACKUP_DB_PASSWORD:?Set AURORA_BACKUP_DB_PASSWORD in the root .env}
+    volumes:
+    - ./ha/postgres/provision-roles.sh:/opt/ha/provision-roles.sh:ro
+    - ./ha/postgres/provision_ha_roles.sql:/opt/ha/provision_ha_roles.sql:ro
+    depends_on:
+    - haproxy
+    - patroni1
+    - patroni2
+    - patroni3
+    networks:
+    - aurora-ha
+  postgres-exporter1:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: patroni1:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: aurora_monitor
+      DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    depends_on:
+    - patroni1
+    networks:
+    - aurora-ha
+  postgres-exporter2:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: patroni2:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: aurora_monitor
+      DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    depends_on:
+    - patroni2
+    networks:
+    - aurora-ha
+  postgres-exporter3:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: patroni3:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: aurora_monitor
+      DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    depends_on:
+    - patroni3
+    networks:
+    - aurora-ha
+  redis-exporter:
+    # Multi-target mode: Prometheus passes ?target=redis://<node>:6379 (see observability/prometheus-ha.yml).
+    image: oliver006/redis_exporter:v1.67.0@sha256:120f7ec77293459ccfdad66bb1db75ab72e8bfeab99f58b1cc2564cadcd7a9e7
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in the root .env}
+    depends_on:
+    - redis-primary
+    networks:
+    - aurora-ha
 volumes:
   etcd1_data: {}
   etcd2_data: {}

@@ -2,6 +2,11 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 rule_files:
   # Mount ./observability/prometheus/rules at /etc/prometheus/rules (compose owner); a glob with no match is not an error.
   - /etc/prometheus/rules/*.yml
@@ -15,3 +20,35 @@ scrape_configs:
   - job_name: aurora-workers
     static_configs:
       - targets: ["worker-metrics-exporter:9200"]
+
+  # --- Data-plane jobs (targets live in docker-compose.ha.yml on the aurora-ha network; Prometheus joins it) ---
+  # Patroni's own REST API exposes /metrics (patroni_primary, patroni_replica, patroni_xlog_*, patroni_postgres_*).
+  - job_name: patroni
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["patroni1:8008", "patroni2:8008", "patroni3:8008"]
+
+  # One postgres_exporter per Patroni node (replication lag/state is per node), role aurora_monitor (pg_monitor only).
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter1:9187", "postgres-exporter2:9187", "postgres-exporter3:9187"]
+
+  # HAProxy built-in Prometheus exporter (haproxy_server_up, haproxy_backend_*, ...).
+  - job_name: haproxy
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["haproxy:8404"]
+
+  # redis_exporter in multi-target mode: ONE exporter, three Redis nodes (job name "redis" so the existing
+  # AuroraRedisDown / AuroraRedisMemoryHigh rules apply; redis_instance_info{role} shows the current master).
+  - job_name: redis
+    metrics_path: /scrape
+    static_configs:
+      - targets: ["redis://redis-primary:6379", "redis://redis-replica1:6379", "redis://redis-replica2:6379"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121

@@ -21,6 +21,7 @@ from app.enterprise_core import (
     TenantContext, build_tenant_dependencies, decode_cursor, encode_cursor, idempotency_complete, idempotency_release,
     idempotency_reserve, request_fingerprint,
 )
+from app.metrics import record_agent_execution
 from app.models import KernelAgentExecution, Task
 from app.problem import ProblemError
 
@@ -82,6 +83,7 @@ def create_agent_executions_router(current_user: Callable) -> APIRouter:
             except Exception:  # pragma: no cover - the stale-reservation TTL still frees the key
                 ctx.db.rollback()
             raise
+        record_agent_execution(row.status, row._outcome.code, getattr(row, "_duration_seconds", None))
         if blocked is not None:  # refusal is audited and persisted; the caller gets a clear problem+json
             raise ProblemError(409, blocked.code or "agent_execution_refused", blocked.error or "refused")
         return JSONResponse(out, status_code=201)

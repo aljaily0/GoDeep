@@ -1,0 +1,34 @@
+# Alertmanager default configuration for Aurora.
+#
+# !!! NO NOTIFICATION INTEGRATION IS CONFIGURED !!!
+# The only receiver is "null" (no webhook, email, chat or paging integration). Alerts fired by
+# observability/prometheus/rules/*.yml are received, grouped and visible in the Alertmanager UI/API
+# (published on 127.0.0.1:9093 by the compose files), but NOBODY IS NOTIFIED.
+# Rules label alerts with notify=page|ticket; those labels are not routed anywhere yet.
+#
+# To go live, add a real receiver (a placeholder is shown below, commented out), route to it, and keep the
+# secret (webhook URL, SMTP password, routing key) out of this file: use `url_file` / `password_file`
+# with a mounted secret, or a templated copy created at deploy time. Then run:
+#   amtool check-config observability/alertmanager/alertmanager.yml
+# and exercise the route with a test alert before relying on it.
+route:
+  receiver: "null"
+  group_by: ["alertname", "component"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  # Example (PLACEHOLDER - not a working integration; uncomment and fill in after choosing a channel):
+  # routes:
+  #   - matchers: ['notify="page"']
+  #     receiver: oncall-pager
+  #   - matchers: ['notify="ticket"']
+  #     receiver: ticket-queue
+
+receivers:
+  - name: "null"
+  # - name: oncall-pager
+  #   webhook_configs:
+  #     - url_file: /etc/alertmanager/secrets/oncall-webhook-url   # mounted secret, NOT committed
+  # - name: ticket-queue
+  #   webhook_configs:
+  #     - url_file: /etc/alertmanager/secrets/ticket-webhook-url

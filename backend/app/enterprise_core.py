@@ -20,6 +20,7 @@ from app.models import (
     Company, EnterpriseApproval, EnterpriseAuditEvent, EnterpriseAuditHead, IdempotencyRecord, Membership,
     OutboxEvent, User, now_utc,
 )
+from app.metrics import OUTBOX_PUBLISH_FAILURES, OUTBOX_PUBLISHED, record_rls_check
 from app.problem import ProblemError, get_correlation_id
 
 GENESIS_HASH = "0" * 64
@@ -475,7 +476,9 @@ def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream
                     redis_client.xadd(stream or EVENT_STREAM, fields)
                 except Exception as exc:
                     if _is_transient_publish_error(exc):
+                        OUTBOX_PUBLISH_FAILURES.labels("transient").inc()
                         raise
+                    OUTBOX_PUBLISH_FAILURES.labels("poison").inc()
                     if _record_relay_failure(db, event_id, exc):
                         continue            # dead-lettered: move on to the next event
                     raise
@@ -485,6 +488,7 @@ def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream
                 db.execute(update(OutboxEvent).where(OutboxEvent.id.in_(done)).values(published_at=now_utc())
                            .execution_options(synchronize_session=False))
                 db.commit()
+                OUTBOX_PUBLISHED.inc(len(done))   # counted once the published_at mark is committed
         return len(done)
     finally:
         if lock_conn is not None:
@@ -560,12 +564,17 @@ def enforce_rls_role(engine, environment: str, logger=None) -> list[str]:
         with engine.connect() as conn:
             problems = rls_role_problems(conn) + rls_policy_problems(conn)
     except Exception as exc:
+        record_rls_check([], check_failed=True)
+        log.error("RLS startup check could not complete (strict=%s)", strict, exc_info=True,
+                  extra={"rls_check": "check_failed", "strict": strict})
         if strict:
             raise RuntimeError("Could not verify the database role / Row-Level Security at startup; refusing to "
                                "start (fail closed)") from exc
         log.warning("Could not verify the database role for Row-Level Security", exc_info=True)
         return []
+    record_rls_check(problems)
     if problems:
+        log.error("RLS check found problems", extra={"rls_problems": problems, "strict": strict})
         msg = ("Row-Level Security is not enforced (%s): tenant isolation relies on application code only. "
                "Run the app as a NOSUPERUSER NOBYPASSRLS role and migrations as a separate owner role."
                % ", ".join(problems))

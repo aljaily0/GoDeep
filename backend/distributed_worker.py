@@ -37,6 +37,10 @@ def main():
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
     worker_id = os.getenv("WORKER_ID", socket.gethostname())
+    metrics_port = os.getenv("AURORA_WORKER_METRICS_PORT")   # off unless set: exposes the relay counters (app/metrics.py)
+    if metrics_port:
+        from prometheus_client import start_http_server
+        start_http_server(int(metrics_port))
     client = redis_client()
     ensure_consumer_group(client)
     relay = threading.Thread(target=start_outbox_relay, args=(client,), name="outbox-relay", daemon=True)

@@ -10,6 +10,7 @@ import time
 from typing import Callable
 
 from app.enterprise_core import relay_outbox_events_once
+from app.metrics import OUTBOX_RELAY_LAST_SUCCESS, OUTBOX_RELAY_LOOP_FAILURES
 
 log = logging.getLogger("ai_business_os.outbox_relay")
 
@@ -31,12 +32,14 @@ def run_relay_loop(session_factory: Callable, redis_client, should_stop: Callabl
         try:
             sent = relay_outbox_events_once(db, redis_client, limit=batch)
             failures = 0
+            OUTBOX_RELAY_LAST_SUCCESS.set_to_current_time()
             if sent >= batch:
                 continue
             delay = idle_seconds
         except Exception:
             db.rollback()
             failures += 1
+            OUTBOX_RELAY_LOOP_FAILURES.inc()
             delay = min(max_backoff, 2 ** (failures - 1))
             log.exception("Outbox relay failed (attempt %s); backing off %.1fs", failures, delay)
         finally:

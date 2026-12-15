@@ -23,6 +23,10 @@ HTTP_DURATION = Histogram(
     ("method", "route"),
 )
 
+# Attributes every LogRecord has; anything else on the record came from `extra=` and is emitted as a field.
+_STD_RECORD_ATTRS = frozenset(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message", "asctime", "taskName"}
+
+
 class JsonLogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {
@@ -31,6 +35,13 @@ class JsonLogFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        from app.problem import get_correlation_id   # lazy: problem.py imports app.metrics, not this module
+        cid = get_correlation_id()
+        if cid:
+            payload["correlation_id"] = cid
+        for key, value in record.__dict__.items():
+            if key not in _STD_RECORD_ATTRS and key not in payload and not key.startswith("_"):
+                payload[key] = value
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False, default=str)

@@ -1,10 +1,14 @@
 """Expose Redis worker heartbeats as Prometheus gauges."""
 import json
+import logging
 import os
 import time
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, start_http_server
 from app.distributed_runtime import redis_client
 
+log = logging.getLogger("ai_business_os.worker_metrics_exporter")
+EXPORTER_ERRORS = Counter("aurora_worker_exporter_errors_total", "Failed collection passes (Redis unreachable etc.)")
+EXPORTER_REDIS_UP = Gauge("aurora_worker_exporter_redis_up", "1 when the last collection pass read Redis successfully")
 WORKER_LAST_SEEN = Gauge(
     "aurora_worker_last_seen_timestamp_seconds",
     "Unix timestamp of the last heartbeat", ["worker_id", "role", "host"]
@@ -33,8 +37,11 @@ def main():
     while True:
         try:
             collect(client)
+            EXPORTER_REDIS_UP.set(1)
         except Exception:
-            pass
+            EXPORTER_ERRORS.inc()
+            EXPORTER_REDIS_UP.set(0)
+            log.exception("Worker heartbeat collection failed")
         time.sleep(5)
 
 if __name__ == "__main__":

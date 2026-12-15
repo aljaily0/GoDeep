@@ -14,6 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.metrics import record_problem_response
+
 API_V1_PREFIX = "/api/v1"
 PROBLEM_CONTENT_TYPE = "application/problem+json"
 CORRELATION_HEADER = "X-Correlation-ID"
@@ -70,6 +72,7 @@ class CorrelationIdMiddleware:
 def problem_response(request: Request, status: int, detail: str, code: str | None = None, errors=None,
                      correlation_id: str | None = None) -> JSONResponse:
     cid = correlation_id if correlation_id is not None else get_correlation_id()
+    record_problem_response(code, status)
     body = {
         "type": f"urn:aurora:problem:{code or ('http-' + str(status))}",
         "title": _TITLES.get(status, "Error"),

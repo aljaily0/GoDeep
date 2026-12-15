@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Iterable
@@ -255,6 +256,17 @@ class AgentKernel:
     def set_tenant_tools(self, organization_id: int, tools: set[str], actor: Principal) -> None:
         self.tool_gateway(organization_id).set_tenant_allowlist(str(organization_id), set(tools), str(actor))
 
+    # tenant kill switch in IN-MEMORY mode only (stores is None): state lives in this process's gateway. With
+    # persistent stores the admin API writes kernel_kill_switches on the request session instead (kernel_stores).
+    def memory_tenant_kill_active(self, organization_id: int) -> bool:
+        return bool(self.tool_gateway(organization_id)._kill.is_tenant(str(organization_id)))  # read-only peek
+
+    def memory_set_tenant_kill(self, organization_id: int, on: bool, actor: Principal, reason: str) -> bool:
+        gw = self.tool_gateway(organization_id)
+        previous = self.memory_tenant_kill_active(organization_id)
+        (gw.kill_tenant if on else gw.resume_tenant)(str(organization_id), str(actor), reason)
+        return previous
+
     def _guard(self, tenant: str) -> ExecutionGuard:
         """The tenant's single guard: per-task ledger + tenant-wide budget survive across runs (process lifetime)."""
         g = self._guards.get(tenant)
@@ -405,6 +417,7 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
                           permissions: list[str], payload: dict) -> KernelAgentExecution:
     """Run (inline) a governed agent on a task. Caller commits; the row, audit events and outbox events are staged
     in the caller's transaction. Raises ProblemError only for pre-run refusals (nothing staged)."""
+    started = time.perf_counter()
     problem = kernel.precheck(agent_id)
     principal = mint_user_principal(ctx)
     pre = None
@@ -450,6 +463,7 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
                          {**base, "status": out.status, "code": out.code, "result_digest": row.result_digest})
     db.flush()
     row._outcome = out  # transient, for the API layer
+    row._duration_seconds = time.perf_counter() - started   # transient: the API records metrics after commit
     return row
 
 

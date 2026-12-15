@@ -131,7 +131,9 @@ services:
     - ./backend/.env
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://aurora:${POSTGRES_PASSWORD}@haproxy:5432/ai_business_os
+      # pg_dump needs a role that bypasses RLS (FORCE ROW LEVEL SECURITY): the dedicated read-only aurora_backup role
+      # (BYPASSRLS + pg_read_all_data), created by the ha-db-provision service of docker-compose.ha.yml.
+      DATABASE_URL: postgresql+psycopg://${AURORA_BACKUP_DB_USER:-aurora_backup}:${AURORA_BACKUP_DB_PASSWORD:?Set AURORA_BACKUP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
       BACKUP_DIR: /backups
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
@@ -156,6 +158,7 @@ services:
     - --storage.tsdb.retention.time=15d
     volumes:
     - ./observability/prometheus-ha.yml:/etc/prometheus/prometheus.yml:ro
+    - ./observability/prometheus/rules:/etc/prometheus/rules:ro
     - prometheus_data:/prometheus
     depends_on:
       backend:
@@ -164,6 +167,20 @@ services:
     - internal
     - aurora-ha
     environment: {}
+  alertmanager:
+    # Default config has NO notification integration (receiver "null"): alerts are visible, nobody is notified.
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    command:
+    - --config.file=/etc/alertmanager/alertmanager.yml
+    - --storage.path=/alertmanager
+    volumes:
+    - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    - alertmanager_data:/alertmanager
+    ports:
+    - 127.0.0.1:9093:9093
+    networks:
+    - internal
   worker-metrics-exporter:
     build:
       context: ./backend
@@ -259,6 +276,7 @@ services:
 volumes:
   postgres_backups: null
   prometheus_data: null
+  alertmanager_data: {}
   grafana_data: null
   loki_data: {}
   alloy_data: {}
