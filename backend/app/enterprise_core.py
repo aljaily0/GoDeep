@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import threading
 import uuid
@@ -14,6 +15,7 @@ from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.audit_keys import HASH_ALG_HMAC, HASH_ALG_LEGACY, get_keyring, hmac_hex
 from app.db import get_db
 from app.iam import authorize
 from app.models import (
@@ -117,13 +119,24 @@ def _ts(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def compute_event_hash(e: EnterpriseAuditEvent) -> str:
-    canonical = json.dumps({
+def _canonical(e: EnterpriseAuditEvent, keyed_key_id: str | None = None) -> str:
+    body = {
         "id": e.id, "organization_id": e.organization_id, "seq": e.seq, "actor_user_id": e.actor_user_id,
         "action": e.action, "target_type": e.target_type, "target_id": e.target_id, "details": e.details,
         "correlation_id": e.correlation_id, "occurred_at": _ts(e.occurred_at), "prev_hash": e.prev_hash,
-    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    }
+    if keyed_key_id is not None:   # algorithm and key id are authenticated, so they cannot be swapped silently
+        body["hash_alg"], body["hash_key_id"] = HASH_ALG_HMAC, keyed_key_id
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def compute_event_hash(e: EnterpriseAuditEvent) -> str:
+    """LEGACY unkeyed SHA-256 (rows with hash_alg NULL). Unchanged so existing chains keep verifying."""
+    return hashlib.sha256(_canonical(e).encode("utf-8")).hexdigest()
+
+
+def compute_event_hash_keyed(e: EnterpriseAuditEvent, key_id: str, key: bytes) -> str:
+    return hmac_hex(key, _canonical(e, key_id).encode("utf-8"))
 
 
 def _load_head(db: Session, organization_id: int):
@@ -150,7 +163,12 @@ def append_audit_event(db: Session, organization_id: int, actor_user_id: int | N
         correlation_id=get_correlation_id(), occurred_at=now_utc(),
         prev_hash=last.event_hash if last else GENESIS_HASH, event_hash="",
     )
-    row.event_hash = compute_event_hash(row)
+    current = get_keyring().current()
+    if current is None:
+        row.event_hash = compute_event_hash(row)             # no key configured: legacy unkeyed (non-production only)
+    else:
+        row.hash_alg, row.hash_key_id = HASH_ALG_HMAC, current[0]
+        row.event_hash = compute_event_hash_keyed(row, current[0], current[1])
     db.add(row)
     head = _load_head(db, organization_id)
     if head is None:
@@ -165,16 +183,57 @@ def append_audit_event(db: Session, organization_id: int, actor_user_id: int | N
 def verify_audit_chain(db: Session, organization_id: int) -> dict:
     """Recompute the chain (streamed, constant memory) and compare its tail with the separately stored head.
 
-    Detects edits, reordering, middle deletions and tail truncation. NOT tamper-proof against someone who can
-    rewrite both tables (hash is unkeyed SHA-256; external anchoring/HMAC is future work).
+    Mixed chains: rows with hash_alg NULL are legacy unkeyed SHA-256; rows with 'hmac-sha256' are verified with the
+    key named by hash_key_id from the key ring (AUDIT_HMAC_KEY / AUDIT_HMAC_PREVIOUS_KEYS). Fail closed: an unknown
+    key id (or an unknown algorithm) makes the result invalid with reason 'key_unavailable' / 'unknown_algorithm';
+    a legacy row AFTER a keyed row is a downgrade and invalid ('downgrade').
+    Result: valid, checked, first_invalid_seq, optional reason/key_id, and `segments` (consecutive runs sharing an
+    algorithm + key id: alg, key_id, from_seq, to_seq, count) covering the rows checked before the verdict.
+
+    Detects edits, reordering, middle deletions and tail truncation. An attacker with database write access but
+    WITHOUT the HMAC key cannot forge keyed events; legacy (unkeyed) segments remain forgeable by such an attacker.
+    See AUDIT_INTEGRITY_INCREMENT_6.md for the threat model.
     """
+    try:
+        ring = get_keyring()
+    except ValueError:          # AuditKeyConfigError: cannot trust any keyed row
+        ring = None
     stream = db.execute(
         select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == organization_id)
         .order_by(EnterpriseAuditEvent.seq).execution_options(yield_per=500))
     prev, expected_seq, checked = GENESIS_HASH, 1, 0
+    segments: list[dict] = []
+    seen_keyed = False
+
+    def fail(row, reason=None, **extra):
+        out = {"valid": False, "checked": checked, "first_invalid_seq": row.seq, "segments": segments}
+        if reason:
+            out["reason"] = reason
+        out.update(extra)
+        return out
+
     for (row,) in stream:
-        if row.seq != expected_seq or row.prev_hash != prev or row.event_hash != compute_event_hash(row):
-            return {"valid": False, "checked": checked, "first_invalid_seq": row.seq}
+        if row.seq != expected_seq or row.prev_hash != prev:
+            return fail(row)
+        if row.hash_alg is None and row.hash_key_id is None:
+            alg, key_id, expected = HASH_ALG_LEGACY, None, compute_event_hash(row)
+            if seen_keyed:
+                return fail(row, "downgrade")
+        elif row.hash_alg == HASH_ALG_HMAC and row.hash_key_id:
+            alg, key_id, seen_keyed = HASH_ALG_HMAC, row.hash_key_id, True
+            key = None if ring is None else ring.get(row.hash_key_id)
+            if key is None:
+                return fail(row, "key_unavailable", key_id=row.hash_key_id)
+            expected = compute_event_hash_keyed(row, row.hash_key_id, key)
+        else:
+            return fail(row, "unknown_algorithm")
+        if not hmac.compare_digest(row.event_hash, expected):
+            return fail(row)
+        if segments and segments[-1]["alg"] == alg and segments[-1]["key_id"] == key_id:
+            segments[-1]["to_seq"] = row.seq
+            segments[-1]["count"] += 1
+        else:
+            segments.append({"alg": alg, "key_id": key_id, "from_seq": row.seq, "to_seq": row.seq, "count": 1})
         prev, expected_seq, checked = row.event_hash, expected_seq + 1, checked + 1
     head = _load_head(db, organization_id)
     if head is None:
@@ -182,8 +241,9 @@ def verify_audit_chain(db: Session, organization_id: int) -> dict:
     else:
         ok = head.seq == checked and head.event_hash == prev
     if not ok:
-        return {"valid": False, "checked": checked, "first_invalid_seq": checked + 1, "reason": "head_mismatch"}
-    return {"valid": True, "checked": checked, "first_invalid_seq": None}
+        return {"valid": False, "checked": checked, "first_invalid_seq": checked + 1, "reason": "head_mismatch",
+                "segments": segments}
+    return {"valid": True, "checked": checked, "first_invalid_seq": None, "segments": segments}
 
 
 @event.listens_for(EnterpriseAuditEvent, "before_update")

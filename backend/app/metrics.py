@@ -78,6 +78,30 @@ def record_rls_check(problems: list[str], check_failed: bool = False) -> None:
         RLS_CHECK_PROBLEMS.labels(cls).set(1 if cls in found else 0)
 
 
+# ---- audit chain verification (increment 6; process-local, live in the worker that runs the job) -----------------
+AUDIT_CHAIN_VERIFICATIONS = Counter(
+    "aurora_audit_chain_verifications_total",
+    "Per-organization audit chain verifications by result (valid, invalid, error; error includes chains that "
+    "could not be verified, e.g. unknown key id)", ("result",))
+AUDIT_CHAIN_LAST_VERIFIED = Gauge(
+    "aurora_audit_chain_last_verified_timestamp_seconds",
+    "Unix time the last verification sweep finished with every organization verified (no error)")
+AUDIT_CHAIN_INVALID_ORGS = Gauge("aurora_audit_chain_invalid_orgs",
+                                 "Organizations whose chain was proven invalid in the last sweep")
+AUDIT_CHAIN_UNVERIFIABLE_ORGS = Gauge("aurora_audit_chain_unverifiable_orgs",
+                                      "Organizations the last sweep could not verify (missing key, DB error)")
+
+# ---- tool gateway denials ----------------------------------------------------------------------------------------
+TOOL_DENIALS = Counter("aurora_tool_denials_total", "ToolGateway/guard tool denials by code", ("code",))
+_TOOL_DENIAL_CODES = frozenset({"tool_blocked", "kill_switch", "tool_definition_changed", "injection_blocked",
+                                "tool_not_allowed"})
+
+
+def record_tool_denial(code: str | None) -> None:
+    """Bounded: the aurora closed set of denial codes, anything else is 'other'."""
+    TOOL_DENIALS.labels(code if code in _TOOL_DENIAL_CODES else "other").inc()
+
+
 # ---- RFC 9457 problem responses ---------------------------------------------------------------------------------
 PROBLEM_RESPONSES = Counter("aurora_problem_responses_total", "RFC 9457 problem responses by stable code",
                             ("code",))

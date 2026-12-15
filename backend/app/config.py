@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     # Legacy /api/companies/{id}/agents/{id}/run executes agents OUTSIDE the governed kernel. None = on outside
     # production, off in production; set explicitly to override. Every use is audited.
     allow_legacy_agent_run: bool | None = None
+    # Keyed audit chain (increment 6). The key must live OUTSIDE the database. Never logged.
+    audit_hmac_key: str = ""
+    audit_hmac_key_id: str = "k1"
+    audit_hmac_previous_keys: str = ""        # "id1:key1,id2:key2": retired keys, verification only
+    # Periodic jobs in distributed_worker.py; 0 = off.
+    audit_verify_interval_seconds: int = 0
+    rls_recheck_interval_seconds: int = 0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
@@ -55,3 +62,17 @@ def validate_production_settings(config: Settings = settings) -> None:
         raise RuntimeError("JWT_SECRET and BOOTSTRAP_TOKEN must be different secrets")
     if config.public_base_url.lower().startswith("http://"):
         raise RuntimeError("Production PUBLIC_BASE_URL must use HTTPS")
+    from app.audit_keys import AuditKeyConfigError, MIN_KEY_CHARS_PRODUCTION, build_keyring
+    if not config.audit_hmac_key:
+        raise RuntimeError("Production requires AUDIT_HMAC_KEY (keyed audit-chain hash)")
+    if len(config.audit_hmac_key) < MIN_KEY_CHARS_PRODUCTION:
+        raise RuntimeError(f"Production AUDIT_HMAC_KEY must be at least {MIN_KEY_CHARS_PRODUCTION} characters")
+    if config.audit_hmac_key in {config.jwt_secret, config.bootstrap_token}:
+        raise RuntimeError("AUDIT_HMAC_KEY must not reuse JWT_SECRET or BOOTSTRAP_TOKEN")
+    try:
+        ring = build_keyring(config.audit_hmac_key, config.audit_hmac_key_id, config.audit_hmac_previous_keys)
+    except AuditKeyConfigError as exc:
+        raise RuntimeError(str(exc)) from None      # message carries no key material
+    if any(len(k) < MIN_KEY_CHARS_PRODUCTION for k in ring.keys.values()):
+        raise RuntimeError(f"Production audit keys (AUDIT_HMAC_PREVIOUS_KEYS) must be at least "
+                           f"{MIN_KEY_CHARS_PRODUCTION} characters")

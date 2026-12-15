@@ -139,7 +139,7 @@ def test_audit_chain_integrity_and_tamper_detection(env):
         db.execute(text("ALTER TABLE enterprise_audit_events ENABLE TRIGGER USER"))
     db.commit()
     res = client.get(f"/api/v1/organizations/{ids['a']}/audit-events/verify", headers=h["owner_a"]).json()
-    assert res == {"valid": False, "checked": 0, "first_invalid_seq": 1}
+    assert {k: res[k] for k in ("valid", "checked", "first_invalid_seq")} == {"valid": False, "checked": 0, "first_invalid_seq": 1}
     db.close()
 
 

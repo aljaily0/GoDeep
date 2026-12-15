@@ -370,6 +370,9 @@ class EnterpriseAuditEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # migration 0029: NULL/NULL = legacy unkeyed SHA-256; 'hmac-sha256' + key id = keyed (AUDIT_INTEGRITY_INCREMENT_6.md)
+    hash_alg: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    hash_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class EnterpriseApproval(Base):

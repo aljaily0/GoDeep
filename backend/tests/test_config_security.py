@@ -7,7 +7,8 @@ def production_settings(**overrides):
                   bootstrap_token="b" * 48, cors_origins="https://app.example.com",
                   trusted_hosts="api.example.com,app.example.com",
                   public_base_url="https://app.example.com",
-                  database_url="postgresql://user:pass@localhost/app")
+                  database_url="postgresql://user:pass@localhost/app",
+                  audit_hmac_key="a" * 48)
     values.update(overrides)
     return Settings(**values)
 

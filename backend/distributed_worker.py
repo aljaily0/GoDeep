@@ -27,6 +27,20 @@ def start_outbox_relay(client) -> None:
     from app.outbox_relay import run_relay_loop
     run_relay_loop(SessionLocal, client, lambda: STOP)
 
+def start_integrity_jobs() -> threading.Thread | None:
+    """Audit-chain verification and RLS re-check (app/integrity_jobs.py); off unless an interval is > 0."""
+    from app.config import settings
+    audit_s, rls_s = settings.audit_verify_interval_seconds, settings.rls_recheck_interval_seconds
+    if audit_s <= 0 and rls_s <= 0:
+        return None
+    from app.db import SessionLocal, engine
+    from app.integrity_jobs import run_integrity_jobs
+    t = threading.Thread(target=run_integrity_jobs, args=(SessionLocal, engine, lambda: STOP),
+                         kwargs={"audit_interval": audit_s, "rls_interval": rls_s},
+                         name="integrity-jobs", daemon=True)
+    t.start()
+    return t
+
 def handle(kind: str, payload: dict) -> None:
     # Explicit allowlist. Add domain handlers here; unknown kinds fail closed.
     if kind == "ops.noop":
@@ -45,6 +59,7 @@ def main():
     ensure_consumer_group(client)
     relay = threading.Thread(target=start_outbox_relay, args=(client,), name="outbox-relay", daemon=True)
     relay.start()
+    integrity = start_integrity_jobs()
     log.info("Distributed worker started worker_id=%s stream=%s", worker_id, JOB_STREAM)
     def process_entries(entries):
         for message_id, fields in entries:
@@ -81,6 +96,8 @@ def main():
             log.exception("Distributed worker iteration failed")
             time.sleep(3)
     relay.join(timeout=10)
+    if integrity is not None:
+        integrity.join(timeout=10)
     log.info("Distributed worker stopped")
 
 if __name__ == "__main__":

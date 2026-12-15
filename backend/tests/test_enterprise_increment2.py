@@ -287,7 +287,8 @@ def test_pg_b1_concurrent_approval_requests_do_not_deadlock(pg_engine):
     [t.start() for t in threads]; [t.join(60) for t in threads]
     assert not errors, errors
     s = Session()
-    assert verify_audit_chain(s, org_id) == {"valid": True, "checked": 2, "first_invalid_seq": None}
+    res = verify_audit_chain(s, org_id)
+    assert (res["valid"], res["checked"], res["first_invalid_seq"]) == (True, 2, None)
     s.close()
 
 

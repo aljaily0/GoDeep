@@ -43,6 +43,7 @@ from app.enterprise_core import (
     enqueue_outbox_event,
 )
 from app.kernel_stores import KernelStores, StoreConflictError
+from app.metrics import record_tool_denial
 from app.models import KernelAgentExecution, Task, now_utc
 from app.problem import ProblemError, get_correlation_id
 
@@ -173,10 +174,23 @@ _current_sink: contextvars.ContextVar["CollectingSink | None"] = contextvars.Con
 _current_principal: contextvars.ContextVar["Principal | None"] = contextvars.ContextVar("kernel_principal", default=None)
 
 
+def _count_tool_denial(event: AgentExecutionEvent) -> None:
+    """aurora_tool_denials_total from the ToolGateway/guard denial events (aurora is read-only; this is the backend
+    hook: every guarded event passes this sink). Metrics must never break a run."""
+    try:
+        if event.type == EventType.TOOL_DENIED:
+            record_tool_denial(event.detail.get("reason") or "tool_not_allowed")   # guard's manifest check has no reason
+        elif event.type == EventType.INJECTION_BLOCKED:
+            record_tool_denial("injection_blocked")
+    except Exception:  # pragma: no cover
+        pass
+
+
 class _RoutingSink:
     """Sink of a long-lived guard: events go to the collector of the run in progress (per asyncio context)."""
 
     def emit(self, event: AgentExecutionEvent) -> None:
+        _count_tool_denial(event)
         sink = _current_sink.get()
         if sink is not None:
             sink.emit(event)
