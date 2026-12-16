@@ -57,6 +57,17 @@ def token_for(client, email):
     return response.json()["access_token"]
 
 
+def test_list_auth_sessions_returns_active_session(scenario):
+    client, _ = scenario
+    token = token_for(client, "owner@test.local")
+    response = client.get("/api/auth/sessions", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert len(items) >= 1
+    assert set(items[0]) == {"session_id", "created_at", "last_seen_at", "expires_at", "ip_address", "user_agent"}
+    assert items[0]["last_seen_at"]
+
+
 def test_login_rejects_wrong_password(scenario):
     client, _ = scenario
     response = client.post("/api/auth/login", data={"username": "owner@test.local", "password": "incorrect"})

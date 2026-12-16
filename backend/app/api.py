@@ -970,7 +970,7 @@ def list_auth_sessions(user: User = Depends(current_user), db: Session = Depends
     ).order_by(AuthSession.created_at.desc()).all()
     return {"items": [
         {"session_id": row.session_id, "created_at": row.created_at.isoformat(),
-         "last_seen_at": row.last_seen_at.isoformat(), "expires_at": row.expires_at.isoformat(),
+         "last_seen_at": row.last_authenticated_at.isoformat(), "expires_at": row.expires_at.isoformat(),
          "ip_address": row.ip_address, "user_agent": row.user_agent}
         for row in rows
     ]}
