@@ -1636,6 +1636,17 @@ def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = D
         log.exception("Agent execution failed")
         raise HTTPException(502,"تعذر تنفيذ الوكيل. تم تسجيل الفشل؛ تحقق من إعدادات التخطيط والسجلات.")
 
+# Increment 10c lock order for every member-mutating route: company row -> membership row(s) (ascending id) -> users row.
+MEMBER_CONFLICT = "المستخدم عضو بالفعل"
+OWNER_CONFLICT = "تعذر إتمام العملية بسبب تعارض متزامن؛ يجب أن يكون للشركة مالك واحد فقط. أعد المحاولة"
+def _lock_company(db: Session, company_id: int):
+    return db.query(Company).filter(Company.id == company_id).populate_existing().with_for_update().first()
+def _lock_memberships(db: Session, company_id: int, user_ids):
+    """FOR UPDATE + refresh from the DB (never trust the identity map after waiting for a lock); no-op lock on SQLite."""
+    rows = (db.query(Membership).filter(Membership.company_id == company_id, Membership.user_id.in_(list(user_ids)))
+            .order_by(Membership.id).populate_existing().with_for_update().all())
+    return {m.user_id: m for m in rows}
+
 @app.post("/api/companies/{company_id}/members")
 def add_member(company_id:int,body:MemberIn,ctx:TenantContext=Depends(members_manage)):
     user, db = ctx.user, ctx.db
@@ -1644,10 +1655,16 @@ def add_member(company_id:int,body:MemberIn,ctx:TenantContext=Depends(members_ma
     if body.role == "admin":
         ctx.require_audited("members.manage_admin","منح صلاحية admin متاح لمالك الشركة فقط")
     email=str(body.email).lower(); target=db.query(User).filter_by(email=email).first()
-    if target and db.query(Membership).filter_by(company_id=company_id,user_id=target.id).first(): raise HTTPException(409,"المستخدم عضو بالفعل")
-    if target is None:
-        target=User(email=email,full_name=body.full_name,password_hash=hash_password(body.password)); db.add(target); db.flush()
-    db.add(Membership(user_id=target.id,company_id=company_id,role=body.role)); audit(db,company_id,user.id,"member.added","user",target.id,{"role":body.role}); db.commit()
+    if target and db.query(Membership).filter_by(company_id=company_id,user_id=target.id).first(): raise HTTPException(409,MEMBER_CONFLICT)
+    pw_hash = hash_password(body.password) if target is None else None
+    try:
+        with db.begin_nested():   # savepoint: a concurrent duplicate (same e-mail / same membership) must be 409, never 500
+            if target is None:
+                target=User(email=email,full_name=body.full_name,password_hash=pw_hash); db.add(target); db.flush()
+            db.add(Membership(user_id=target.id,company_id=company_id,role=body.role)); db.flush()
+    except IntegrityError:
+        db.rollback(); raise HTTPException(409,MEMBER_CONFLICT)
+    audit(db,company_id,user.id,"member.added","user",target.id,{"role":body.role}); db.commit()
     return {"user_id":target.id,"email":target.email,"role":body.role,"message":"تمت إضافة العضو. سلّمه بيانات الدخول عبر قناة آمنة."}
 @app.get("/api/companies/{company_id}/members")
 def list_members(company_id:int,ctx:TenantContext=Depends(members_read)):
@@ -1658,40 +1675,50 @@ def list_members(company_id:int,ctx:TenantContext=Depends(members_read)):
 def change_role(company_id:int,user_id:int,body:RolePatch,ctx:TenantContext=Depends(members_manage)):
     user, db = ctx.user, ctx.db
     if user.id==user_id: raise HTTPException(403,"لا يمكنك تغيير دور حسابك بنفسك")
-    m=db.query(Membership).filter_by(company_id=company_id,user_id=user_id).first()
+    _lock_company(db, company_id)
+    m=_lock_memberships(db, company_id, [user_id]).get(user_id)
     if not m: raise HTTPException(404,"العضو غير موجود")
     if m.role == "owner": raise HTTPException(403,"لا يمكن تغيير دور المالك من خلال تعديل الأدوار؛ استخدم نقل ملكية محميًا")
     # Admins may manage operational roles, but only the owner may grant or
     # alter admin privileges. This prevents privilege escalation via role patch.
     if m.role == "admin" or body.role == "admin":
         ctx.require_audited("members.manage_admin","تعديل صلاحيات admin متاح لمالك الشركة فقط",{"target_user_id":user_id})
-    m.role=body.role; audit(db,company_id,user.id,"member.role_changed","user",user_id,{"role":body.role}); db.commit(); return {"user_id":user_id,"role":m.role}
+    m.role=body.role; audit(db,company_id,user.id,"member.role_changed","user",user_id,{"role":body.role})
+    try: db.commit()
+    except IntegrityError: db.rollback(); raise HTTPException(409,OWNER_CONFLICT)
+    return {"user_id":user_id,"role":m.role}
 
 @app.post("/api/companies/{company_id}/ownership/transfer")
 def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
                               ctx: TenantContext = Depends(ownership_transfer)):
     """Transfer ownership only after explicit company-name confirmation."""
     user, db = ctx.user, ctx.db
-    # Same object the tenant dependency loaded (identity map), exactly as the legacy `require_company` result.
-    current_membership = get_membership(company_id, user, db)
-    company = db.query(Company).filter(Company.id == company_id).with_for_update().first()
+    # 10c: take the company lock FIRST, then re-read (refresh) actor + target memberships under FOR UPDATE; the role
+    # check below therefore sees the committed state, not the stale row the tenant dependency loaded before the lock.
+    company = _lock_company(db, company_id)
+    locked = _lock_memberships(db, company_id, [user.id, body.target_user_id])
+    current_membership = locked.get(user.id) or get_membership(company_id, user, db)
     if company is None:
         raise HTTPException(404, "الشركة غير موجودة")
     if body.confirm_company_name.strip() != company.name:
         raise HTTPException(400, "اسم الشركة غير مطابق؛ لم يتم نقل الملكية")
     if body.target_user_id == user.id:
         raise HTTPException(400, "اختر عضوًا آخر لنقل الملكية إليه")
-    target = db.query(User).filter(User.id == body.target_user_id).with_for_update().first()
+    # lock BOTH users in ascending id order (actor + target): opposite-direction transfers across companies would
+    # otherwise take the two user rows in opposite orders and deadlock at the token_version UPDATE
+    users = {u.id: u for u in db.query(User).filter(User.id.in_([user.id, body.target_user_id]))
+             .order_by(User.id).populate_existing().with_for_update().all()}
+    target = users.get(body.target_user_id)
     if target is None or not target.is_active:
         raise HTTPException(404, "المستخدم المستهدف غير موجود أو غير نشط")
-    target_membership = db.query(Membership).filter_by(
-        company_id=company_id, user_id=target.id).with_for_update().first()
+    target_membership = locked.get(target.id)
     if target_membership is None:
         raise HTTPException(400, "يجب أن يكون المستخدم عضوًا في الشركة قبل نقل الملكية")
     if current_membership.role != "owner":
         raise HTTPException(403, "نقل الملكية متاح للمالك الحالي فقط")
     previous_role = current_membership.role
     current_membership.role = "admin"
+    db.flush()   # demote first: the one-owner unique index must never see two owners inside the transaction
     target_membership.role = "owner"
     # Invalidate all existing sessions of both parties after a sensitive role change.
     user.token_version = int(user.token_version or 0) + 1
@@ -1699,7 +1726,10 @@ def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
     audit(db, company_id, user.id, "company.ownership_transferred", "company", company_id,
           {"previous_owner_user_id": user.id, "new_owner_user_id": target.id,
            "previous_owner_role": previous_role, "new_previous_owner_role": "admin"})
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback(); raise HTTPException(409, OWNER_CONFLICT)
     return {"company_id": company_id, "previous_owner_user_id": user.id,
             "previous_owner_role": "admin", "new_owner_user_id": target.id,
             "new_owner_role": "owner",
@@ -1713,10 +1743,11 @@ def change_member_status(company_id: int, user_id: int, body: MemberStatusPatch,
     user, db = ctx.user, ctx.db
     if user.id == user_id:
         raise HTTPException(403, "لا يمكنك تعطيل حسابك بنفسك")
-    target = db.get(User, user_id)
+    _lock_company(db, company_id)
+    membership = _lock_memberships(db, company_id, [user_id]).get(user_id)
+    target = db.query(User).filter(User.id == user_id).populate_existing().with_for_update().first()
     if not target:
         raise HTTPException(404, "المستخدم غير موجود")
-    membership = db.query(Membership).filter_by(company_id=company_id, user_id=user_id).first()
     if not membership:
         raise HTTPException(404, "العضو غير موجود في هذه الشركة")
     if membership.role == "owner":
@@ -2550,7 +2581,9 @@ def create_company(body:CompanyIn,user:User=Depends(current_user),db:Session=Dep
 
 @app.delete("/api/companies/{company_id}/members/{user_id}")
 def remove_member(company_id:int,user_id:int,ctx:TenantContext=Depends(members_manage)):
-    user, db = ctx.user, ctx.db; membership=db.query(Membership).filter_by(company_id=company_id,user_id=user_id).first()
+    user, db = ctx.user, ctx.db
+    _lock_company(db, company_id)
+    membership=_lock_memberships(db, company_id, [user_id]).get(user_id)
     if not membership: raise HTTPException(404,"العضو غير موجود")
     if membership.role=="owner": raise HTTPException(403,"لا يمكن حذف مالك الشركة؛ انقل الملكية عبر إجراء إداري مخصص")
     if user_id==user.id: raise HTTPException(403,"لا يمكنك إزالة عضويتك بنفسك")

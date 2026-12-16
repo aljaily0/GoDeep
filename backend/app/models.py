@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, BigInteger, Integer, FetchedValue
+from sqlalchemy import text, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, BigInteger, Integer, FetchedValue
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
@@ -41,7 +41,10 @@ class Company(Base):
 
 class Membership(Base):
     __tablename__ = "memberships"
-    __table_args__ = (UniqueConstraint("user_id", "company_id", name="uq_membership"),)
+    # Increment 10c (BC-4): exactly one owner per company, enforced by the database (migration 0036).
+    __table_args__ = (UniqueConstraint("user_id", "company_id", name="uq_membership"),
+                      Index("uq_memberships_one_owner", "company_id", unique=True,
+                            sqlite_where=text("role = 'owner'"), postgresql_where=text("role = 'owner'")))
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
