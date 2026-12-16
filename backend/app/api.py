@@ -322,6 +322,21 @@ tasks_update = _company_permission("tasks.update")
 tasks_approve = _company_permission("tasks.approve")
 tasks_manage = _company_permission("tasks.manage")
 
+# Finance + CRM (increment 9): same engine. crm.* guards customers (read = every member, write = owner/admin/manager/operator,
+# delete = owner/admin/manager: NEW, the legacy delete gate excludes operator who has crm.write); projects.* and products.*
+# (products.* NEW) = read: every member, write/delete: owner/admin/manager; finance.read = owner/admin/manager, finance.write = owner/admin.
+crm_read = _company_permission("crm.read")
+crm_write = _company_permission("crm.write")
+crm_delete = _company_permission("crm.delete")
+projects_read = _company_permission("projects.read")
+projects_write = _company_permission("projects.write")
+projects_delete = _company_permission("projects.delete")
+products_read = _company_permission("products.read")
+products_write = _company_permission("products.write")
+products_delete = _company_permission("products.delete")
+finance_read = _company_permission("finance.read")
+finance_write = _company_permission("finance.write")
+
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
                     entity_type=entity_type, entity_id=str(entity_id),
@@ -1792,8 +1807,8 @@ def _admin(company_id: int, user: User, db: Session):
     return require_company(company_id, ("owner", "admin"), user, db)
 
 @app.get("/api/companies/{company_id}/customers")
-def list_customers(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), stage: str | None = None, search: str | None = Query(None, max_length=200), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ROLES, user, db)
+def list_customers(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), stage: str | None = None, search: str | None = Query(None, max_length=200), ctx: TenantContext = Depends(crm_read)):
+    user, db = ctx.user, ctx.db
     q = db.query(Customer).filter_by(company_id=company_id)
     if stage:
         if stage not in ("lead", "qualified", "proposal", "customer", "lost"): raise HTTPException(422, "مرحلة العميل غير صحيحة")
@@ -1805,14 +1820,14 @@ def list_customers(company_id: int, limit: int = Query(50, ge=1, le=100), offset
     return {"items": [{"id":x.id,"name":x.name,"email":x.email,"phone":x.phone,"stage":x.stage,"source":x.source,"notes":x.notes,"created_at":_row_time(x.created_at)} for x in rows], "total":total,"limit":limit,"offset":offset}
 
 @app.post("/api/companies/{company_id}/customers")
-def create_customer(company_id: int, body: CustomerIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+def create_customer(company_id: int, body: CustomerIn, ctx: TenantContext = Depends(crm_write)):
+    user, db = ctx.user, ctx.db
     x = Customer(company_id=company_id, **body.model_dump()); db.add(x); db.flush(); audit(db,company_id,user.id,"customer.created","customer",x.id,{"stage":x.stage}); db.commit(); db.refresh(x)
     return {"id":x.id,"name":x.name,"email":x.email,"phone":x.phone,"stage":x.stage,"source":x.source,"notes":x.notes,"created_at":_row_time(x.created_at)}
 
 @app.patch("/api/companies/{company_id}/customers/{customer_id}")
-def update_customer(company_id: int, customer_id: int, body: CustomerPatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner", "admin", "manager", "operator"), user, db)
+def update_customer(company_id: int, customer_id: int, body: CustomerPatch, ctx: TenantContext = Depends(crm_write)):
+    user, db = ctx.user, ctx.db
     x=db.query(Customer).filter_by(company_id=company_id,id=customer_id).first()
     if not x: raise HTTPException(404,"العميل غير موجود")
     before={"stage":x.stage,"name":x.name}
@@ -1821,8 +1836,8 @@ def update_customer(company_id: int, customer_id: int, body: CustomerPatch, user
     return {"id":x.id,"name":x.name,"email":x.email,"phone":x.phone,"stage":x.stage,"source":x.source,"notes":x.notes,"created_at":_row_time(x.created_at)}
 
 @app.get("/api/companies/{company_id}/projects")
-def list_projects(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ROLES, user, db)
+def list_projects(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), ctx: TenantContext = Depends(projects_read)):
+    user, db = ctx.user, ctx.db
     q = db.query(Project).filter_by(company_id=company_id)
     if status:
         if status not in ("planned", "active", "on_hold", "completed", "cancelled"):
@@ -1836,14 +1851,14 @@ def list_projects(company_id: int, limit: int = Query(50, ge=1, le=100), offset:
     return {"items": [{"id":x.id,"name":x.name,"description":x.description,"status":x.status,"owner_user_id":x.owner_user_id,"start_at":_row_time(x.start_at),"due_at":_row_time(x.due_at)} for x in rows], "total":total,"limit":limit,"offset":offset}
 
 @app.post("/api/companies/{company_id}/projects")
-def create_project(company_id: int, body: ProjectIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner","admin","manager"), user, db); _assert_member_user(company_id,body.owner_user_id,db)
+def create_project(company_id: int, body: ProjectIn, ctx: TenantContext = Depends(projects_write)):
+    user, db = ctx.user, ctx.db; _assert_member_user(company_id,body.owner_user_id,db)
     x=Project(company_id=company_id,**body.model_dump()); db.add(x); db.flush(); audit(db,company_id,user.id,"project.created","project",x.id); db.commit(); db.refresh(x)
     return {"id":x.id,"name":x.name,"description":x.description,"status":x.status,"owner_user_id":x.owner_user_id,"start_at":_row_time(x.start_at),"due_at":_row_time(x.due_at)}
 
 @app.patch("/api/companies/{company_id}/projects/{project_id}")
-def update_project(company_id: int, project_id: int, body: ProjectPatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ("owner","admin","manager"), user, db); changes=body.model_dump(exclude_unset=True); _assert_member_user(company_id,changes.get("owner_user_id"),db)
+def update_project(company_id: int, project_id: int, body: ProjectPatch, ctx: TenantContext = Depends(projects_write)):
+    user, db = ctx.user, ctx.db; changes=body.model_dump(exclude_unset=True); _assert_member_user(company_id,changes.get("owner_user_id"),db)
     x=db.query(Project).filter_by(company_id=company_id,id=project_id).first()
     if not x: raise HTTPException(404,"المشروع غير موجود")
     for k,v in changes.items(): setattr(x,k,v)
@@ -1851,8 +1866,8 @@ def update_project(company_id: int, project_id: int, body: ProjectPatch, user: U
     return {"id":x.id,"name":x.name,"description":x.description,"status":x.status,"owner_user_id":x.owner_user_id,"start_at":_row_time(x.start_at),"due_at":_row_time(x.due_at)}
 
 @app.get("/api/companies/{company_id}/products")
-def list_products(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id, ROLES, user, db)
+def list_products(company_id: int, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), status: str | None = None, search: str | None = Query(None, max_length=200), ctx: TenantContext = Depends(products_read)):
+    user, db = ctx.user, ctx.db
     q = db.query(Product).filter_by(company_id=company_id)
     if status:
         if status not in ("idea", "discovery", "development", "beta", "launched", "retired"):
@@ -1866,21 +1881,21 @@ def list_products(company_id: int, limit: int = Query(50, ge=1, le=100), offset:
     return {"items": [{"id":x.id,"name":x.name,"product_type":x.product_type,"status":x.status,"description":x.description,"monthly_price":x.monthly_price,"created_at":_row_time(x.created_at)} for x in rows], "total":total,"limit":limit,"offset":offset}
 
 @app.post("/api/companies/{company_id}/products")
-def create_product(company_id: int, body: ProductIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); x=Product(company_id=company_id,**body.model_dump()); db.add(x); db.flush(); audit(db,company_id,user.id,"product.created","product",x.id); db.commit(); db.refresh(x)
+def create_product(company_id: int, body: ProductIn, ctx: TenantContext = Depends(products_write)):
+    user, db = ctx.user, ctx.db; x=Product(company_id=company_id,**body.model_dump()); db.add(x); db.flush(); audit(db,company_id,user.id,"product.created","product",x.id); db.commit(); db.refresh(x)
     return {"id":x.id,"name":x.name,"product_type":x.product_type,"status":x.status,"description":x.description,"monthly_price":x.monthly_price}
 
 @app.patch("/api/companies/{company_id}/products/{product_id}")
-def update_product(company_id:int,product_id:int,body:ProductPatch,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); x=db.query(Product).filter_by(company_id=company_id,id=product_id).first()
+def update_product(company_id:int,product_id:int,body:ProductPatch, ctx: TenantContext = Depends(products_write)):
+    user, db = ctx.user, ctx.db; x=db.query(Product).filter_by(company_id=company_id,id=product_id).first()
     if not x: raise HTTPException(404,"المنتج غير موجود")
     for k,v in body.model_dump(exclude_unset=True).items(): setattr(x,k,v)
     audit(db,company_id,user.id,"product.updated","product",x.id); db.commit(); db.refresh(x)
     return {"id":x.id,"name":x.name,"product_type":x.product_type,"status":x.status,"description":x.description,"monthly_price":x.monthly_price}
 
 @app.get("/api/companies/{company_id}/finance")
-def list_finance(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),currency:str|None=None,start_date:datetime|None=None,end_date:datetime|None=None,search:str|None=Query(None,max_length=200),user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db)
+def list_finance(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),currency:str|None=None,start_date:datetime|None=None,end_date:datetime|None=None,search:str|None=Query(None,max_length=200), ctx: TenantContext = Depends(finance_read)):
+    user, db = ctx.user, ctx.db
     q=db.query(FinanceEntry).filter_by(company_id=company_id)
     if currency:
         currency = currency.upper()
@@ -1909,8 +1924,8 @@ def list_finance(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query
     return {"items":[{"id":x.id,"entry_type":x.entry_type,"category":x.category,"description":x.description,"amount_minor":x.amount_minor,"currency":x.currency,"entry_date":_row_time(x.entry_date)} for x in rows],"total":total,"limit":limit,"offset":offset,"totals":legacy_totals,"totals_by_currency":totals_by_currency}
 
 @app.post("/api/companies/{company_id}/finance")
-def create_finance(company_id:int,body:FinanceIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin"),user,db); currency=body.currency.upper()
+def create_finance(company_id:int,body:FinanceIn, ctx: TenantContext = Depends(finance_write)):
+    user, db = ctx.user, ctx.db; currency=body.currency.upper()
     if not currency.isalpha(): raise HTTPException(422,"رمز العملة غير صالح")
     data=body.model_dump(); data["currency"]=currency
     if data["entry_date"] is None: data["entry_date"]=datetime.now().astimezone()
@@ -2534,20 +2549,20 @@ def remove_member(company_id:int,user_id:int,user:User=Depends(current_user),db:
     db.delete(membership); audit(db,company_id,user.id,"member.removed","user",user_id); db.commit(); return {"ok":True}
 
 @app.delete("/api/companies/{company_id}/customers/{customer_id}")
-def delete_customer(company_id:int,customer_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); x=db.query(Customer).filter_by(company_id=company_id,id=customer_id).first()
+def delete_customer(company_id:int,customer_id:int, ctx: TenantContext = Depends(crm_delete)):
+    user, db = ctx.user, ctx.db; x=db.query(Customer).filter_by(company_id=company_id,id=customer_id).first()
     if not x: raise HTTPException(404,"العميل غير موجود")
     audit(db,company_id,user.id,"customer.deleted","customer",x.id,{"name":x.name}); db.delete(x); db.commit(); return {"ok":True}
 
 @app.delete("/api/companies/{company_id}/projects/{project_id}")
-def delete_project(company_id:int,project_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); x=db.query(Project).filter_by(company_id=company_id,id=project_id).first()
+def delete_project(company_id:int,project_id:int, ctx: TenantContext = Depends(projects_delete)):
+    user, db = ctx.user, ctx.db; x=db.query(Project).filter_by(company_id=company_id,id=project_id).first()
     if not x: raise HTTPException(404,"المشروع غير موجود")
     audit(db,company_id,user.id,"project.deleted","project",x.id,{"name":x.name}); db.delete(x); db.commit(); return {"ok":True}
 
 @app.delete("/api/companies/{company_id}/products/{product_id}")
-def delete_product(company_id:int,product_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db); x=db.query(Product).filter_by(company_id=company_id,id=product_id).first()
+def delete_product(company_id:int,product_id:int, ctx: TenantContext = Depends(products_delete)):
+    user, db = ctx.user, ctx.db; x=db.query(Product).filter_by(company_id=company_id,id=product_id).first()
     if not x: raise HTTPException(404,"المنتج غير موجود")
     audit(db,company_id,user.id,"product.deleted","product",x.id,{"name":x.name}); db.delete(x); db.commit(); return {"ok":True}
 
