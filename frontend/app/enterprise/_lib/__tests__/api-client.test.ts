@@ -15,7 +15,7 @@ describe("idempotency key", () => {
 
 describe("api client", () => {
   it("sends bearer token, and Idempotency-Key only on idempotent POSTs", async () => {
-    const f = vi.fn().mockResolvedValue(json(201, { id: 1 }));
+    const f = vi.fn().mockImplementation(async () => json(201, { id: 1 }));
     const c = createApiClient({ baseUrl: "/x", getToken: () => "tok", fetchImpl: f as unknown as typeof fetch });
     await c.post("/a", { body: { n: 1 }, idempotent: true });
     await c.post("/b");
@@ -46,7 +46,7 @@ describe("api client", () => {
     expect(err).toBeInstanceOf(ApiProblemError);
     expect(err).toMatchObject({ status: 422, title: "Unprocessable Content", code: "validation_error",
       correlationId: "cid-12345678", isProblemJson: true });
-    expect(err.errors?.[0].msg).toBe("too short");
+    expect((err as ApiProblemError).errors?.[0].msg).toBe("too short");
   });
 
   it("falls back to the header correlation id and tolerates non-JSON bodies", async () => {
