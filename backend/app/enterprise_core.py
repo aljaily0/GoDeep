@@ -49,6 +49,20 @@ class TenantContext:
         if not decision.allowed:
             raise ProblemError(403, "permission_denied", f"Missing permission: {permission}")
 
+    def require_audited(self, permission: str, detail: str, details: dict | None = None) -> None:
+        """Handler-internal permission check (increment 10): like `require`, but a denial is appended to the tenant
+        hash chain as `authz.deny` (and committed) and raised as 403 with the caller's legacy `detail` string."""
+        decision = authorize(
+            role=self.role, permission=permission,
+            membership_company_id=self.organization_id, requested_company_id=self.organization_id)
+        if decision.allowed:
+            return
+        append_audit_event(
+            self.db, self.organization_id, self.user.id, "authz.deny", "permission", permission,
+            {"permission": permission, "reason": decision.reason, "role": self.role, "scope": "handler", **(details or {})})
+        self.db.commit()
+        raise ProblemError(403, "permission_denied", detail)
+
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 RLS_SETTING = "app.current_org_id"
@@ -737,7 +751,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         # legacy tasks family (migration 0033, increment 8)
                         "task_comments", "agent_executions", "ai_ceo_plan_approvals",
                         # legacy finance + CRM (migration 0034, increment 9)
-                        "customers", "projects", "products", "finance_entries")
+                        "customers", "projects", "products", "finance_entries",
+                        # legacy members (migration 0035, increment 10b)
+                        "memberships")
 
 
 def is_strict_environment(environment: str | None) -> bool:

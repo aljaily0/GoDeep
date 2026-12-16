@@ -337,6 +337,14 @@ products_delete = _company_permission("products.delete")
 finance_read = _company_permission("finance.read")
 finance_write = _company_permission("finance.write")
 
+# Members family (increment 10a): members.read = owner/admin/manager; members.manage = owner/admin; members.manage_admin = owner
+# (checked inside the handlers via ctx.require_audited where the legacy code compared `actor.role != "owner"`);
+# members.suspend (status) and company.transfer_ownership (transfer) are NEW and owner-only, exactly the legacy gate.
+members_read = _company_permission("members.read")
+members_manage = _company_permission("members.manage")
+members_suspend = _company_permission("members.suspend")
+ownership_transfer = _company_permission("company.transfer_ownership")
+
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
                     entity_type=entity_type, entity_id=str(entity_id),
@@ -1629,12 +1637,12 @@ def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = D
         raise HTTPException(502,"تعذر تنفيذ الوكيل. تم تسجيل الفشل؛ تحقق من إعدادات التخطيط والسجلات.")
 
 @app.post("/api/companies/{company_id}/members")
-def add_member(company_id:int,body:MemberIn,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    actor_membership = require_company(company_id,("owner","admin"),user,db)
+def add_member(company_id:int,body:MemberIn,ctx:TenantContext=Depends(members_manage)):
+    user, db = ctx.user, ctx.db
     # Only the owner may grant admin privileges; an admin cannot create peers
     # with equivalent administrative power.
-    if actor_membership.role != "owner" and body.role == "admin":
-        raise HTTPException(403,"منح صلاحية admin متاح لمالك الشركة فقط")
+    if body.role == "admin":
+        ctx.require_audited("members.manage_admin","منح صلاحية admin متاح لمالك الشركة فقط")
     email=str(body.email).lower(); target=db.query(User).filter_by(email=email).first()
     if target and db.query(Membership).filter_by(company_id=company_id,user_id=target.id).first(): raise HTTPException(409,"المستخدم عضو بالفعل")
     if target is None:
@@ -1642,28 +1650,30 @@ def add_member(company_id:int,body:MemberIn,user:User=Depends(current_user),db:S
     db.add(Membership(user_id=target.id,company_id=company_id,role=body.role)); audit(db,company_id,user.id,"member.added","user",target.id,{"role":body.role}); db.commit()
     return {"user_id":target.id,"email":target.email,"role":body.role,"message":"تمت إضافة العضو. سلّمه بيانات الدخول عبر قناة آمنة."}
 @app.get("/api/companies/{company_id}/members")
-def list_members(company_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,("owner","admin","manager"),user,db)
+def list_members(company_id:int,ctx:TenantContext=Depends(members_read)):
+    db=ctx.db
     rows=db.query(Membership,User).join(User,User.id==Membership.user_id).filter(Membership.company_id==company_id).all()
     return [{"user_id":u.id,"email":u.email,"full_name":u.full_name,"role":m.role,"is_active":u.is_active} for m,u in rows]
 @app.patch("/api/companies/{company_id}/members/{user_id}")
-def change_role(company_id:int,user_id:int,body:RolePatch,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    actor_membership = require_company(company_id,("owner","admin"),user,db)
+def change_role(company_id:int,user_id:int,body:RolePatch,ctx:TenantContext=Depends(members_manage)):
+    user, db = ctx.user, ctx.db
     if user.id==user_id: raise HTTPException(403,"لا يمكنك تغيير دور حسابك بنفسك")
     m=db.query(Membership).filter_by(company_id=company_id,user_id=user_id).first()
     if not m: raise HTTPException(404,"العضو غير موجود")
     if m.role == "owner": raise HTTPException(403,"لا يمكن تغيير دور المالك من خلال تعديل الأدوار؛ استخدم نقل ملكية محميًا")
     # Admins may manage operational roles, but only the owner may grant or
     # alter admin privileges. This prevents privilege escalation via role patch.
-    if actor_membership.role != "owner" and (m.role == "admin" or body.role == "admin"):
-        raise HTTPException(403,"تعديل صلاحيات admin متاح لمالك الشركة فقط")
+    if m.role == "admin" or body.role == "admin":
+        ctx.require_audited("members.manage_admin","تعديل صلاحيات admin متاح لمالك الشركة فقط",{"target_user_id":user_id})
     m.role=body.role; audit(db,company_id,user.id,"member.role_changed","user",user_id,{"role":body.role}); db.commit(); return {"user_id":user_id,"role":m.role}
 
 @app.post("/api/companies/{company_id}/ownership/transfer")
 def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
-                              user: User = Depends(current_user), db: Session = Depends(get_db)):
+                              ctx: TenantContext = Depends(ownership_transfer)):
     """Transfer ownership only after explicit company-name confirmation."""
-    current_membership = require_company(company_id, ("owner",), user, db)
+    user, db = ctx.user, ctx.db
+    # Same object the tenant dependency loaded (identity map), exactly as the legacy `require_company` result.
+    current_membership = get_membership(company_id, user, db)
     company = db.query(Company).filter(Company.id == company_id).with_for_update().first()
     if company is None:
         raise HTTPException(404, "الشركة غير موجودة")
@@ -1698,9 +1708,9 @@ def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
 
 @app.patch("/api/companies/{company_id}/members/{user_id}/status")
 def change_member_status(company_id: int, user_id: int, body: MemberStatusPatch,
-                         user: User = Depends(current_user), db: Session = Depends(get_db)):
+                         ctx: TenantContext = Depends(members_suspend)):
     """Enable/disable an account globally; only the company owner may do this."""
-    require_company(company_id, ("owner",), user, db)
+    user, db = ctx.user, ctx.db
     if user.id == user_id:
         raise HTTPException(403, "لا يمكنك تعطيل حسابك بنفسك")
     target = db.get(User, user_id)
@@ -2539,13 +2549,13 @@ def create_company(body:CompanyIn,user:User=Depends(current_user),db:Session=Dep
     return {"id":company.id,"name":company.name,"role":"owner"}
 
 @app.delete("/api/companies/{company_id}/members/{user_id}")
-def remove_member(company_id:int,user_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    actor_membership = require_company(company_id,("owner","admin"),user,db); membership=db.query(Membership).filter_by(company_id=company_id,user_id=user_id).first()
+def remove_member(company_id:int,user_id:int,ctx:TenantContext=Depends(members_manage)):
+    user, db = ctx.user, ctx.db; membership=db.query(Membership).filter_by(company_id=company_id,user_id=user_id).first()
     if not membership: raise HTTPException(404,"العضو غير موجود")
     if membership.role=="owner": raise HTTPException(403,"لا يمكن حذف مالك الشركة؛ انقل الملكية عبر إجراء إداري مخصص")
     if user_id==user.id: raise HTTPException(403,"لا يمكنك إزالة عضويتك بنفسك")
-    if actor_membership.role != "owner" and membership.role == "admin":
-        raise HTTPException(403,"إزالة مسؤول admin متاحة لمالك الشركة فقط")
+    if membership.role == "admin":
+        ctx.require_audited("members.manage_admin","إزالة مسؤول admin متاحة لمالك الشركة فقط",{"target_user_id":user_id})
     db.delete(membership); audit(db,company_id,user.id,"member.removed","user",user_id); db.commit(); return {"ok":True}
 
 @app.delete("/api/companies/{company_id}/customers/{customer_id}")

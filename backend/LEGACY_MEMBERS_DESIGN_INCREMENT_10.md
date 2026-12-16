@@ -3,6 +3,13 @@
 Status: **DESIGN ONLY. Nothing in this document is implemented.** Branch `feature/aurora-enterprise`. All `file:line` values are for the current working tree (the inventory rows are +1 line off for some handlers because of the decorator line; handler `def` lines are quoted here).
 Inputs: `LEGACY_ROUTES_INVENTORY.md`, `LEGACY_ROUTES_MIGRATION_INCREMENT_7.md`/`_8.md`/`_9.md` ("Remaining batches" item 1/2: "security-critical; global effects of `change_member_status`, token-version bumps; `add_member` discloses e-mail membership - design first"), `app/api.py`, `app/enterprise_core.py`, `app/iam.py`, `app/models.py`, alembic 0024/0034.
 
+## Decisions (user, 2026-12-16)
+* **Q1** `add_member` moves to an invitation system (BC-1). Implemented LATER in increment 10e, not now.
+* **Q2** Member status becomes per-organization suspension (BC-2). Implemented LATER in 10d, not now.
+* **Q4** Exactly one owner per company, enforced by the database (BC-4). Implemented LATER in 10c, not now.
+* **Scope now:** 10a (mechanical migration) + 10b (RLS on `memberships`, loose policy) only; see `LEGACY_ROUTES_MIGRATION_INCREMENT_10.md`.
+* **Still OPEN (no decision yet):** Q3, Q5, Q6, Q7, Q8 (strict RLS later; loose policy used in 10b), Q9, Q10, Q11 (frontend permission mirror), Q12.
+
 Convention: **[BC-n]** = intentional behavioural change that needs the user's explicit approval (section 3.4). Anything not marked BC keeps legacy behaviour (same status codes, Arabic `detail` strings, response shapes, role sets).
 
 ---------------------------------------------------------------------------------------------------
@@ -15,7 +22,7 @@ Convention: **[BC-n]** = intentional behavioural change that needs the user's ex
 4. **User-id existence oracle** for any owner: `transfer` answers 404 for "missing or inactive" vs 400 "must be a member" (`1675-1680`); `change_member_status` answers 404 "user not found" vs 404 "not in this company" (`1707-1712`): enumerates global user ids / active state across tenants.
 5. **Audit gaps.** All five handlers write only the plain, non-chained, deletable `audit_logs` table (`audit()` at `api.py:340`); `member.role_changed` has no previous role, `member.removed` has no role/details, `member.added` does not say whether the user was created or attached, global side effects (`is_active`, `token_version`) are not recorded in the *other* orgs the user belongs to. Allow/deny chain events (`authz.*`) exist only after migration and do not carry the target.
 6. **RLS on `memberships` is feasible now under the existing "org unset = unrestricted" policy and does not break any reader** (section 4), but a *strict* policy cannot be switched on before `/api/me`, `audit_user_security_event`, the overdue sweep, bootstrap/`create_company` get explicit contexts. `users`, `auth_sessions`, `revoked_tokens` cannot get a *tenant* policy (no tenant column; read before the org is known). `notifications` can (has `company_id`) but belongs to batch 2.
-7. Incidental (out of scope, noted): `GET /api/auth/sessions` reads `row.last_seen_at` (`api.py:973`) but the model/migration column is `last_authenticated_at` (`models.py:31`, `0021_iam_sessions_mfa.py:30`) -> `AttributeError` (500) whenever the caller has a session. Not touched by this increment.
+7. Incidental (out of scope, noted): `GET /api/auth/sessions` reads `row.last_seen_at` (`api.py:973`) but the model/migration column is `last_authenticated_at` (`models.py:31`, `0021_iam_sessions_mfa.py:30`) -> `AttributeError` (500) whenever the caller has a session. Fixed separately in commit c49a11b (reads `last_authenticated_at`, response key unchanged, regression test in `tests/test_authz_integration.py`).
 
 **Proposed model (one line):** migrate the 5 member routes onto `build_company_permission` with `members.read` / `members.manage` (+ `members.manage_admin` for admin-touching actions) and two **new owner-only** permissions `members.suspend` and `company.transfer_ownership`; make status a **per-organization membership state** instead of a global user flag; enforce one-owner with a partial unique index plus row locks; write member events to the tenant hash chain (every affected org); put `memberships` under the existing 0024-style RLS policy (unset = unrestricted); leave `users`/`auth_sessions`/`revoked_tokens` without tenant RLS.
 
@@ -244,7 +251,7 @@ i. **Existing tests to re-run (targeted, SQLite): `tests/test_authz_integration.
 9. Ownership transfer: require password (and TOTP) re-entry (BC-7) in production? Require MFA on the new owner?
 10. Should there be a "leave company" route (self-removal is forbidden today, 2546) and an "owner deletes/ closes company" path? (Not in scope; affects last-owner invariants.)
 11. Frontend/permissions mirror (`frontend/app/enterprise/_lib/permissions.ts`) for the two new permissions - do you want backend-only, or frontend edits in the same increment?
-12. Out of scope finding: fix `last_seen_at` -> `last_authenticated_at` in `GET /api/auth/sessions` (`api.py:973`) now (one-line, separate commit) or leave?
+12. Out of scope finding: fix `last_seen_at` -> `last_authenticated_at` in `GET /api/auth/sessions` (`api.py:973`) - **resolved: fixed in commit c49a11b.**
 
 ---------------------------------------------------------------------------------------------------
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "owner": frozenset({
         "company.read", "company.manage", "members.read", "members.manage",
-        "members.manage_admin", "security.read", "security.manage",
+        "members.manage_admin", "members.suspend", "company.transfer_ownership", "security.read", "security.manage",
         "tasks.read", "tasks.create", "tasks.update", "tasks.approve", "tasks.delete", "tasks.manage",
         "crm.read", "crm.write", "crm.delete", "finance.read", "finance.write",
         "projects.read", "projects.write", "projects.delete", "products.read", "products.write", "products.delete",
