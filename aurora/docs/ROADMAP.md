@@ -32,3 +32,8 @@ See `PHASE-5-GOVERNED-RELEASE.md`.
 - Real protected staging/canary/production deployment adapters and integration tests.
 - Production telemetry integration, SLO dashboards, distributed tracing and alerting.
 - Verified rollback completion and disaster-recovery exercises.
+
+## Phase 7 - Trust & Deployment (kernel part, in progress)
+Attestation verification port, fail-closed staged deploy gate with SoD and audited break-glass,
+rollback, secrets port and DR restore evidence, all in-process with fakes. Cosign/Vault/real
+deploy adapters are untested stubs. See `TRUST_DEPLOY_PHASE7.md`.
