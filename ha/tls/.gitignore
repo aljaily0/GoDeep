@@ -1,0 +1,8 @@
+# Generated dev/test certificates and keys (ha/tls/gen-dev-certs.sh). NEVER commit these.
+certs/
+*.key
+*.pem
+*.crt
+*.csr
+*.srl
+*.p12

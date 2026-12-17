@@ -4,6 +4,13 @@ name: patroni1
 restapi:
   listen: 0.0.0.0:8008
   connect_address: patroni1:8008
+  # TLS only (no plaintext listener). Certificates are copied by entrypoint.sh to /tmp/tls (key mode 0600).
+  # verify_client: optional = a client certificate signed by the CA is REQUIRED for the unsafe endpoints (on top of
+  # the Basic auth below); safe GETs (/health, /primary, /replica, /metrics) need only a trusted server certificate.
+  certfile: /tmp/tls/tls.crt
+  keyfile: /tmp/tls/tls.key
+  cafile: /tmp/tls/ca.crt
+  verify_client: optional
   # Basic auth for the UNSAFE endpoints (PATCH/PUT /config, POST /switchover, /restart, /reload ...). Safe GET
   # endpoints (/health, /primary, /replica, /metrics) stay open for HAProxy and Prometheus. Rendered by
   # entrypoint.sh from the environment (.env.ha); never put the values in this file.
@@ -12,6 +19,11 @@ restapi:
     password: ${PATRONI_RESTAPI_PASSWORD}
 etcd3:
   hosts: etcd1:2379,etcd2:2379,etcd3:2379
+  # TLS + client certificate (etcd runs with --client-cert-auth); server name is verified against the etcd SANs.
+  protocol: https
+  cacert: /tmp/tls/ca.crt
+  cert: /tmp/tls/tls.crt
+  key: /tmp/tls/tls.key
   # etcd client authentication (enabled by the etcd-auth-init service); this account may only touch /service/.
   username: ${PATRONI_ETCD3_USERNAME}
   password: ${PATRONI_ETCD3_PASSWORD}
@@ -52,14 +64,38 @@ postgresql:
     superuser:
       username: postgres
       password: ${PATRONI_SUPERUSER_PASSWORD}
+      # Patroni's own connections (pg_rewind, checks against peers) verify the server certificate and its name.
+      sslmode: verify-full
+      sslrootcert: /tmp/tls/ca.crt
     replication:
       username: replicator
       password: ${PATRONI_REPLICATION_PASSWORD}
+      # Streaming replication / pg_basebackup: TLS, server verified, and a client certificate is presented
+      # (pg_hba below demands one: clientcert=verify-ca).
+      sslmode: verify-full
+      sslrootcert: /tmp/tls/ca.crt
+      sslcert: /tmp/tls/tls.crt
+      sslkey: /tmp/tls/tls.key
   parameters:
     unix_socket_directories: '/var/run/postgresql'
+    # Server TLS (local to the node, applied on every start). Plaintext TCP is refused by pg_hba below.
+    ssl: 'on'
+    ssl_cert_file: /tmp/tls/tls.crt
+    ssl_key_file: /tmp/tls/tls.key
+    ssl_ca_file: /tmp/tls/ca.crt
+    ssl_min_protocol_version: TLSv1.2
+  # Remote access ONLY with TLS (hostssl); every non-TLS TCP connection is rejected explicitly (no fallback).
+  # App / monitor / backup / replication roles all reach PostgreSQL through these two lines (or HAProxy -> here).
   pg_hba:
-    - host replication replicator 0.0.0.0/0 scram-sha-256
-    - host all all 0.0.0.0/0 scram-sha-256
+    - hostssl replication replicator 0.0.0.0/0 scram-sha-256 clientcert=verify-ca
+    - hostssl all all 0.0.0.0/0 scram-sha-256
+    - hostnossl all all 0.0.0.0/0 reject
+ctl:
+  # patronictl run inside the container verifies the REST API certificate
+  insecure: false
+  cacert: /tmp/tls/ca.crt
+  certfile: /tmp/tls/tls.crt
+  keyfile: /tmp/tls/tls.key
 watchdog:
   mode: off
 log:

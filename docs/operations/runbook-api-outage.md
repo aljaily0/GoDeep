@@ -13,7 +13,7 @@ Status: procedures are derived from the code and compose files; they were not ex
 
 ## 2. Decision tree
 - Container restarting / exits at startup: read the first error. `Row-Level Security is not enforced` or `Could not verify the database role` means the strict RLS startup check refused to start: go to `runbook-rls-role-misconfiguration.md`. `All environments require PostgreSQL via DATABASE_URL` / production secret checks (`backend/app/config.py:33-55`) mean configuration, not code.
-- Readiness 503 `database_unavailable`: check PostgreSQL. Single node: `docker compose ps postgres`, `docker compose logs --tail 100 postgres`. HA: `curl http://patroni1:8008/cluster` (Patroni REST, `ha/patroni/patroni1.yml:6-8`) to see the leader, then HAProxy. If data is lost or corrupt: `runbook-database-restore.md`.
+- Readiness 503 `database_unavailable`: check PostgreSQL. Single node: `docker compose ps postgres`, `docker compose logs --tail 100 postgres`. HA: `curl --cacert /etc/aurora-tls/ca.crt https://patroni1:8008/cluster` (Patroni REST, TLS only, see `HA_TLS.md`; `ha/patroni/patroni1.yml:6-8`) to see the leader, then HAProxy. If data is lost or corrupt: `runbook-database-restore.md`.
 - 5xx on `/api/v1/...` only: unhandled errors return problem+json `internal_error` (`problem.py:110-121`); find the traceback in the API logs (`exception` field) near the time of the alert.
 - 5xx on one route group, DB healthy: look at the dependency of that group (Redis for workers/outbox, agent kernel for `v1_agent_executions`), and at recent deploys.
 - High latency, no errors: check database load (no PostgreSQL exporter exists; use `SELECT * FROM pg_stat_activity WHERE state <> 'idle' ORDER BY query_start LIMIT 20;`) and API CPU/RSS (`process_*` on the overview dashboard).

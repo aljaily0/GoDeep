@@ -4,19 +4,28 @@
 #   ETCD_ROOT_PASSWORD         password of the etcd "root" user (administration, held only by this job)
 #   PATRONI_ETCD3_USERNAME     the Patroni account (default "patroni")
 #   PATRONI_ETCD3_PASSWORD     its password; the account may only read/write keys under /service/
-#   ETCD_URLS                  comma separated client URLs (default http://etcd1:2379,http://etcd2:2379,http://etcd3:2379)
-# Re-running syncs passwords (rotation) and permissions. Client auth does NOT encrypt traffic (no TLS here): it stops
-# unauthenticated writes/reads by other containers on the network, not sniffing; peer traffic (2380) is not covered.
+#   ETCD_URLS                  comma separated client URLs (default https://etcd1:2379,https://etcd2:2379,https://etcd3:2379)
+#   ETCD_CACERT                CA bundle that signed the etcd server certificates (required: etcd serves TLS only)
+#   ETCD_CERT / ETCD_KEY       client certificate + key (etcd runs with --client-cert-auth, so they are required)
+# Re-running syncs passwords (rotation) and permissions. Transport is TLS (client + peer, docs/operations/HA_TLS.md);
+# password auth on top limits which etcd account may touch which keys. There is NO plaintext fallback: if the TLS
+# material is missing or wrong the job fails.
 set -eu
 : "${ETCD_ROOT_PASSWORD:?ETCD_ROOT_PASSWORD is required}"
 : "${PATRONI_ETCD3_PASSWORD:?PATRONI_ETCD3_PASSWORD is required}"
 PUSER="${PATRONI_ETCD3_USERNAME:-patroni}"
-URLS="${ETCD_URLS:-http://etcd1:2379,http://etcd2:2379,http://etcd3:2379}"
+URLS="${ETCD_URLS:-https://etcd1:2379,https://etcd2:2379,https://etcd3:2379}"
+: "${ETCD_CACERT:?ETCD_CACERT is required (etcd is TLS only)}"
+: "${ETCD_CERT:?ETCD_CERT is required (etcd requires client certificates)}"
+: "${ETCD_KEY:?ETCD_KEY is required (etcd requires client certificates)}"
 case "$ETCD_ROOT_PASSWORD$PATRONI_ETCD3_PASSWORD$PUSER" in
   *\"*|*\\*) echo "etcd credentials must not contain quotes or backslashes (use URL-safe hex)" >&2; exit 2 ;;
 esac
 [ "$ETCD_ROOT_PASSWORD" != "$PATRONI_ETCD3_PASSWORD" ] || { echo "root and patroni passwords must differ" >&2; exit 2; }
 BASE=${URLS%%,*}
+case "$BASE" in https://*) ;; *) echo "ETCD_URLS must be https:// (etcd is TLS only)" >&2; exit 2 ;; esac
+# every request goes through this wrapper: server verification + client certificate
+tcurl() { curl --cacert "$ETCD_CACERT" --cert "$ETCD_CERT" --key "$ETCD_KEY" "$@"; }
 TOKEN=""
 out=/tmp/etcd-auth-resp.$$
 trap 'rm -f "$out"' EXIT
@@ -24,7 +33,7 @@ trap 'rm -f "$out"' EXIT
 # Token handling: every auth mutation (and a password change) invalidates outstanding simple tokens, so once auth is
 # on we log in again before each call.
 login() {
-  CODE=$(curl -sS -o "$out" -w '%{http_code}' -d "{\"name\":\"root\",\"password\":\"$ETCD_ROOT_PASSWORD\"}" \
+  CODE=$(tcurl -sS -o "$out" -w '%{http_code}' -d "{\"name\":\"root\",\"password\":\"$ETCD_ROOT_PASSWORD\"}" \
     "$BASE/v3/auth/authenticate" || echo 000)
   TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$out")
 }
@@ -33,9 +42,9 @@ login() {
 call() {
   if [ "${ENABLED:-0}" = 1 ]; then login; fi
   if [ -n "$TOKEN" ]; then
-    CODE=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: $TOKEN" -d "$2" "$BASE$1" || echo 000)
+    CODE=$(tcurl -sS -o "$out" -w '%{http_code}' -H "Authorization: $TOKEN" -d "$2" "$BASE$1" || echo 000)
   else
-    CODE=$(curl -sS -o "$out" -w '%{http_code}' -d "$2" "$BASE$1" || echo 000)
+    CODE=$(tcurl -sS -o "$out" -w '%{http_code}' -d "$2" "$BASE$1" || echo 000)
   fi
 }
 # must <path> <json> [ok-substring] : success on 2xx, or when the body contains the tolerated substring.
@@ -49,7 +58,7 @@ must() {
 
 # wait until the cluster answers
 i=0
-until curl -sS -o /dev/null -f "$BASE/health" 2>/dev/null; do
+until tcurl -sS -o /dev/null -f "$BASE/health" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 60 ] || { echo "etcd not reachable at $BASE" >&2; exit 1; }
   sleep 2
 done

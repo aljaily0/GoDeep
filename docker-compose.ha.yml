@@ -7,24 +7,37 @@ services:
     - /usr/local/bin/etcd
     - --name=etcd1
     - --data-dir=/etcd-data
-    - --listen-client-urls=http://0.0.0.0:2379
-    - --advertise-client-urls=http://etcd1:2379
-    - --listen-peer-urls=http://0.0.0.0:2380
-    - --initial-advertise-peer-urls=http://etcd1:2380
-    - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+    - --listen-client-urls=https://0.0.0.0:2379
+    - --advertise-client-urls=https://etcd1:2379
+    - --listen-peer-urls=https://0.0.0.0:2380
+    - --initial-advertise-peer-urls=https://etcd1:2380
+    - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    - --cert-file=/etc/aurora-tls/tls.crt
+    - --key-file=/etc/aurora-tls/tls.key
+    - --trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --client-cert-auth=true
+    - --peer-cert-file=/etc/aurora-tls/tls.crt
+    - --peer-key-file=/etc/aurora-tls/tls.key
+    - --peer-trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --peer-client-cert-auth=true
     - --initial-cluster-state=new
     environment:
       # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
       ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd1_data:/etcd-data
+    - ./ha/tls/certs/etcd1:/etc/aurora-tls:ro
     networks:
     - aurora-ha
     healthcheck:
       test:
       - CMD
       - /usr/local/bin/etcdctl
-      - --endpoints=http://127.0.0.1:2379
+      - --endpoints=https://127.0.0.1:2379
+      - --cacert=/etc/aurora-tls/ca.crt
+      - --cert=/etc/aurora-tls/tls.crt
+      - --key=/etc/aurora-tls/tls.key
       - endpoint
       - health
       interval: 10s
@@ -41,24 +54,37 @@ services:
     - /usr/local/bin/etcd
     - --name=etcd2
     - --data-dir=/etcd-data
-    - --listen-client-urls=http://0.0.0.0:2379
-    - --advertise-client-urls=http://etcd2:2379
-    - --listen-peer-urls=http://0.0.0.0:2380
-    - --initial-advertise-peer-urls=http://etcd2:2380
-    - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+    - --listen-client-urls=https://0.0.0.0:2379
+    - --advertise-client-urls=https://etcd2:2379
+    - --listen-peer-urls=https://0.0.0.0:2380
+    - --initial-advertise-peer-urls=https://etcd2:2380
+    - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    - --cert-file=/etc/aurora-tls/tls.crt
+    - --key-file=/etc/aurora-tls/tls.key
+    - --trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --client-cert-auth=true
+    - --peer-cert-file=/etc/aurora-tls/tls.crt
+    - --peer-key-file=/etc/aurora-tls/tls.key
+    - --peer-trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --peer-client-cert-auth=true
     - --initial-cluster-state=new
     environment:
       # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
       ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd2_data:/etcd-data
+    - ./ha/tls/certs/etcd2:/etc/aurora-tls:ro
     networks:
     - aurora-ha
     healthcheck:
       test:
       - CMD
       - /usr/local/bin/etcdctl
-      - --endpoints=http://127.0.0.1:2379
+      - --endpoints=https://127.0.0.1:2379
+      - --cacert=/etc/aurora-tls/ca.crt
+      - --cert=/etc/aurora-tls/tls.crt
+      - --key=/etc/aurora-tls/tls.key
       - endpoint
       - health
       interval: 10s
@@ -75,24 +101,37 @@ services:
     - /usr/local/bin/etcd
     - --name=etcd3
     - --data-dir=/etcd-data
-    - --listen-client-urls=http://0.0.0.0:2379
-    - --advertise-client-urls=http://etcd3:2379
-    - --listen-peer-urls=http://0.0.0.0:2380
-    - --initial-advertise-peer-urls=http://etcd3:2380
-    - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+    - --listen-client-urls=https://0.0.0.0:2379
+    - --advertise-client-urls=https://etcd3:2379
+    - --listen-peer-urls=https://0.0.0.0:2380
+    - --initial-advertise-peer-urls=https://etcd3:2380
+    - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    - --cert-file=/etc/aurora-tls/tls.crt
+    - --key-file=/etc/aurora-tls/tls.key
+    - --trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --client-cert-auth=true
+    - --peer-cert-file=/etc/aurora-tls/tls.crt
+    - --peer-key-file=/etc/aurora-tls/tls.key
+    - --peer-trusted-ca-file=/etc/aurora-tls/ca.crt
+    - --peer-client-cert-auth=true
     - --initial-cluster-state=new
     environment:
       # etcd client authentication is enabled by etcd-auth-init; etcdctl reads the account from ETCDCTL_USER.
       ETCDCTL_USER: root:${ETCD_ROOT_PASSWORD:?Set ETCD_ROOT_PASSWORD in the root .env}
     volumes:
     - etcd3_data:/etcd-data
+    - ./ha/tls/certs/etcd3:/etc/aurora-tls:ro
     networks:
     - aurora-ha
     healthcheck:
       test:
       - CMD
       - /usr/local/bin/etcdctl
-      - --endpoints=http://127.0.0.1:2379
+      - --endpoints=https://127.0.0.1:2379
+      - --cacert=/etc/aurora-tls/ca.crt
+      - --cert=/etc/aurora-tls/tls.crt
+      - --key=/etc/aurora-tls/tls.key
       - endpoint
       - health
       interval: 10s
@@ -112,8 +151,14 @@ services:
     - sh
     - /opt/ha/etcd-auth-init.sh
     env_file: ./.env.ha
+    environment:
+      ETCD_URLS: https://etcd1:2379,https://etcd2:2379,https://etcd3:2379
+      ETCD_CACERT: /etc/aurora-tls/ca.crt
+      ETCD_CERT: /etc/aurora-tls/tls.crt
+      ETCD_KEY: /etc/aurora-tls/tls.key
     volumes:
     - ./ha/etcd/auth-init.sh:/opt/ha/etcd-auth-init.sh:ro
+    - ./ha/tls/certs/etcd-auth-init:/etc/aurora-tls:ro
     depends_on:
       etcd1:
         condition: service_started
@@ -130,6 +175,7 @@ services:
     volumes:
     - patroni1_data:/var/lib/postgresql/data
     - ./ha/patroni/patroni1.yml:/etc/patroni.yml:ro
+    - ./ha/tls/certs/patroni1:/etc/aurora-tls:ro
     - ./backups/wal-archive:/var/lib/postgresql/wal-archive
     depends_on:
       etcd1:
@@ -147,7 +193,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - curl -fsS http://127.0.0.1:8008/health >/dev/null
+      - curl -fsS --cacert /etc/aurora-tls/ca.crt https://127.0.0.1:8008/health >/dev/null
       interval: 10s
       timeout: 3s
       retries: 12
@@ -159,6 +205,7 @@ services:
     volumes:
     - patroni2_data:/var/lib/postgresql/data
     - ./ha/patroni/patroni2.yml:/etc/patroni.yml:ro
+    - ./ha/tls/certs/patroni2:/etc/aurora-tls:ro
     - ./backups/wal-archive:/var/lib/postgresql/wal-archive
     depends_on:
       etcd1:
@@ -176,7 +223,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - curl -fsS http://127.0.0.1:8008/health >/dev/null
+      - curl -fsS --cacert /etc/aurora-tls/ca.crt https://127.0.0.1:8008/health >/dev/null
       interval: 10s
       timeout: 3s
       retries: 12
@@ -188,6 +235,7 @@ services:
     volumes:
     - patroni3_data:/var/lib/postgresql/data
     - ./ha/patroni/patroni3.yml:/etc/patroni.yml:ro
+    - ./ha/tls/certs/patroni3:/etc/aurora-tls:ro
     - ./backups/wal-archive:/var/lib/postgresql/wal-archive
     depends_on:
       etcd1:
@@ -205,7 +253,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - curl -fsS http://127.0.0.1:8008/health >/dev/null
+      - curl -fsS --cacert /etc/aurora-tls/ca.crt https://127.0.0.1:8008/health >/dev/null
       interval: 10s
       timeout: 3s
       retries: 12
@@ -218,6 +266,7 @@ services:
     - 127.0.0.1:8404:8404
     volumes:
     - ./ha/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    - ./ha/tls/certs/haproxy:/etc/aurora-tls:ro
     depends_on:
     - patroni1
     - patroni2
@@ -231,16 +280,17 @@ services:
     - sh
     - -c
     - exec redis-server --appendonly yes --appendfsync everysec --masterauth "$$REDIS_PASSWORD"
-      --requirepass "$$REDIS_PASSWORD"
+      --requirepass "$$REDIS_PASSWORD" --port 0 --tls-port 6379 --tls-cert-file /etc/aurora-tls/tls.crt --tls-key-file /etc/aurora-tls/tls.key --tls-ca-cert-file /etc/aurora-tls/ca.crt --tls-auth-clients optional --tls-replication yes
     env_file: ./.env.ha
     volumes:
     - redis_primary_data:/data
+    - ./ha/tls/certs/redis-primary:/etc/aurora-tls:ro
     networks:
     - aurora-ha
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
       interval: 10s
       timeout: 3s
       retries: 12
@@ -252,10 +302,11 @@ services:
     - sh
     - -c
     - exec redis-server --appendonly yes --replicaof redis-primary 6379 --masterauth
-      "$$REDIS_PASSWORD" --requirepass "$$REDIS_PASSWORD"
+      "$$REDIS_PASSWORD" --requirepass "$$REDIS_PASSWORD" --port 0 --tls-port 6379 --tls-cert-file /etc/aurora-tls/tls.crt --tls-key-file /etc/aurora-tls/tls.key --tls-ca-cert-file /etc/aurora-tls/ca.crt --tls-auth-clients optional --tls-replication yes
     env_file: ./.env.ha
     volumes:
     - redis_replica1_data:/data
+    - ./ha/tls/certs/redis-replica1:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     networks:
@@ -263,7 +314,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
       interval: 10s
       timeout: 3s
       retries: 12
@@ -275,10 +326,11 @@ services:
     - sh
     - -c
     - exec redis-server --appendonly yes --replicaof redis-primary 6379 --masterauth
-      "$$REDIS_PASSWORD" --requirepass "$$REDIS_PASSWORD"
+      "$$REDIS_PASSWORD" --requirepass "$$REDIS_PASSWORD" --port 0 --tls-port 6379 --tls-cert-file /etc/aurora-tls/tls.crt --tls-key-file /etc/aurora-tls/tls.key --tls-ca-cert-file /etc/aurora-tls/ca.crt --tls-auth-clients optional --tls-replication yes
     env_file: ./.env.ha
     volumes:
     - redis_replica2_data:/data
+    - ./ha/tls/certs/redis-replica2:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     networks:
@@ -286,7 +338,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -a "$$REDIS_PASSWORD" ping | grep -q PONG
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
       interval: 10s
       timeout: 3s
       retries: 12
@@ -301,14 +353,17 @@ services:
       : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
       if [ ! -f /data/sentinel.conf ]; then cp /etc/redis/sentinel.conf /data/sentinel.conf; fi
       # credentials are (re)written on every start: rotation works and an old volume gets them too
-      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d;/^port /d;/^tls-/d' /data/sentinel.conf
       printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
         "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      # TLS only: plaintext port disabled, TLS on the Sentinel port (also used for Sentinel<->Sentinel and Sentinel->Redis links)
+      printf 'port 0\ntls-port 26379\ntls-cert-file /etc/aurora-tls/tls.crt\ntls-key-file /etc/aurora-tls/tls.key\ntls-ca-cert-file /etc/aurora-tls/ca.crt\ntls-auth-clients optional\ntls-replication yes\n' >> /data/sentinel.conf
       exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
     - redis_sentinel1_data:/data
+    - ./ha/tls/certs/redis-sentinel1:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     - redis-replica1
@@ -318,7 +373,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26379 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -p 26379 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -333,14 +388,17 @@ services:
       : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
       if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26380/' /etc/redis/sentinel.conf > /data/sentinel.conf; fi
       # credentials are (re)written on every start: rotation works and an old volume gets them too
-      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d;/^port /d;/^tls-/d' /data/sentinel.conf
       printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
         "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      # TLS only: plaintext port disabled, TLS on the Sentinel port (also used for Sentinel<->Sentinel and Sentinel->Redis links)
+      printf 'port 0\ntls-port 26380\ntls-cert-file /etc/aurora-tls/tls.crt\ntls-key-file /etc/aurora-tls/tls.key\ntls-ca-cert-file /etc/aurora-tls/ca.crt\ntls-auth-clients optional\ntls-replication yes\n' >> /data/sentinel.conf
       exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
     - redis_sentinel2_data:/data
+    - ./ha/tls/certs/redis-sentinel2:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     - redis-replica1
@@ -350,7 +408,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26380 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -p 26380 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -365,14 +423,17 @@ services:
       : "$${REDIS_SENTINEL_PASSWORD:?REDIS_SENTINEL_PASSWORD is required}"
       if [ ! -f /data/sentinel.conf ]; then sed 's/26379/26381/' /etc/redis/sentinel.conf > /data/sentinel.conf; fi
       # credentials are (re)written on every start: rotation works and an old volume gets them too
-      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d' /data/sentinel.conf
+      sed -i '/^requirepass /d;/^sentinel auth-pass /d;/^sentinel sentinel-pass /d;/^port /d;/^tls-/d' /data/sentinel.conf
       printf 'requirepass "%s"\nsentinel auth-pass aurora-redis "%s"\nsentinel sentinel-pass "%s"\n' \
         "$$REDIS_SENTINEL_PASSWORD" "$$REDIS_PASSWORD" "$$REDIS_SENTINEL_PASSWORD" >> /data/sentinel.conf
+      # TLS only: plaintext port disabled, TLS on the Sentinel port (also used for Sentinel<->Sentinel and Sentinel->Redis links)
+      printf 'port 0\ntls-port 26381\ntls-cert-file /etc/aurora-tls/tls.crt\ntls-key-file /etc/aurora-tls/tls.key\ntls-ca-cert-file /etc/aurora-tls/ca.crt\ntls-auth-clients optional\ntls-replication yes\n' >> /data/sentinel.conf
       exec redis-server /data/sentinel.conf --sentinel
     env_file: ./.env.ha
     volumes:
     - ./ha/redis/sentinel.conf:/etc/redis/sentinel.conf:ro
     - redis_sentinel3_data:/data
+    - ./ha/tls/certs/redis-sentinel3:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     - redis-replica1
@@ -382,7 +443,7 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - redis-cli -p 26381 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
+      - redis-cli --tls --cacert /etc/aurora-tls/ca.crt -p 26381 -a "$$REDIS_SENTINEL_PASSWORD" --no-auth-warning sentinel master aurora-redis | grep -q name
       interval: 10s
       timeout: 3s
       retries: 12
@@ -402,6 +463,9 @@ services:
       PGPORT: '5432'
       PGDATABASE: postgres
       PGUSER: postgres
+      # TLS: verify the server certificate chain AND that it names "haproxy"; no fallback to plaintext.
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /etc/aurora-tls/ca.crt
       PGPASSWORD: ${PATRONI_SUPERUSER_PASSWORD:?Set PATRONI_SUPERUSER_PASSWORD in the root .env}
       AURORA_MONITOR_DB_PASSWORD: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
       AURORA_BACKUP_DB_USER: ${AURORA_BACKUP_DB_USER:-aurora_backup}
@@ -410,6 +474,7 @@ services:
     - ./ha/postgres/provision-roles.sh:/opt/ha/provision-roles.sh:ro
     - ./ha/postgres/scram_verifier.py:/opt/ha/scram_verifier.py:ro
     - ./ha/postgres/provision_ha_roles.sql:/opt/ha/provision_ha_roles.sql:ro
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     depends_on:
     - haproxy
     - patroni1
@@ -421,9 +486,11 @@ services:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
     restart: unless-stopped
     environment:
-      DATA_SOURCE_URI: patroni1:5432/postgres?sslmode=disable
+      DATA_SOURCE_URI: patroni1:5432/postgres?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       DATA_SOURCE_USER: aurora_monitor
       DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     depends_on:
     - patroni1
     networks:
@@ -432,9 +499,11 @@ services:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
     restart: unless-stopped
     environment:
-      DATA_SOURCE_URI: patroni2:5432/postgres?sslmode=disable
+      DATA_SOURCE_URI: patroni2:5432/postgres?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       DATA_SOURCE_USER: aurora_monitor
       DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     depends_on:
     - patroni2
     networks:
@@ -443,9 +512,11 @@ services:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0@sha256:6999a7657e2f2fb0ca6ebf417213eebf6dc7d21b30708c622f6fcb11183a2bb0
     restart: unless-stopped
     environment:
-      DATA_SOURCE_URI: patroni3:5432/postgres?sslmode=disable
+      DATA_SOURCE_URI: patroni3:5432/postgres?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       DATA_SOURCE_USER: aurora_monitor
       DATA_SOURCE_PASS: ${AURORA_MONITOR_DB_PASSWORD:?Set AURORA_MONITOR_DB_PASSWORD in the root .env}
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     depends_on:
     - patroni3
     networks:
@@ -456,6 +527,12 @@ services:
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in the root .env}
+      # TLS to the Redis nodes (targets are rediss:// in observability/prometheus-ha.yml); mTLS client certificate.
+      REDIS_EXPORTER_TLS_CA_CERT_FILE: /etc/aurora-tls/ca.crt
+      REDIS_EXPORTER_TLS_CLIENT_CERT_FILE: /etc/aurora-tls/tls.crt
+      REDIS_EXPORTER_TLS_CLIENT_KEY_FILE: /etc/aurora-tls/tls.key
+    volumes:
+    - ./ha/tls/certs/redis-exporter:/etc/aurora-tls:ro
     depends_on:
     - redis-primary
     networks:

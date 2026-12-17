@@ -1,3 +1,5 @@
+# TLS to the HA data plane (docs/operations/HA_TLS.md): PostgreSQL clients use sslmode=verify-full and Redis/Sentinel clients
+# REDIS_TLS=1 (verified against REDIS_TLS_CA_FILE), both with the HA CA mounted at /etc/aurora-tls/ca.crt.
 name: ai-business-os-ha
 services:
   migrate:
@@ -9,11 +11,13 @@ services:
     - ./backend/.env
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://aurora:${POSTGRES_PASSWORD}@haproxy:5432/ai_business_os
+      DATABASE_URL: postgresql+psycopg://aurora:${POSTGRES_PASSWORD}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
     command:
     - sh
     - -c
     - python -m wait_for_database && python -m alembic upgrade head
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -26,6 +30,8 @@ services:
       PGHOST: haproxy
       PGPORT: '5432'
       PGDATABASE: ai_business_os
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /etc/aurora-tls/ca.crt
       PGUSER: aurora
       PGPASSWORD: ${POSTGRES_PASSWORD}
       AURORA_APP_DB_USER: ${AURORA_APP_DB_USER:-aurora_app}
@@ -34,6 +40,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -46,7 +54,7 @@ services:
     - ./backend/.env
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       CORS_ORIGINS: ${CORS_ORIGINS:?Set explicit HTTPS CORS_ORIGINS in root .env}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:?Set explicit API hostnames in root .env}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-}
@@ -54,6 +62,9 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     ports:
     # Loopback only: /metrics is served on the same port and has no authentication (V6-16). Prometheus scrapes
     # backend:8000 on the compose network and is not affected. Put a reverse proxy in front for public access and
@@ -73,6 +84,8 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 5
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -85,16 +98,21 @@ services:
     - ./backend/.env
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       OVERDUE_SWEEP_INTERVAL_SECONDS: ${OVERDUE_SWEEP_INTERVAL_SECONDS:-60}
       REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     command:
     - python
     - -m
     - worker
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -110,7 +128,7 @@ services:
     - ./backend/.env
     environment:
       ENVIRONMENT: production
-      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       JOB_STREAM: aurora:jobs
       EVENT_STREAM: aurora:events
       JOB_CONSUMER_GROUP: aurora-workers
@@ -118,6 +136,9 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
       # Relay counters (app/metrics.py) are exposed on this port inside the compose network only (never published); scraped by job aurora-relay.
       AURORA_WORKER_METRICS_PORT: "9201"
       # Periodic integrity jobs (V6-03), non-zero by default: audit-chain verification of every organization and the RLS
@@ -129,6 +150,8 @@ services:
     - python
     - -m
     - distributed_worker
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -146,7 +169,7 @@ services:
       ENVIRONMENT: production
       # pg_dump needs a role that bypasses RLS (FORCE ROW LEVEL SECURITY): the dedicated read-only aurora_backup role
       # (BYPASSRLS + pg_read_all_data), created by the ha-db-provision service of docker-compose.ha.yml.
-      DATABASE_URL: postgresql+psycopg://${AURORA_BACKUP_DB_USER:-aurora_backup}:${AURORA_BACKUP_DB_PASSWORD:?Set AURORA_BACKUP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os
+      DATABASE_URL: postgresql+psycopg://${AURORA_BACKUP_DB_USER:-aurora_backup}:${AURORA_BACKUP_DB_PASSWORD:?Set AURORA_BACKUP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
       BACKUP_DIR: /backups
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
@@ -156,6 +179,7 @@ services:
     - scheduled_backup
     volumes:
     - postgres_backups:/backups
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha
@@ -173,6 +197,8 @@ services:
     - ./observability/prometheus-ha.yml:/etc/prometheus/prometheus.yml:ro
     - ./observability/prometheus/rules:/etc/prometheus/rules:ro
     - prometheus_data:/prometheus
+    # HA CA, to verify the HTTPS scrape of the Patroni REST API (observability/prometheus-ha.yml)
+    - ./ha/tls/certs/ca.crt:/etc/prometheus/tls/ca.crt:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -207,10 +233,15 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     command:
     - python
     - -m
     - worker_metrics_exporter
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
     - internal
     - aurora-ha

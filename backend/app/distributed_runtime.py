@@ -32,6 +32,43 @@ def database_connection():
     url = os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
     return psycopg.connect(url, row_factory=dict_row)
 
+def _redis_tls_kwargs() -> dict[str, Any]:
+    """Opt-in TLS settings for Redis / Sentinel connections (default OFF, nothing changes).
+
+    Read here on purpose (to be moved to config.py later). Environment:
+      REDIS_TLS                 1/true/yes/on enables TLS for every Redis and Sentinel connection
+      REDIS_TLS_CA_FILE         CA bundle that signed the server certificates (required when REDIS_TLS is on)
+      REDIS_TLS_CERT_FILE       optional client certificate (mTLS); needs REDIS_TLS_KEY_FILE
+      REDIS_TLS_KEY_FILE        optional client key
+      REDIS_TLS_CHECK_HOSTNAME  default true; the server certificate must name the host we connect to
+    Fail closed: a missing CA file, an incomplete client cert/key pair or an unreadable file raises, there is no
+    fallback to plaintext or to an unverified connection.
+    """
+    if os.getenv("REDIS_TLS", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {}
+    ca = os.getenv("REDIS_TLS_CA_FILE", "").strip()
+    if not ca or not os.path.isfile(ca):
+        raise ValueError("REDIS_TLS is enabled but REDIS_TLS_CA_FILE is not set or the file does not exist")
+    cert = os.getenv("REDIS_TLS_CERT_FILE", "").strip()
+    key = os.getenv("REDIS_TLS_KEY_FILE", "").strip()
+    if bool(cert) != bool(key):
+        raise ValueError("REDIS_TLS_CERT_FILE and REDIS_TLS_KEY_FILE must be set together")
+    for path in (cert, key):
+        if path and not os.path.isfile(path):
+            raise ValueError(f"Redis TLS client file does not exist: {path}")
+    check_hostname = os.getenv("REDIS_TLS_CHECK_HOSTNAME", "true").strip().lower() not in {"0", "false", "no", "off"}
+    kwargs: dict[str, Any] = {
+        "ssl": True,
+        "ssl_ca_certs": ca,
+        "ssl_cert_reqs": "required",
+        "ssl_check_hostname": check_hostname,
+    }
+    if cert:
+        kwargs["ssl_certfile"] = cert
+        kwargs["ssl_keyfile"] = key
+    return kwargs
+
+
 def redis_client():
     """Create a Redis client using either a URL or Redis Sentinel discovery.
 
@@ -41,6 +78,7 @@ def redis_client():
     embedded in Sentinel URLs.
     """
     sentinel_nodes = os.getenv("REDIS_SENTINEL_NODES", "").strip()
+    tls = _redis_tls_kwargs()
     common = {
         "decode_responses": True,
         "socket_connect_timeout": 3,
@@ -58,16 +96,21 @@ def redis_client():
         sentinel = Sentinel(
             nodes,
             socket_timeout=5,
-            sentinel_kwargs={"password": os.getenv("REDIS_SENTINEL_PASSWORD") or None},
+            sentinel_kwargs={"password": os.getenv("REDIS_SENTINEL_PASSWORD") or None, **tls},
+            **tls,
         )
         master = sentinel.master_for(
             os.getenv("REDIS_SENTINEL_MASTER", "aurora-redis"),
             password=os.getenv("REDIS_PASSWORD") or None,
             **common,
+            **tls,
         )
         return master
     from redis import Redis
-    return Redis.from_url(os.getenv("REDIS_URL", "redis://redis:6379/0"), **common)
+    url = os.getenv("REDIS_URL", "redis://redis:6379/0")
+    if tls and url.startswith("redis://"):
+        url = "rediss://" + url[len("redis://"):]
+    return Redis.from_url(url, **common, **tls)
 
 def enqueue_job(kind: str, payload: dict[str, Any], idempotency_key: str,
                 *, max_attempts: int = 5) -> str:

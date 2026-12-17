@@ -30,8 +30,12 @@ scrape_configs:
 
   # --- Data-plane jobs (targets live in docker-compose.ha.yml on the aurora-ha network; Prometheus joins it) ---
   # Patroni's own REST API exposes /metrics (patroni_primary, patroni_replica, patroni_xlog_*, patroni_postgres_*).
+  # The REST API is TLS only (docs/operations/HA_TLS.md): HTTPS, verified against the HA CA mounted at /etc/prometheus/tls/ca.crt.
   - job_name: patroni
     metrics_path: /metrics
+    scheme: https
+    tls_config:
+      ca_file: /etc/prometheus/tls/ca.crt
     static_configs:
       - targets: ["patroni1:8008", "patroni2:8008", "patroni3:8008"]
 
@@ -46,12 +50,12 @@ scrape_configs:
     static_configs:
       - targets: ["haproxy:8404"]
 
-  # redis_exporter in multi-target mode: ONE exporter, three Redis nodes (job name "redis" so the existing
+  # redis_exporter in multi-target mode over TLS (rediss://, certificates configured on the exporter service): ONE exporter, three Redis nodes (job name "redis" so the existing
   # AuroraRedisDown / AuroraRedisMemoryHigh rules apply; redis_instance_info{role} shows the current master).
   - job_name: redis
     metrics_path: /scrape
     static_configs:
-      - targets: ["redis://redis-primary:6379", "redis://redis-replica1:6379", "redis://redis-replica2:6379"]
+      - targets: ["rediss://redis-primary:6379", "rediss://redis-replica1:6379", "rediss://redis-replica2:6379"]
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

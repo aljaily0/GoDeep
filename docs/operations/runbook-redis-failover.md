@@ -11,6 +11,7 @@ Status: not exercised live (Phase 11 validation report: Sentinel failover never 
 ## Triage
 1. Single node: `docker compose ps redis`, `docker compose logs --tail 100 redis`, `docker compose exec redis redis-cli ping`.
 2. HA: ask each Sentinel who is master and what it thinks:
+   HA Redis/Sentinel are TLS only: every `redis-cli` below needs `--tls --cacert /etc/aurora-tls/ca.crt` (see `HA_TLS.md`).
    `redis-cli -h redis-sentinel1 -p 26379 -a "$REDIS_SENTINEL_PASSWORD" sentinel get-master-addr-by-name aurora-redis`
    `redis-cli -h redis-sentinel1 -p 26379 sentinel master aurora-redis` (flags, `num-slaves`, `num-other-sentinels`, `quorum`), `sentinel replicas aurora-redis`, `sentinel ckquorum aurora-redis`.
    On the master: `redis-cli -a "$REDIS_PASSWORD" info replication` (`role:master`, `connected_slaves:2`).
