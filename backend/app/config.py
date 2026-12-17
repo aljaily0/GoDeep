@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     metrics_bearer_token: str = ""
     # Periodic jobs in distributed_worker.py; 0 = off.
     audit_verify_interval_seconds: int = 0
+    # External anchoring of audit heads (V6-13 follow-up). 0 = off; required (> 0) in strict environments.
+    audit_anchor_interval_seconds: int = 0
+    audit_anchor_dir: str = ""                  # write-once file sink root (object-store mount / separate volume)
+    audit_anchor_key: str = ""                  # signs anchors; SEPARATE from AUDIT_HMAC_KEY; never logged
+    audit_anchor_key_id: str = "a1"
+    audit_anchor_previous_keys: str = ""        # "id1:key1,...": retired anchoring keys, verification only
+    audit_anchor_webhook_url: str = ""          # optional publish-only HTTP adapter; empty = disabled
+    audit_anchor_webhook_timeout_seconds: int = 5
+    # V6-13: when true every keyed key id in a chain must have a signed rotation boundary row. None = strict envs.
+    audit_require_key_boundaries: bool | None = None
     rls_recheck_interval_seconds: int = 0
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -52,6 +62,43 @@ def integrity_job_problems(config: Settings = settings) -> list[str]:
         out.append("AUDIT_VERIFY_INTERVAL_SECONDS must be > 0")
     if config.rls_recheck_interval_seconds <= 0:
         out.append("RLS_RECHECK_INTERVAL_SECONDS must be > 0")
+    return out
+
+
+def audit_anchor_problems(config: Settings = settings) -> list[str]:
+    """External anchoring configuration check (worker start). Strict environments REQUIRE anchoring (interval > 0, a
+    file sink to read anchors back, a strong anchoring key distinct from the other secrets, https webhook); elsewhere
+    only an enabled interval is checked for consistency. Messages never contain key material."""
+    from app.audit_keys import AuditKeyConfigError, MIN_KEY_CHARS_PRODUCTION, build_keyring
+    from app.enterprise_core import is_strict_environment
+    strict = is_strict_environment(config.environment)
+    interval = config.audit_anchor_interval_seconds
+    if not strict and interval <= 0:
+        return []
+    out = []
+    if interval <= 0:
+        out.append("AUDIT_ANCHOR_INTERVAL_SECONDS must be > 0")
+    if strict and not config.audit_anchor_dir:
+        out.append("AUDIT_ANCHOR_DIR is required (anchors must be readable for verification)")
+    if not config.audit_anchor_dir and not config.audit_anchor_webhook_url:
+        out.append("an anchor sink (AUDIT_ANCHOR_DIR or AUDIT_ANCHOR_WEBHOOK_URL) is required")
+    if not config.audit_anchor_key:
+        out.append("AUDIT_ANCHOR_KEY is required")
+    else:
+        try:
+            ring = build_keyring(config.audit_anchor_key, config.audit_anchor_key_id, config.audit_anchor_previous_keys)
+        except AuditKeyConfigError as exc:
+            out.append(str(exc).replace("AUDIT_HMAC_", "AUDIT_ANCHOR_"))
+        else:
+            if strict and any(len(k) < MIN_KEY_CHARS_PRODUCTION for k in ring.keys.values()):
+                out.append(f"anchoring keys must be at least {MIN_KEY_CHARS_PRODUCTION} characters")
+        if config.audit_anchor_key in {config.audit_hmac_key, config.jwt_secret, config.bootstrap_token}:
+            out.append("AUDIT_ANCHOR_KEY must differ from AUDIT_HMAC_KEY, JWT_SECRET and BOOTSTRAP_TOKEN")
+    url = config.audit_anchor_webhook_url
+    if url and not url.lower().startswith(("https://", "http://")):
+        out.append("AUDIT_ANCHOR_WEBHOOK_URL must be an http(s) URL")
+    elif url and strict and not url.lower().startswith("https://"):
+        out.append("AUDIT_ANCHOR_WEBHOOK_URL must use https outside development/test")
     return out
 
 

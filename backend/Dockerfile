@@ -17,6 +17,8 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 RUN chown -R app:app /app
+# Mount point for the audit anchor volume (AUDIT_ANCHOR_DIR); a new named volume inherits this ownership.
+RUN mkdir -p /audit-anchors && chown app:app /audit-anchors
 USER app
 
 EXPOSE 8000

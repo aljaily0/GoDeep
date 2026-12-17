@@ -22,6 +22,7 @@ from app.metrics import (
     AUDIT_CHAIN_EVENTS_TOTAL, AUDIT_CHAIN_INVALID_ORGS, AUDIT_CHAIN_LAST_VERIFIED, AUDIT_CHAIN_ORGS_WITH_EVENTS, AUDIT_CHAIN_UNVERIFIABLE_ORGS, AUDIT_CHAIN_VERIFICATIONS,
     record_rls_check,
 )
+from app.audit_anchor import anchor_all_audit_heads, anchor_context, apply_anchor_check
 from app.models import Company
 
 log = logging.getLogger("ai_business_os.integrity")
@@ -31,6 +32,13 @@ def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.
     """One sweep. Returns {"valid": n, "invalid": n, "error": n, "organizations": n}."""
     counts = {"valid": 0, "invalid": 0, "error": 0}
     anchor_lines: list[str] = []        # "org:last_seq:last_hash" of every VALID chain, for the external anchor
+    try:
+        anchors = anchor_context()          # None = no sink configured: chain-only verification (as before)
+    except Exception:                       # inconsistent anchor configuration: cannot compare, fail closed
+        log.exception("audit anchor configuration is invalid", extra={"event": "audit_anchor_config_invalid"})
+        AUDIT_CHAIN_VERIFICATIONS.labels("error").inc()
+        AUDIT_CHAIN_UNVERIFIABLE_ORGS.set(1)
+        return {**counts, "error": 1, "organizations": 0}
     lister = session_factory()
     try:
         org_ids = [r[0] for r in lister.execute(select(Company.id).order_by(Company.id))]
@@ -46,7 +54,7 @@ def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.
         db = session_factory()
         try:
             set_rls_org(db, org_id)
-            res = verify_audit_chain(db, org_id)
+            res = apply_anchor_check(db, org_id, anchors, verify_audit_chain(db, org_id))
         except Exception:
             db.rollback()
             counts["error"] += 1
@@ -63,7 +71,7 @@ def verify_all_audit_chains(session_factory, *, now: Callable[[], float] = time.
             if res.get("last_seq"):
                 anchor_lines.append(f"{org_id}:{res['last_seq']}:{res['last_hash']}")
             AUDIT_CHAIN_VERIFICATIONS.labels("valid").inc()
-        elif reason in ("key_unavailable", "unknown_algorithm"):     # cannot be verified: fail closed, never valid
+        elif reason in ("key_unavailable", "unknown_algorithm", "anchor_unreadable", "anchor_key_unavailable"):     # cannot be verified: fail closed, never valid
             counts["error"] += 1
             AUDIT_CHAIN_VERIFICATIONS.labels("error").inc()
             log.error("audit chain UNVERIFIABLE", extra={
@@ -116,13 +124,15 @@ def recheck_rls(engine) -> list[str]:
 
 
 def run_integrity_jobs(session_factory, engine, should_stop: Callable[[], bool], *, audit_interval: float,
-                       rls_interval: float, tick: float = 1.0, sleep: Callable[[float], None] = time.sleep,
+                       rls_interval: float, anchor_interval: float = 0, tick: float = 1.0, sleep: Callable[[float], None] = time.sleep,
                        clock: Callable[[], float] = time.monotonic) -> None:
     """Single loop; each enabled job runs immediately, then every `interval` seconds. A job error never kills
     the loop. Several workers may run this concurrently: both jobs are read-only, so it is merely redundant."""
     jobs = []
     if audit_interval and audit_interval > 0:
         jobs.append(["audit_chain", float(audit_interval), lambda: verify_all_audit_chains(session_factory), 0.0])
+    if anchor_interval and anchor_interval > 0:
+        jobs.append(["audit_anchor", float(anchor_interval), lambda: anchor_all_audit_heads(session_factory), 0.0])
     if rls_interval and rls_interval > 0:
         jobs.append(["rls_recheck", float(rls_interval), lambda: recheck_rls(engine), 0.0])
     while jobs and not should_stop():

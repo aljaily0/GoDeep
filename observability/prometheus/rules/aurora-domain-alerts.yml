@@ -199,3 +199,22 @@ groups:
           summary: "No complete audit-chain verification sweep in over an hour"
           description: "aurora_audit_chain_last_verified_timestamp_seconds is older than 1h (or missing). Check that the distributed worker runs with AUDIT_VERIFY_INTERVAL_SECONDS > 0 and that job aurora-relay is up; tampering is undetected while this fires."
           runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      # External anchoring of audit heads (V6-13 follow-up). Thresholds assume AUDIT_ANCHOR_INTERVAL_SECONDS=900.
+      - alert: AuroraAuditAnchorFailing
+        expr: sum(increase(aurora_audit_anchor_failures_total[30m])) > 0
+        for: 1m
+        labels: {severity: warning, notify: ticket, component: audit}
+        annotations:
+          summary: "Audit head anchoring is failing"
+          description: "aurora_audit_anchor_failures_total increased in the last 30m (labels: sink_error, chain_invalid, anchor_conflict, db_error, config). Heads are not anchored while this fires; chain_invalid and anchor_conflict can mean tampering."
+          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+      - alert: AuroraAuditAnchorStale
+        expr: |
+          (time() - max(aurora_audit_anchor_last_success_timestamp_seconds) > 7200)
+          or absent(aurora_audit_anchor_last_success_timestamp_seconds)
+        for: 15m
+        labels: {severity: warning, notify: ticket, component: audit}
+        annotations:
+          summary: "No successful audit anchoring sweep in over 2 hours"
+          description: "aurora_audit_anchor_last_success_timestamp_seconds is older than 2h (or missing). Check that the worker runs with AUDIT_ANCHOR_INTERVAL_SECONDS > 0, that the anchor sink is writable and that job aurora-relay is up; truncation of the audit tail is undetectable beyond the last anchor while this fires."
+          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md

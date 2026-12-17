@@ -146,12 +146,21 @@ services:
       # AuroraAuditChain* and AuroraRlsCheckNotOk alerts. The alert thresholds assume 900 s for the audit sweep.
       AUDIT_VERIFY_INTERVAL_SECONDS: ${AUDIT_VERIFY_INTERVAL_SECONDS:-900}
       RLS_RECHECK_INTERVAL_SECONDS: ${RLS_RECHECK_INTERVAL_SECONDS:-300}
+      # External anchoring of audit heads (backend/AUDIT_ANCHORING_V6_13.md); required in production, the worker refuses
+      # to start without it. The key must be >= 32 chars and differ from AUDIT_HMAC_KEY / JWT_SECRET / BOOTSTRAP_TOKEN.
+      # audit_anchors should be a separate, retention-protected volume the database host cannot modify.
+      AUDIT_ANCHOR_INTERVAL_SECONDS: ${AUDIT_ANCHOR_INTERVAL_SECONDS:-900}
+      AUDIT_ANCHOR_DIR: /audit-anchors
+      AUDIT_ANCHOR_KEY: ${AUDIT_ANCHOR_KEY:?Set AUDIT_ANCHOR_KEY in the root .env}
+      AUDIT_ANCHOR_KEY_ID: ${AUDIT_ANCHOR_KEY_ID:-a1}
+      AUDIT_ANCHOR_PREVIOUS_KEYS: ${AUDIT_ANCHOR_PREVIOUS_KEYS:-}
     command:
     - python
     - -m
     - distributed_worker
     volumes:
     - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
+    - audit_anchors:/audit-anchors
     networks:
     - internal
     - aurora-ha
@@ -325,6 +334,7 @@ volumes:
   grafana_data: null
   loki_data: {}
   alloy_data: {}
+  audit_anchors: {}
 networks:
   internal:
     driver: bridge

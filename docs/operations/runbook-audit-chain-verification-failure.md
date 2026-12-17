@@ -31,3 +31,15 @@ Never "repair" hashes in place. Options after the investigation: restore the tab
 
 ## 5. Verify and follow up
 Re-run verify for the organization; the scheduled sweep re-checks all organizations and clears the gauges on its next pass (at most `AUDIT_VERIFY_INTERVAL_SECONDS`).
+
+## 6. Key-boundary and external-anchor failures (V6-13, `backend/AUDIT_ANCHORING_V6_13.md`)
+New `reason` values in the verify result / `audit chain INVALID` log line, and what they mean:
+- `key_regression`: an older key signs after a newer one (rows) or the head is sealed with an older key than the last row.
+- `boundary_mismatch` / `boundary_beyond_head`: the recorded rotation boundary of key K (`enterprise_audit_key_boundaries`) does not match the chain: the tail was cut back and re-signed with a retired key (V6-13), or the head was rolled back. Treat as a key compromise: assume the retired key K_old is known to an attacker.
+- `boundary_invalid`: a boundary row is edited (its MAC is made with its own key).
+- `boundary_missing` (strict environments): a keyed key id has no boundary row; either a pre-0037 chain that was never backfilled (run `python -m app.audit_seal`, which verifies first and then writes the missing boundaries) or a deleted row (compare with anchors and a backup).
+- `truncated_below_anchor` / `rewritten_below_anchor`: the database chain is shorter than, or has another hash at, the seq of a signed external anchor. This is proof of truncation/rewrite older than the last anchor, even if the chain and head verify and are correctly signed. `first_invalid_seq` = last good-looking seq + 1 (truncation) or the anchored seq (rewrite).
+- `anchor_signature_invalid` / `anchor_invalid` / `anchor_unreadable` / `anchor_key_unavailable`: the anchor store itself is damaged or the anchoring keys are missing from `AUDIT_ANCHOR_KEY` / `AUDIT_ANCHOR_PREVIOUS_KEYS`. `anchor_unreadable` and `anchor_key_unavailable` count as unverifiable (warning), the others as invalid (page).
+Actions: preserve the anchor directory (read-only copy) and the database snapshot (section 2); the anchors are the trusted side. Rotate BOTH the audit key and the anchoring key if the attacker may hold them, and do not delete anchors to "clear" an alert.
+
+Anchoring job failures: alerts `AuroraAuditAnchorFailing` (`aurora_audit_anchor_failures_total{reason}` increased: `sink_error` = storage unreachable/full/read-only, `chain_invalid` = refused to anchor an invalid chain, `anchor_conflict` = same seq already anchored with another hash = rewrite, `config`, `db_error`) and `AuroraAuditAnchorStale` (`aurora_audit_anchor_last_success_timestamp_seconds` older than 2 h or missing, also when the job is disabled). The head is not anchored while any of these fire, so the window in which a keyed attacker can cut the tail without detection grows; fix the sink first.

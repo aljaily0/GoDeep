@@ -414,6 +414,17 @@ class EnterpriseAuditHead(Base):
     keyed_since_seq: Mapped[int | None] = mapped_column(nullable=True)   # every event with seq >= this MUST be keyed
 
 
+class EnterpriseAuditKeyBoundary(Base):
+    """Key rotation boundary per organization chain (migration 0037, V6-13): the seq at which `key_id` first signed an
+    event, authenticated with a MAC under that same key so a holder of only an OLDER key cannot forge or move it."""
+    __tablename__ = "enterprise_audit_key_boundaries"
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    from_seq: Mapped[int] = mapped_column(nullable=False)
+    mac: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
 class OutboxEvent(Base):
     """Transactional outbox: written in the same transaction as the state change."""
     __tablename__ = "outbox_events"

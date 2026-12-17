@@ -6,7 +6,7 @@ For each organization: verify the chain with sealing NOT required; refuse to sea
 write head_key_id/head_mac/keyed_since_seq. keyed_since_seq = seq of the first keyed event, or (legacy-only chain)
 head.seq + 1, i.e. every FUTURE event must be keyed. Idempotent: sealed heads are skipped. Run it right after enabling
 the key, before turning on strict verification; do NOT automate it on a schedule (it would bless a chain forged
-before the run).
+before the run). It also backfills the signed key-rotation boundaries (V6-13) of a verified chain, sealed or not.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit_keys import get_keyring
-from app.enterprise_core import _load_head, seal_head, set_rls_org, verify_audit_chain
+from app.enterprise_core import _load_head, record_key_boundary, seal_head, set_rls_org, verify_audit_chain
 from app.models import Company
 
 
@@ -31,18 +31,26 @@ def seal_org(db: Session, organization_id: int) -> dict:
     if head is None:
         db.rollback()
         return {"organization_id": organization_id, "sealed": False, "reason": "no_events"}
-    res = verify_audit_chain(db, organization_id, require_sealed=False)
+    res = verify_audit_chain(db, organization_id, require_sealed=False, require_boundaries=False)
     if not res["valid"]:
         db.rollback()
         return {"organization_id": organization_id, "sealed": False, "reason": res.get("reason") or "chain_invalid",
                 "first_invalid_seq": res.get("first_invalid_seq")}
+    ring = get_keyring()
+    written = 0
+    seen: set = set()
+    for seg in res["segments"]:     # first row of every key id in the verified chain (segments are in seq order)
+        if seg["alg"] != "sha256" and seg["key_id"] not in seen:
+            seen.add(seg["key_id"])
+            written += record_key_boundary(db, organization_id, seg["key_id"], ring.get(seg["key_id"]), seg["from_seq"])
+    extra = {"boundaries_written": written} if written else {}
     if res["sealed"]:
-        db.rollback()
-        return {"organization_id": organization_id, "sealed": True, "reason": "already_sealed"}
+        db.commit()
+        return {"organization_id": organization_id, "sealed": True, "reason": "already_sealed", **extra}
     keyed = [s["from_seq"] for s in res["segments"] if s["alg"] != "sha256"]
     seal_head(head, current[0], current[1], min(keyed) if keyed else head.seq + 1)
     db.commit()
-    return {"organization_id": organization_id, "sealed": True, "keyed_since_seq": head.keyed_since_seq}
+    return {"organization_id": organization_id, "sealed": True, "keyed_since_seq": head.keyed_since_seq, **extra}
 
 
 def main(argv=None) -> int:

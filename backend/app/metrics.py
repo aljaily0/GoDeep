@@ -101,6 +101,16 @@ AUDIT_CHAIN_EVENTS_TOTAL = Gauge(
 AUDIT_CHAIN_ORGS_WITH_EVENTS = Gauge("aurora_audit_chain_orgs_with_events",
                                      "Organizations with a non-empty audit chain in the last sweep")
 
+# ---- external anchoring of audit heads (V6-13 follow-up; AUDIT_ANCHORING_V6_13.md) ----------------------------------
+AUDIT_ANCHOR_LAST_SUCCESS = Gauge(
+    "aurora_audit_anchor_last_success_timestamp_seconds",
+    "Unix time the last anchoring sweep finished with no failure (every organization with a newer head anchored)")
+AUDIT_ANCHOR_FAILURES = Counter(
+    "aurora_audit_anchor_failures_total",
+    "Audit anchoring failures by reason (sink_error, chain_invalid, anchor_conflict, db_error, config); a failure is "
+    "never a silent success", ("reason",))
+AUDIT_ANCHORS_PUBLISHED = Counter("aurora_audit_anchors_published_total", "Audit head anchors written to the sink")
+
 # ---- tool gateway denials ----------------------------------------------------------------------------------------
 TOOL_DENIALS = Counter("aurora_tool_denials_total", "ToolGateway/guard tool denials by code", ("code",))
 _TOOL_DENIAL_CODES = frozenset({"tool_blocked", "kill_switch", "tool_definition_changed", "injection_blocked",

@@ -20,7 +20,8 @@ from app.audit_keys import HASH_ALG_HMAC, HASH_ALG_LEGACY, get_keyring, hmac_hex
 from app.db import get_db
 from app.iam import authorize
 from app.models import (
-    Company, EnterpriseApproval, EnterpriseAuditEvent, EnterpriseAuditHead, IdempotencyRecord, Membership,
+    Company, EnterpriseApproval, EnterpriseAuditEvent, EnterpriseAuditHead, EnterpriseAuditKeyBoundary,
+    IdempotencyRecord, Membership,
     OutboxEvent, User, now_utc,
 )
 from app.metrics import OUTBOX_PUBLISH_FAILURES, OUTBOX_PUBLISHED, record_rls_check
@@ -209,6 +210,27 @@ def seal_head(head: EnterpriseAuditHead, key_id: str, key: bytes, keyed_since_se
     head.head_mac = compute_head_mac(head.organization_id, head.seq, head.event_hash, key_id, key, keyed_since_seq)
 
 
+def _boundary_canonical(organization_id: int, key_id: str, from_seq: int) -> bytes:
+    body = {"kind": "audit-key-boundary", "v": 1, "organization_id": organization_id, "key_id": key_id,
+            "from_seq": from_seq}
+    return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def compute_boundary_mac(organization_id: int, key_id: str, key: bytes, from_seq: int) -> str:
+    return hmac_hex(key, _boundary_canonical(organization_id, key_id, from_seq))
+
+
+def record_key_boundary(db: Session, organization_id: int, key_id: str, key: bytes, from_seq: int) -> bool:
+    """Persist (once) the seq at which `key_id` first signs this organization's chain (V6-13). Returns True if written.
+    The MAC is made with that key itself, so a holder of only an older key can neither forge nor move it."""
+    if db.get(EnterpriseAuditKeyBoundary, (organization_id, key_id)) is not None:
+        return False
+    db.add(EnterpriseAuditKeyBoundary(organization_id=organization_id, key_id=key_id, from_seq=from_seq,
+                                      mac=compute_boundary_mac(organization_id, key_id, key, from_seq),
+                                      created_at=now_utc()))
+    return True
+
+
 def append_audit_event(db: Session, organization_id: int, actor_user_id: int | None, action: str,
                        target_type: str, target_id, details: dict | None = None) -> EnterpriseAuditEvent:
     """Append to the org chain inside the caller's transaction (caller commits)."""
@@ -235,6 +257,9 @@ def append_audit_event(db: Session, organization_id: int, actor_user_id: int | N
         row.event_hash = compute_event_hash_keyed(row, current[0], current[1])
     db.add(row)
     head = _load_head(db, organization_id)
+    if current is not None and (head is None or head.head_key_id != current[0]
+                                or (head.keyed_since_seq or 0) > head.seq):
+        record_key_boundary(db, organization_id, current[0], current[1], row.seq)    # first use of this key (V6-13)
     if head is None:
         head = EnterpriseAuditHead(organization_id=organization_id, seq=row.seq, event_hash=row.event_hash,
                                    updated_at=now_utc())
@@ -263,13 +288,20 @@ def _eq(a: str, b: str) -> bool:
         return False
 
 
+def audit_key_boundaries_required() -> bool:
+    from app.config import settings
+    flag = getattr(settings, "audit_require_key_boundaries", None)
+    return is_strict_environment(settings.environment) if flag is None else bool(flag)
+
+
 def audit_sealing_required() -> bool:
     from app.config import settings
     flag = getattr(settings, "audit_require_sealed_heads", None)
     return is_strict_environment(settings.environment) if flag is None else bool(flag)
 
 
-def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: bool | None = None) -> dict:
+def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: bool | None = None,
+                       require_boundaries: bool | None = None) -> dict:
     """Recompute the chain (streamed, constant memory) and compare its tail with the separately stored, keyed head.
 
     Mixed chains: rows with hash_alg NULL are legacy unkeyed SHA-256; rows with 'hmac-sha256' are verified with the
@@ -278,7 +310,9 @@ def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: boo
     at/after the head's keyed_since_seq floor), 'key_regression' (an older key signing after a newer one),
     'malformed_hash' (non-hex hash data), 'head_mac_invalid' (the head seal does not verify), 'head_unsealed' (no seal
     where one is required: `require_sealed`, default = strict environments / AUDIT_REQUIRE_SEALED_HEADS),
-    'head_mismatch' (tail truncated, or events beyond the head).
+    'head_mismatch' (tail truncated, or events beyond the head), 'boundary_invalid' / 'boundary_mismatch' /
+    'boundary_beyond_head' / 'boundary_missing' (recorded key rotation boundaries, V6-13; `require_boundaries`, default =
+    strict environments / AUDIT_REQUIRE_KEY_BOUNDARIES, only controls 'boundary_missing').
     Result: valid, checked, first_invalid_seq, optional reason/key_id, `sealed`, `keyed_since_seq`, `last_seq`,
     `last_hash`, and `segments` (runs sharing an algorithm + key id: alg, key_id, from_seq, to_seq, count).
 
@@ -292,16 +326,18 @@ def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: boo
     """
     if require_sealed is None:
         require_sealed = audit_sealing_required()
+    if require_boundaries is None:
+        require_boundaries = audit_key_boundaries_required()
     res: dict = {}
     for _ in range(3):
-        res = _verify_chain_once(db, organization_id, require_sealed)
+        res = _verify_chain_once(db, organization_id, require_sealed, require_boundaries)
         if not res.pop("_retry", False):
             break
     res.pop("_retry", None)
     return res
 
 
-def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool) -> dict:
+def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool, require_boundaries: bool = False) -> dict:
     try:
         ring = get_keyring()
     except ValueError:          # AuditKeyConfigError: cannot trust any keyed row
@@ -339,6 +375,7 @@ def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool) 
         q = q.where(EnterpriseAuditEvent.seq <= head.seq)
     stream = db.execute(q.order_by(EnterpriseAuditEvent.seq).execution_options(yield_per=500))
     seen_keyed, last_key_id, retired = False, None, set()
+    first_seq: dict = {}        # key id -> seq of its first row in this chain (compared with the recorded boundaries)
     for (row,) in stream:
         if row.seq != expected_seq or row.prev_hash != prev:
             return result(False, row.seq)
@@ -348,6 +385,7 @@ def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool) 
                 return result(False, row.seq, "downgrade")
         elif row.hash_alg == HASH_ALG_HMAC and row.hash_key_id:
             alg, key_id, seen_keyed = HASH_ALG_HMAC, row.hash_key_id, True
+            first_seq.setdefault(key_id, row.seq)
             if key_id != last_key_id:
                 if key_id in retired:       # V6-13: a key that was replaced must not sign later events
                     return result(False, row.seq, "key_regression", key_id=key_id)
@@ -388,7 +426,39 @@ def _verify_chain_once(db: Session, organization_id: int, require_sealed: bool) 
         if moved is not None and (moved.seq != seen_seq or moved.event_hash != seen_hash):
             return {"_retry": True}
         return result(False, checked + 1, "head_mismatch")
+    problem = _boundary_problem(db, organization_id, ring, first_seq, checked, require_boundaries)
+    if problem is not None:
+        return result(False, problem[1], problem[0], **problem[2])
     return result(True)
+
+
+def _boundary_problem(db: Session, organization_id: int, ring, first_seq: dict, checked: int, required: bool):
+    """V6-13: compare the recorded key rotation boundaries with the chain. (reason, first_invalid_seq, extra) or None.
+    A boundary row is MAC'd with its own key, so an attacker holding only a RETIRED key cannot delete-and-forge the
+    newer key's boundary undetected by the chain: after truncating the tail and re-signing with the old key, the newer
+    key's boundary points past the head ('boundary_beyond_head') or at a seq that is not that key's first row
+    ('boundary_mismatch'). A deleted boundary row is caught by external anchors (audit_anchor.py) and, in strict
+    environments, by 'boundary_missing' (every keyed key id needs a boundary). Pre-upgrade chains have no boundary
+    rows until `python -m app.audit_seal` backfills them."""
+    rows = db.execute(select(EnterpriseAuditKeyBoundary).where(
+        EnterpriseAuditKeyBoundary.organization_id == organization_id)
+        .execution_options(populate_existing=True)).scalars().all()
+    for b in sorted(rows, key=lambda r: r.from_seq):
+        key = None if ring is None else ring.get(b.key_id)
+        if key is None:
+            return "key_unavailable", b.from_seq, {"key_id": b.key_id}
+        if not _is_hex64(b.mac) or not _eq(b.mac, compute_boundary_mac(organization_id, b.key_id, key, b.from_seq)):
+            return "boundary_invalid", b.from_seq, {"key_id": b.key_id}
+        if b.from_seq > checked:
+            return "boundary_beyond_head", checked + 1, {"key_id": b.key_id}
+        if first_seq.get(b.key_id) != b.from_seq:
+            return "boundary_mismatch", b.from_seq, {"key_id": b.key_id}
+    if required:
+        have = {b.key_id for b in rows}
+        for key_id, seq in first_seq.items():
+            if key_id not in have:
+                return "boundary_missing", seq, {"key_id": key_id}
+    return None
 
 
 @event.listens_for(EnterpriseAuditEvent, "before_update")
@@ -742,7 +812,8 @@ def rls_role_problems(connection) -> list[str]:
 
 
 RELAXED_ENVIRONMENTS = frozenset({"test", "development", "dev", "local"})
-RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "enterprise_approvals", "outbox_events",
+RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "enterprise_audit_key_boundaries",
+                        "enterprise_approvals", "outbox_events",
                         "idempotency_records", "tasks", "kernel_agent_executions", "kernel_kill_switches",
                         "kernel_tenant_allowlists",
                         # legacy software factory (migration 0030, increment 7)
