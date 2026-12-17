@@ -2,6 +2,26 @@
   "$id": "aurora.agent-contract/v1/ToolDefinition",
   "additionalProperties": false,
   "properties": {
+    "action_class": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Action Class"
+    },
+    "capabilities": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
     "cost": {
       "default": 0.0,
       "minimum": 0,

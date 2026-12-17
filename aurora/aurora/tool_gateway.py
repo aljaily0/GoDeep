@@ -52,11 +52,17 @@ class ToolDefinition(BaseModel):
     security_relevant_args: tuple[str, ...] = ()   # e.g. recipient, target, url, command
     path_args: tuple[str, ...] = ()                # must stay in sandbox if value is untrusted
     cost: float = Field(default=0.0, ge=0, allow_inf_nan=False)   # charged per call (I2A-10)
+    action_class: str | None = None                # e.g. SOC observe/triage/contain (soc_policy)
+    capabilities: tuple[str, ...] = ()             # declared capabilities (offensive-tool lint)
 
     def definition_hash(self) -> str:
         d = self.model_dump(mode="json")
         if d.get("cost") == 0:
             d.pop("cost")            # keeps pre-cost definition hashes stable
+        if d.get("action_class") is None:
+            d.pop("action_class")
+        if not d.get("capabilities"):
+            d.pop("capabilities")
         blob = json.dumps(d, sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
 
@@ -64,6 +70,15 @@ class ToolDefinition(BaseModel):
 class Tool(Protocol):
     def definition(self) -> ToolDefinition: ...
     def call(self, **kwargs: Any) -> Any: ...
+
+
+class ToolPolicy(Protocol):
+    """Optional extra policy (e.g. SOC authorization): checked at registration and per call.
+    ``check_call`` raises ``ToolBlocked`` to deny (its ``audit`` attribute, a dict, is added to the
+    deny event) and returns a dict of audit details that is attached to the result event."""
+    def check_registration(self, definition: ToolDefinition) -> None: ...
+    def check_call(self, session: GuardSession, definition: ToolDefinition,
+                   args: dict[str, Any]) -> dict[str, Any]: ...
 
 
 def _bad_principal(p: object, agent_ids=()) -> bool:
@@ -103,10 +118,12 @@ class ToolGateway:
     def __init__(self, sink: EventSink | None = None, policy: TaintPolicy | None = None, *,
                  pins: ToolPinStore | None = None, allowlists: TenantAllowlistStore | None = None,
                  kill_switches: KillSwitchStore | None = None,
-                 known_agent_ids: "frozenset[str] | set[str]" = frozenset()) -> None:
+                 known_agent_ids: "frozenset[str] | set[str]" = frozenset(),
+                 tool_policy: "ToolPolicy | None" = None) -> None:
         """State ports default to in-memory; pass DB-backed ones to persist pins, tenant
         allow-lists and kill switches. Tool objects themselves are always process-local."""
         self._agent_ids = frozenset(known_agent_ids)   # ids refused as admin principals
+        self._tool_policy = tool_policy
         self.sink = sink or ListEventSink()
         self.policy = policy or TaintPolicy()
         self._tools: dict[str, Tool] = {}
@@ -121,6 +138,8 @@ class ToolGateway:
         if _bad_principal(registered_by, self._agent_ids):
             raise PermissionError("agents cannot register tools")
         d = tool.definition()
+        if self._tool_policy is not None:
+            self._tool_policy.check_registration(d)    # raises (e.g. offensive tool) -> not registered
         if d.name in self._tools:
             raise ValueError(f"tool already registered: {d.name}")
         h = d.definition_hash()
@@ -226,13 +245,21 @@ class ToolGateway:
         if violations:
             session._emit(EventType.INJECTION_BLOCKED, tool=tool_name, violations=violations)
             raise InjectionBlocked("; ".join(violations))
+        audit: dict[str, Any] = {}
+        if self._tool_policy is not None:
+            try:
+                audit = dict(self._tool_policy.check_call(session, definition, plain_args) or {})
+            except ToolBlocked as exc:
+                raise deny(exc, **dict(getattr(exc, "audit", {}) or {}))
+            except Exception:                          # a crashing policy fails closed
+                raise deny(ToolBlocked("tool policy error")) from None
         session.use_tool(tool_name, definition.cost)   # manifest/context allow-list, step/cost/timeout budgets
         try:
             result = tool.call(**plain_args)
         except Exception as exc:
-            session._emit(EventType.TOOL_FAILED, tool=tool_name, error=type(exc).__name__)
+            session._emit(EventType.TOOL_FAILED, tool=tool_name, error=type(exc).__name__, **audit)
             raise ToolExecutionError(f"{tool_name} failed: {type(exc).__name__}") from exc
-        session._emit(EventType.TOOL_RESULT, tool=tool_name)
+        session._emit(EventType.TOOL_RESULT, tool=tool_name, **audit)
         return Tainted(result, Provenance.TOOL_OUTPUT, tool_name)
 
 
