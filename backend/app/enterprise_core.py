@@ -88,12 +88,22 @@ def _apply_rls_org(session, transaction, connection):
 
 
 def resolve_tenant(db: Session, organization_id: int, user: User,
-                   not_found_detail: str = "Organization not found") -> TenantContext:
-    """Non-members get 404 (existence of other tenants is not disclosed)."""
+                   not_found_detail: str = "Organization not found",
+                   suspended_detail: str = "Membership suspended") -> TenantContext:
+    """Non-members get 404 (existence of other tenants is not disclosed).
+
+    Increment 10d: a member SUSPENDED in this organization gets 403 (fail closed: anything other than status 'active' is
+    denied) and the denial is chained as `authz.deny`; the user's memberships in other organizations are unaffected.
+    """
     membership = db.query(Membership).filter_by(company_id=organization_id, user_id=user.id).first()
     if membership is None or db.get(Company, organization_id) is None:
         raise ProblemError(404, "organization_not_found", not_found_detail)
     set_rls_org(db, organization_id)
+    if membership.status != "active":
+        append_audit_event(db, organization_id, user.id, "authz.deny", "membership", user.id,
+                           {"reason": "membership_suspended", "role": membership.role})
+        db.commit()
+        raise ProblemError(403, "membership_suspended", suspended_detail)
     return TenantContext(organization_id, user, membership.role, db)
 
 
@@ -138,7 +148,7 @@ def build_company_permission(current_user, *, not_found_detail: str, denied_deta
     status codes and error bodies. Returns `require_permission(permission) -> dependency`.
     """
     def tenant(company_id: int, user=Depends(current_user), db: Session = Depends(get_db)) -> TenantContext:
-        return resolve_tenant(db, company_id, user, not_found_detail=not_found_detail)
+        return resolve_tenant(db, company_id, user, not_found_detail=not_found_detail, suspended_detail=denied_detail)
 
     def require_permission(permission: str):
         def dependency(request: Request, ctx: TenantContext = Depends(tenant)) -> TenantContext:
@@ -824,7 +834,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         # legacy finance + CRM (migration 0034, increment 9)
                         "customers", "projects", "products", "finance_entries",
                         # legacy members (migration 0035, increment 10b)
-                        "memberships")
+                        "memberships",
+                        # membership invitations (migration 0039, increment 10e)
+                        "membership_invitations")
 
 
 def is_strict_environment(environment: str | None) -> bool:

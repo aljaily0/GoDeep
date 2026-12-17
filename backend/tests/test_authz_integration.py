@@ -300,7 +300,7 @@ def test_logout_revokes_presented_access_token(scenario):
     assert after_logout.status_code == 401
 
 
-def test_disabling_member_invalidates_existing_access_token(scenario):
+def test_suspending_member_denies_that_company_only_and_keeps_token(scenario):
     client, ids = scenario
     owner_headers = {"Authorization": f"Bearer {token_for(client, 'owner@test.local')}"}
     member_token = token_for(client, "member@test.local")
@@ -310,8 +310,9 @@ def test_disabling_member_invalidates_existing_access_token(scenario):
         json={"is_active": False}, headers=owner_headers,
     )
     assert response.status_code == 200, response.text
-    blocked = client.get("/api/me", headers=member_headers)
-    assert blocked.status_code == 401
+    # 10d: per-organization suspension; the token/account stay valid, access to THIS company is denied
+    assert client.get("/api/me", headers=member_headers).status_code == 200
+    assert client.get(f"/api/companies/{ids['company_a']}/members", headers=member_headers).status_code == 403
 
 
 def test_project_and_product_records_cannot_be_cross_tenant_modified(scenario):

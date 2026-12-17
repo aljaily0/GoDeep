@@ -121,7 +121,7 @@ def test_authorized_flow_unchanged_shapes_and_status_codes(sw):
     for who in ("owner_a", "admin_a", "manager_a"):
         r = client.get(f"{b}/members", headers=h[who])
         assert r.status_code == 200, who
-        assert all(set(x) == {"user_id", "email", "full_name", "role", "is_active"} for x in r.json())
+        assert all(set(x) == {"user_id", "email", "full_name", "role", "is_active", "status"} for x in r.json())
         assert len(r.json()) == 7                       # 5 fixture members (incl. operator) + n1 + owner_b
     # change role
     r = client.patch(f"{b}/members/{n1}", json={"role": "operator"}, headers=h["admin_a"])
@@ -129,19 +129,18 @@ def test_authorized_flow_unchanged_shapes_and_status_codes(sw):
     assert role_of(Session, a, n1) == "operator"
     assert client.patch(f"{b}/members/{n1}", json={"role": "owner"}, headers=h["owner_a"]).status_code == 422
     assert client.patch(f"{b}/members/999999", json={"role": "viewer"}, headers=h["owner_a"]).json() == {"detail": MEMBER_NF}
-    # status: GLOBAL effect unchanged (is_active + token_version), idempotent no-op second call
+    # status (10d): PER-ORGANIZATION suspension; users.is_active / token_version are NOT touched; idempotent no-op second call
     db = Session(); tv0 = db.get(User, n1).token_version; db.close()
     r = client.patch(f"{b}/members/{n1}/status", json={"is_active": False}, headers=h["owner_a"])
-    assert r.status_code == 200 and r.json() == {"user_id": n1, "is_active": False, "message": "تم تحديث حالة الحساب وإبطال جلساته السابقة"}
-    db = Session(); u = db.get(User, n1); assert (u.is_active, u.token_version) == (False, tv0 + 1); db.close()
+    assert r.status_code == 200 and r.json() == {"user_id": n1, "is_active": False, "status": "suspended", "message": "تم تحديث حالة العضو في هذه الشركة فقط"}
+    db = Session(); u = db.get(User, n1); assert (u.is_active, u.token_version) == (True, tv0); db.close()
     r = client.patch(f"{b}/members/{n1}/status", json={"is_active": False}, headers=h["owner_a"])
     assert r.status_code == 200 and r.json()["is_active"] is False
-    db = Session(); assert db.get(User, n1).token_version == tv0 + 1; db.close()       # no second bump
     r = client.get(f"{b}/members", headers=h["owner_a"])
     assert [x["is_active"] for x in r.json() if x["user_id"] == n1] == [False]
     r = client.patch(f"{b}/members/{n1}/status", json={"is_active": True}, headers=h["owner_a"])
     assert r.status_code == 200 and r.json()["is_active"] is True
-    db = Session(); assert (db.get(User, n1).is_active, db.get(User, n1).token_version) == (True, tv0 + 2); db.close()
+    db = Session(); assert (db.get(User, n1).is_active, db.get(User, n1).token_version) == (True, tv0); db.close()
     # remove
     r = client.delete(f"{b}/members/{n1}", headers=h["admin_a"])
     assert r.status_code == 200 and r.json() == {"ok": True}
@@ -260,7 +259,7 @@ def test_handler_internal_admin_and_owner_checks_unchanged(sw):
     assert client.delete(f"{b}/members/{owner}", headers=h["admin_a"]).json() == {"detail": "لا يمكن حذف مالك الشركة؛ انقل الملكية عبر إجراء إداري مخصص"}
     assert client.delete(f"{b}/members/{admin}", headers=h["admin_a"]).json() == {"detail": "لا يمكنك إزالة عضويتك بنفسك"}
     assert client.patch(f"{b}/members/{owner}/status", json={"is_active": False}, headers=h["owner_a"]).json() == {"detail": "لا يمكنك تعطيل حسابك بنفسك"}
-    assert client.patch(f"{b}/members/999999/status", json={"is_active": False}, headers=h["owner_a"]).json() == {"detail": "المستخدم غير موجود"}
+    assert client.patch(f"{b}/members/999999/status", json={"is_active": False}, headers=h["owner_a"]).json() == {"detail": "العضو غير موجود في هذه الشركة"}
     assert client.patch(f"{b}/members/{uid_of(Session, 'owner_b')}/status", json={"is_active": False}, headers=h["owner_a"]).json() == {"detail": "العضو غير موجود في هذه الشركة"}
     assert state(Session, a) == before
     # owner may grant / alter / remove admin

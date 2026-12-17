@@ -16,7 +16,7 @@ import jwt
 from jwt import InvalidTokenError
 from app.config import settings, validate_production_settings
 from app.db import Base, engine, get_db, SessionLocal
-from app.models import User, Company, Membership, Department, Agent, Task, AuditLog, Customer, Project, Product, FinanceEntry, KnowledgeDocument, AutomationRule, AgentExecution, TaskComment, Notification, AICEOPlanApproval, RevokedToken, PasswordResetToken, SoftwareProject, SoftwareTask, SoftwareTaskRun, SoftwareTaskRunEvent, SoftwareRepairAttempt, SoftwareRepairCycleReport, AuthSession
+from app.models import User, Company, Membership, Department, Agent, Task, AuditLog, Customer, Project, Product, FinanceEntry, KnowledgeDocument, AutomationRule, AgentExecution, TaskComment, Notification, AICEOPlanApproval, RevokedToken, PasswordResetToken, MembershipInvitation, SoftwareProject, SoftwareTask, SoftwareTaskRun, SoftwareTaskRunEvent, SoftwareRepairAttempt, SoftwareRepairCycleReport, AuthSession
 from app.security import hash_password, verify_password, make_token
 from app.finance_utils import finance_totals_by_currency
 from app.auth_rate_limit import LoginRateLimiter
@@ -27,7 +27,7 @@ from app.security_headers import SecurityHeadersMiddleware
 from app.mfa import (MFAConfigurationError, generate_totp_secret, encrypt_totp_secret, decrypt_totp_secret, provisioning_uri, verify_totp)
 from app.iam import authorize, effective_permissions
 from app.problem import install_problem_handling
-from app.enterprise_core import TenantContext, build_company_permission
+from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
 from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
@@ -210,6 +210,14 @@ class RolePatch(BaseModel):
 class MemberStatusPatch(BaseModel):
     is_active: bool
 
+class InvitationIn(BaseModel):
+    email: EmailStr
+    role: Literal["admin", "manager", "operator", "viewer"] = "viewer"   # owner is never invitable (ownership only via transfer)
+    expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+class InvitationAcceptIn(BaseModel):
+    token: str = Field(min_length=32, max_length=200)
+
 class OwnershipTransferIn(BaseModel):
     target_user_id: int = Field(gt=0)
     confirm_company_name: str = Field(min_length=2, max_length=200)
@@ -298,6 +306,8 @@ def get_membership(company_id: int, user: User, db: Session):
     membership = db.query(Membership).filter_by(company_id=company_id, user_id=user.id).first()
     if not membership:
         raise HTTPException(404, "الشركة غير موجودة")
+    if membership.status != "active":   # 10d: suspended in THIS company -> fail closed
+        raise HTTPException(403, "ليست لديك الصلاحية المطلوبة")
     return membership
 
 def require_company(company_id: int, roles: tuple[str, ...], user: User, db: Session):
@@ -950,7 +960,7 @@ def logout(token: str = Depends(oauth), user: User = Depends(current_user), db: 
 def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     memberships = db.query(Membership, Company).join(Company, Company.id==Membership.company_id).filter(Membership.user_id==user.id).all()
     return {"id":user.id,"email":user.email,"full_name":user.full_name,"mfa_enabled":bool(user.mfa_enabled),
-            "companies":[{"id":m.company_id,"name":c.name,"role":m.role} for m,c in memberships]}
+            "companies":[{"id":m.company_id,"name":c.name,"role":m.role,"status":m.status} for m,c in memberships]}
 
 
 @app.get("/api/companies/{company_id}/iam/permissions")
@@ -1670,7 +1680,8 @@ def add_member(company_id:int,body:MemberIn,ctx:TenantContext=Depends(members_ma
 def list_members(company_id:int,ctx:TenantContext=Depends(members_read)):
     db=ctx.db
     rows=db.query(Membership,User).join(User,User.id==Membership.user_id).filter(Membership.company_id==company_id).all()
-    return [{"user_id":u.id,"email":u.email,"full_name":u.full_name,"role":m.role,"is_active":u.is_active} for m,u in rows]
+    # 10d: `is_active` = account active AND membership not suspended in THIS company; `status` is the per-company state.
+    return [{"user_id":u.id,"email":u.email,"full_name":u.full_name,"role":m.role,"is_active":bool(u.is_active) and m.status=="active","status":m.status} for m,u in rows]
 @app.patch("/api/companies/{company_id}/members/{user_id}")
 def change_role(company_id:int,user_id:int,body:RolePatch,ctx:TenantContext=Depends(members_manage)):
     user, db = ctx.user, ctx.db
@@ -1714,6 +1725,8 @@ def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
     target_membership = locked.get(target.id)
     if target_membership is None:
         raise HTTPException(400, "يجب أن يكون المستخدم عضوًا في الشركة قبل نقل الملكية")
+    if target_membership.status != "active":   # 10d: a suspended member cannot receive ownership (reactivate first)
+        raise HTTPException(404, "المستخدم المستهدف غير موجود أو غير نشط")
     if current_membership.role != "owner":
         raise HTTPException(403, "نقل الملكية متاح للمالك الحالي فقط")
     previous_role = current_membership.role
@@ -1739,28 +1752,128 @@ def transfer_company_ownership(company_id: int, body: OwnershipTransferIn,
 @app.patch("/api/companies/{company_id}/members/{user_id}/status")
 def change_member_status(company_id: int, user_id: int, body: MemberStatusPatch,
                          ctx: TenantContext = Depends(members_suspend)):
-    """Enable/disable an account globally; only the company owner may do this."""
+    """Suspend/reactivate a member inside THIS company only (increment 10d); only the company owner may do this.
+
+    Per-organization: `memberships.status` flips; `users.is_active`, `token_version`, sessions and the user's other
+    companies are untouched. Authorization reads the membership live (resolve_tenant / get_membership), so the
+    suspension is effective on the member's next request in this company.
+    """
     user, db = ctx.user, ctx.db
     if user.id == user_id:
         raise HTTPException(403, "لا يمكنك تعطيل حسابك بنفسك")
     _lock_company(db, company_id)
     membership = _lock_memberships(db, company_id, [user_id]).get(user_id)
-    target = db.query(User).filter(User.id == user_id).populate_existing().with_for_update().first()
-    if not target:
-        raise HTTPException(404, "المستخدم غير موجود")
     if not membership:
         raise HTTPException(404, "العضو غير موجود في هذه الشركة")
     if membership.role == "owner":
         raise HTTPException(403, "لا يمكن تعطيل مالك الشركة من خلال إدارة الأعضاء")
-    if target.is_active != body.is_active:
-        target.is_active = body.is_active
-        # Invalidate all access tokens, including tokens issued before reactivation.
-        target.token_version = int(target.token_version or 0) + 1
-        audit(db, company_id, user.id, "member.status_changed", "user", target.id,
-              {"is_active": body.is_active, "token_version": target.token_version})
+    new_status = "active" if body.is_active else "suspended"
+    if membership.status != new_status:
+        previous = membership.status
+        membership.status = new_status
+        details = {"previous_status": previous, "status": new_status, "target_role": membership.role}
+        audit(db, company_id, user.id, "member.status_changed", "user", user_id, {"is_active": body.is_active, **details})
+        append_audit_event(db, company_id, user.id, "member.reactivated" if body.is_active else "member.suspended",
+                           "user", user_id, details)
         db.commit()
-    return {"user_id": target.id, "is_active": target.is_active,
-            "message": "تم تحديث حالة الحساب وإبطال جلساته السابقة"}
+    return {"user_id": user_id, "is_active": membership.status == "active", "status": membership.status,
+            "message": "تم تحديث حالة العضو في هذه الشركة فقط"}
+
+
+# --- Increment 10e: invitations (replace consent-less attach). Token = 256-bit random, only its SHA-256 is stored. ---
+INVITATION_CONFLICT = "توجد دعوة معلّقة لهذا البريد بالفعل"
+INVITATION_NOT_FOUND = "الدعوة غير موجودة"
+INVITATION_INVALID = "الدعوة منتهية أو ملغاة أو مستخدمة"
+def _aware(dt):
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+def _invitation_json(i):
+    expired = i.status == "pending" and _aware(i.expires_at) <= datetime.now(timezone.utc)
+    return {"id": i.id, "email": i.email, "role": i.role, "status": "expired" if expired else i.status,
+            "invited_by": i.invited_by, "expires_at": _aware(i.expires_at).isoformat(), "created_at": _aware(i.created_at).isoformat()}
+
+@app.post("/api/companies/{company_id}/invitations", status_code=201)
+def create_invitation(company_id: int, body: InvitationIn, ctx: TenantContext = Depends(members_manage)):
+    user, db = ctx.user, ctx.db
+    if body.role == "admin":
+        ctx.require_audited("members.manage_admin", "منح صلاحية admin متاح لمالك الشركة فقط")
+    email = str(body.email).lower()
+    _lock_company(db, company_id)
+    if db.query(Membership).join(User, User.id == Membership.user_id).filter(Membership.company_id == company_id, func.lower(User.email) == email).first():
+        raise HTTPException(409, MEMBER_CONFLICT)
+    now = datetime.now(timezone.utc)
+    pending = db.query(MembershipInvitation).filter_by(company_id=company_id, email=email, status="pending").populate_existing().first()
+    if pending is not None:
+        if _aware(pending.expires_at) > now:
+            raise HTTPException(409, INVITATION_CONFLICT)
+        pending.status = "expired"; db.flush()
+    raw = secrets.token_urlsafe(32)
+    inv = MembershipInvitation(company_id=company_id, email=email, role=body.role, invited_by=user.id,
+                               token_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                               expires_at=now + timedelta(hours=body.expires_in_hours))
+    try:
+        with db.begin_nested():
+            db.add(inv); db.flush()
+    except IntegrityError:
+        db.rollback(); raise HTTPException(409, INVITATION_CONFLICT)
+    details = {"email": email, "role": body.role, "invitation_id": inv.id, "expires_at": _aware(inv.expires_at).isoformat()}
+    audit(db, company_id, user.id, "member.invited", "invitation", inv.id, details)
+    append_audit_event(db, company_id, user.id, "member.invited", "invitation", inv.id, details)
+    db.commit()
+    # No mailer exists: the raw token is returned ONCE to the inviter to hand over out-of-band; it is never stored or logged.
+    return {**_invitation_json(inv), "token": raw, "message": "تم إنشاء الدعوة. سلّم الرمز للمدعو عبر قناة آمنة؛ لن يظهر مرة أخرى."}
+
+@app.get("/api/companies/{company_id}/invitations")
+def list_invitations(company_id: int, ctx: TenantContext = Depends(members_read)):
+    rows = ctx.db.query(MembershipInvitation).filter_by(company_id=company_id, status="pending").order_by(MembershipInvitation.id).all()
+    return [_invitation_json(i) for i in rows]
+
+@app.delete("/api/companies/{company_id}/invitations/{invitation_id}")
+def revoke_invitation(company_id: int, invitation_id: int, ctx: TenantContext = Depends(members_manage)):
+    user, db = ctx.user, ctx.db
+    _lock_company(db, company_id)
+    inv = db.query(MembershipInvitation).filter_by(company_id=company_id, id=invitation_id).populate_existing().first()
+    if inv is None:
+        raise HTTPException(404, INVITATION_NOT_FOUND)
+    if inv.role == "admin":
+        ctx.require_audited("members.manage_admin", "إلغاء دعوة admin متاح لمالك الشركة فقط", {"invitation_id": invitation_id})
+    if inv.status != "pending":
+        raise HTTPException(409, INVITATION_INVALID)
+    inv.status = "revoked"; inv.revoked_at = datetime.now(timezone.utc)
+    details = {"email": inv.email, "role": inv.role, "invitation_id": inv.id}
+    audit(db, company_id, user.id, "member.invitation_revoked", "invitation", inv.id, details)
+    append_audit_event(db, company_id, user.id, "member.invitation_revoked", "invitation", inv.id, details)
+    db.commit()
+    return {"ok": True}
+
+@app.post("/api/invitations/accept")
+def accept_invitation(body: InvitationAcceptIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Accept an invitation as the authenticated user. The caller is not a member yet, so there is no tenant context:
+    the row is found by the token hash (256-bit secret, unique; RLS org unset = unrestricted, as for every login-adjacent
+    read), the e-mail must match the authenticated user (else the same 404 as an unknown token), and only THEN the session
+    is scoped (`set_rls_org`) to the invitation's company for the locked, single-use state change + membership insert."""
+    token_hash = hashlib.sha256(body.token.encode("utf-8")).hexdigest()
+    probe = db.query(MembershipInvitation).filter_by(token_hash=token_hash).first()
+    if probe is None or probe.email != str(user.email).lower():
+        raise HTTPException(404, INVITATION_NOT_FOUND)
+    company_id = probe.company_id
+    set_rls_org(db, company_id)
+    _lock_company(db, company_id)
+    inv = db.query(MembershipInvitation).filter_by(id=probe.id).populate_existing().with_for_update().first()   # single use under concurrency
+    if inv is None or inv.status != "pending" or _aware(inv.expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(410, INVITATION_INVALID)
+    if db.query(Membership).filter_by(company_id=company_id, user_id=user.id).first():
+        raise HTTPException(409, MEMBER_CONFLICT)
+    try:
+        with db.begin_nested():
+            db.add(Membership(user_id=user.id, company_id=company_id, role=inv.role)); db.flush()
+    except IntegrityError:
+        db.rollback(); raise HTTPException(409, MEMBER_CONFLICT)
+    inv.status = "accepted"; inv.accepted_at = datetime.now(timezone.utc); inv.accepted_user_id = user.id
+    details = {"invitation_id": inv.id, "role": inv.role, "invited_by": inv.invited_by}
+    audit(db, company_id, user.id, "member.invitation_accepted", "user", user.id, details)
+    append_audit_event(db, company_id, user.id, "member.invitation_accepted", "user", user.id, details)
+    db.commit()
+    return {"company_id": company_id, "role": inv.role, "status": "accepted"}
 
 
 @app.post("/api/companies/{company_id}/planning/generate")

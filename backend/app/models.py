@@ -49,6 +49,27 @@ class Membership(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
     role: Mapped[str] = mapped_column(String(30), default="viewer")
+    # Increment 10d: per-organization suspension (migration 0038). A suspended member is denied every resource of THIS company only.
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", nullable=False)
+
+
+class MembershipInvitation(Base):
+    """Increment 10e (migration 0039): pending/accepted/revoked/expired invitation to join one company. Only the SHA-256 of the token is stored."""
+    __tablename__ = "membership_invitations"
+    __table_args__ = (Index("uq_membership_invitations_pending", "company_id", "email", unique=True,
+                            sqlite_where=text("status = 'pending'"), postgresql_where=text("status = 'pending'")),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    role: Mapped[str] = mapped_column(String(30))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)   # pending|accepted|revoked|expired
+    invited_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 class Department(Base):
     __tablename__ = "departments"
