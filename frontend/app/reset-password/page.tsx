@@ -1,10 +1,63 @@
 "use client";
-import {FormEvent, useEffect, useState} from "react";
-const API=process.env.NEXT_PUBLIC_API_URL||"http://127.0.0.1:8000";
-export default function ResetPasswordPage(){
- const [resetToken,setResetToken]=useState("");
- const [password,setPassword]=useState("");const [confirm,setConfirm]=useState("");const [busy,setBusy]=useState(false);const [message,setMessage]=useState("");const [error,setError]=useState("");
- useEffect(()=>{setResetToken(new URLSearchParams(window.location.search).get("token")||"");},[]);
- async function submit(e:FormEvent){e.preventDefault();setError("");setMessage("");if(password!==confirm){setError("كلمتا المرور غير متطابقتين.");return;}if(password.length<12){setError("يجب ألا تقل كلمة المرور عن 12 حرفًا.");return;}const token=resetToken;if(!token){setError("رابط الاستعادة لا يحتوي على رمز صالح. اطلب رابطًا جديدًا.");return;}setBusy(true);try{const r=await fetch(`${API}/api/auth/password-reset/confirm`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token,new_password:password})});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.detail||"تعذر تغيير كلمة المرور");setMessage("تم تغيير كلمة المرور. يمكنك الآن العودة إلى صفحة تسجيل الدخول.");setPassword("");setConfirm("");}catch(e){setError(e instanceof Error?e.message:"تعذر تغيير كلمة المرور");}finally{setBusy(false);}}
- return <main className="reset-page" dir="rtl"><header><div><p className="eyebrow">AI BUSINESS OS</p><h1>إعادة تعيين كلمة المرور</h1><p className="muted">اختر كلمة مرور جديدة لحسابك.</p></div></header><section className="card reset-card"><form onSubmit={submit}><label>كلمة المرور الجديدة<input type="password" autoComplete="new-password" minLength={12} maxLength={256} required value={password} onChange={e=>setPassword(e.target.value)} /></label><label>تأكيد كلمة المرور<input type="password" autoComplete="new-password" minLength={12} maxLength={256} required value={confirm} onChange={e=>setConfirm(e.target.value)} /></label><p className="muted">الحد الأدنى 12 حرفًا. رابط الاستعادة صالح لمدة 30 دقيقة ولمرة واحدة.</p><button disabled={busy}>{busy?"جارٍ التحديث…":"تغيير كلمة المرور"}</button><a className="back-link" href="/">العودة إلى تسجيل الدخول</a></form>{message&&<p className="success" role="status">{message}</p>}{error&&<p className="error" role="alert">{error}</p>}</section></main>
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { AuthAlert } from "../_auth/SignIn";
+import { AuthLayout } from "../_auth/AuthLayout";
+import { Button } from "../_design-system/components/Button";
+import { Icon } from "../_design-system/components/Icon";
+import { Input } from "../_design-system/components/Field";
+import { MIN_PASSWORD, classifyAuthFailure, resetTokenFromSearch, validateNewPassword } from "../enterprise/_lib/auth-logic";
+import type { AuthFailure } from "../enterprise/_lib/auth-logic";
+import { SessionProvider, useSession } from "../enterprise/_lib/session";
+
+const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
+function ResetForm() {
+  const { t } = useSession();
+  const [resetToken, setResetToken] = useState("");
+  const [password, setPassword] = useState(""); const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false); const [done, setDone] = useState(false);
+  const [failure, setFailure] = useState<AuthFailure | null>(null);
+  const [local, setLocal] = useState("");
+  useEffect(() => { setResetToken(resetTokenFromSearch(window.location.search)); }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault(); if (busy) return;
+    setFailure(null); setLocal("");
+    const problem = validateNewPassword(password, confirm);
+    if (problem) { setLocal(t(problem === "mismatch" ? "auth_pwMismatch" : "auth_pwShort", { n: MIN_PASSWORD })); return; }
+    if (!resetToken) { setLocal(t("auth_noToken")); return; }
+    setBusy(true);
+    try {
+      let r: Response;
+      try { r = await fetch(`${API}/api/auth/password-reset/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: resetToken, new_password: password }) }); }
+      catch { setFailure(classifyAuthFailure(0, null)); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setFailure(classifyAuthFailure(r.status, d)); return; }
+      setDone(true); setPassword(""); setConfirm("");
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <AuthLayout>
+      <form onSubmit={submit} className="sgn-form" aria-labelledby="sgn-title">
+        <h1 id="sgn-title">{t("auth_newTitle")}</h1>
+        <p className="sgn-sub">{t("auth_newSub")}</p>
+        {done && <div className="sgn-ok" role="status"><Icon name="check" size={18} /><p>{t("auth_pwDone")}</p></div>}
+        {local && <div className="sgn-alert" role="alert"><Icon name="alert" size={18} /><div><strong>{local}</strong></div></div>}
+        {failure && <AuthAlert failure={failure} />}
+        {!done && <>
+          <Input label={t("auth_newPassword")} type="password" autoComplete="new-password" dir="ltr" minLength={MIN_PASSWORD} maxLength={256} required value={password} onChange={(e) => setPassword(e.target.value)} hint={t("auth_pwRule", { n: MIN_PASSWORD })} />
+          <Input label={t("auth_confirmPassword")} type="password" autoComplete="new-password" dir="ltr" minLength={MIN_PASSWORD} maxLength={256} required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+          <Button variant="primary" type="submit" loading={busy} className="sgn-submit">{busy ? t("auth_updating") : t("auth_changePassword")}</Button>
+        </>}
+        <div className="sgn-links"><Link className="sgn-link" href="/">{t("auth_backToLogin")}</Link></div>
+      </form>
+    </AuthLayout>
+  );
+}
+
+export default function ResetPasswordPage() {
+  return <SessionProvider><ResetForm /></SessionProvider>;
 }

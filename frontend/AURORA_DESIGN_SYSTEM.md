@@ -305,3 +305,60 @@ Supporting code: `_lib/business-logic.ts` (pure, tested: role gating lists, grou
 - Software: server caps (100 projects, 200 tasks per project, 50 runs); no pagination UI for runs; repair-attempt and quality-metric endpoints have no UI (none before).
 - The shell remounts when moving between `/enterprise/*` and the business pages (separate layouts), refetching `/api/me`.
 - Verified in Chrome on Windows only (desktop 1440x900 and mobile 390x844, ar RTL and en LTR, owner and manager); no horizontal overflow, correct `lang`/`dir`, no console errors, drawers trap focus and close with Esc.
+
+## 14. Checkpoint 4: sign-in, password reset and the classic operations workspace
+
+`/` and `/reset-password` (the last classic pages, one 39 KB monolith plus `business-modules.tsx` and `agent-console.tsx`) now use the design system. Routes, permission gating and every endpoint/request body are unchanged. `business-modules.tsx` and `agent-console.tsx` were imported only by `app/page.tsx`; they were replaced by typed panels and deleted.
+
+### Structure
+
+- **Logged out: `/` is a dedicated sign-in screen outside the shell** (`app/_auth/`). A brand panel (identity, three real product facts) beside the form; language toggle (ar/en) at the top; password show/hide; optional two-factor code; "forgot password" switches the same card to the reset request. Failures are classified (`auth-logic.ts`): 401 credentials, 429 rate limit, 5xx, network, no company, 422/400, with the status and the problem `correlation_id` when present; validation arrays are never shown raw. `/reset-password` uses the same frame (`AuthLayout`). Classes use the `sgn-` prefix because `globals.css` still defines the old `.auth-*` rules.
+- **How `/` switches between sign-in and the workspace:** `app/page.tsx` renders `EnterpriseFrame` with a new optional `anonFallback` prop. With no session the frame shows the sign-in (no chrome); a token that expires while using the workspace (401) shows it too; signing in remounts the frame (`key`), which reads the same `abos_*` keys. `enterprise/_shell/EnterpriseFrame.tsx` is otherwise unchanged and the other routes are unaffected.
+- **Logged in: "Operations desk" (`app/_ops/`)**, a new sidebar entry (`nav_ops`, `/`, `tasks.read`). Four sections as tabs; the old anchors (`#tasks`, `#ceo`, `#agents`, `#business-modules`) still select the matching tab.
+  - **Tasks = legacy task workbench.** Company snapshot strip (the numbers the old dashboard showed, plus rejected, which the API already returned), status chips with server counts where the dashboard has them (all/pending/approved/rejected), server search, a dense selectable list, paging by 50, CSV of the current page, execution-history drawer. Selecting tasks raises a sticky bulk bar grouped by intent: *Move* (start), *Preview* (routing, internal actions, lifecycle; they change nothing and open in a dialog), *Execute* (internal reports, explicit ACTION directives, run by type, AI outputs; role gated, confirm dialogs carry the old confirm text), *Export* (ZIP). A "ACTION directive format" help dialog replaces the paragraph that sat above the list. Task drawer: description, people, saved outputs/comments, Markdown download, approve/reject (same rule as before) and "approve completion after review".
+  - **Planning and AI CEO** (distinct panels): a goal composer (owner/admin/manager) listing the created tasks and the plan source, and the read-only briefing as a report (figures, numbered priorities, safety line).
+  - **Agents:** run form (owner/admin/manager/operator), roster with enabled state and allowed tools (data `GET /agents` already returned), latest executions with created tasks.
+  - **Company records:** the nine modules of the old panel as a rail, generic table (plus expandable raw JSON), create drawer with the old bodies (`buildRecordBody`), link to the dedicated page for customers/projects/products/finance.
+- Pure logic: `_lib/legacy-ops-logic.ts`, `_lib/auth-logic.ts`; strings: `_lib/i18n-ops.ts` (`auth_*`, `ops_*`, ar + en, parity and "every key used exists" tests); `ApiClient.postBlob` for the ZIP download.
+
+### Action / API inventory (before = classic `page.tsx`, after = this checkpoint)
+
+| Area | Action | Endpoint | Gate (UI mirror, backend decides) | Before | After |
+|---|---|---|---|---|---|
+| Auth | login (form-encoded `username`, `password`; `mfa_code` only if typed) then `GET /api/me`, then keys `abos_token/abos_company/abos_role` | `POST /api/auth/login` | public | yes | yes (same keys, same body; optional MFA field is additive) |
+| Auth | logout | `POST /api/auth/logout` | session | yes | yes (shell user menu / palette) |
+| Auth | reset request `{email}` / confirm `{token,new_password}` | `POST /api/auth/password-reset/request|confirm` | public | yes | yes |
+| Header | dashboard numbers | `GET .../dashboard` | `tasks.read` | yes | yes |
+| Tasks | list `limit=50&offset&status&search` | `GET .../tasks` | `tasks.read` | yes | yes |
+| Tasks | create `{title,description,priority:"medium"}` | `POST .../tasks` | not viewer | yes | yes (drawer) |
+| Tasks | approve / reject | `POST .../tasks/{id}/approve|reject` | pending, reviewer role, not own unless owner | row | drawer |
+| Tasks | start selected | `POST .../tasks/start-bulk` | any | yes | yes |
+| Tasks | preview routing / internal actions / lifecycle summary | `POST .../tasks/preview-routing|preview-internal-actions|lifecycle-summary` | any | window.alert | dialog |
+| Tasks | run internal reports / explicit actions / by type / AI outputs | `POST .../tasks/run-internal-reports|run-internal-actions|execute-bulk` (batches of 20 for "by type") | owner/admin/manager/operator | yes | yes |
+| Tasks | export ZIP | `POST .../tasks/export-bulk` | any | yes | yes (`postBlob`) |
+| Tasks | execution history (`limit=100`), outputs `GET .../tasks/{id}/comments`, complete after review | `GET .../tasks/execution-history`, `POST .../tasks/{id}/complete-after-review` | run roles for completion | yes | yes |
+| AI | plan `{goal}` / CEO briefing | `POST .../planning/generate`, `GET .../ai-ceo/briefing` | owner/admin/manager for planning | yes | yes |
+| Agents | roster, executions `limit=20`, run `{goal}` | `GET .../agents`, `GET .../agent-executions`, `POST .../agents/{id}/run` | run roles | yes | yes |
+| Records | list (paged 50 for customers/projects/products/finance) and create | `GET/POST .../{customers,projects,products,finance,knowledge,automations}`, `GET .../{agent-executions,notifications,audit}` | create: finance owner/admin; projects/products/automations owner/admin/manager; customers/knowledge plus operator | yes | yes |
+
+Every endpoint above exists in `backend/app/api.py` (checked); none of the old calls fails by design.
+
+### Behaviour changes (all minimal)
+
+1. Logged-in requests go through the same-origin `/backend-proxy` (as `/enterprise` and checkpoint 3). Login and reset requests still go straight to `NEXT_PUBLIC_API_URL`, as before.
+2. Role and user id come from `/api/me` (not the cached `abos_role`); the company is chosen with the shell's selector, which writes the same two keys.
+3. `window.alert` previews became a dialog with structured rows; `window.confirm` became ConfirmDialog with the same text. "Generate AI outputs" had no confirm and still has none.
+4. **Bug fix:** the old "run explicit internal actions" pre-check upper-cased the task text but compared it with lower-case terms (`ACTION: create_customer`), so it could never match and always answered "no ACTION directive found". Both sides are now upper-cased; the backend still validates every directive.
+5. Status chips apply immediately (search still applies on submit); approve/reject moved from the row into the drawer; selection is cleared on filter/page change and pruned to rows still on screen.
+6. Outputs/comments load when the drawer opens (was a button); the CEO briefing and the first records list load when their tab opens (were buttons).
+7. Additive: optional two-factor field on sign-in (the backend already accepted `mfa_code`; accounts with MFA could not sign in at all before), `tasks_rejected` in the snapshot, agent roster/tools, raw-JSON expander and dedicated-page link in Records.
+8. The reset-request confirmation text is the localised dictionary string instead of the server's `message`. `/reset-password` is wrapped in `SessionProvider` (reads language; calls `/api/me` only if a token already exists).
+9. A sidebar item "Operations desk" (`/`) was added; the footer note no longer prints a hard-coded version number.
+
+### Known limitations
+
+- Dev DB: Docker was not running during this checkpoint, so verification used a throw-away PostgreSQL 18 cluster created in the scratch folder and seeded only through the real API.
+- The task list is paged by the server (50) and the status counts come from `/dashboard` (only pending/approved/rejected/total exist there); no counts for in-progress/completed.
+- Records tables are generic (field fallbacks of the old panel); notifications/audit/agent-executions are read-only; no edit/delete there (none before).
+- Backend proposals (not implemented): a per-status count in the dashboard (`tasks_in_progress`, `tasks_completed`); a structured result for `lifecycle-summary` text fields; `Retry-After` exposed in CORS so the rate-limit message can show a countdown; a single preview endpoint response shared by routing/internal actions.
+- Verified in Chrome on Windows only (desktop 1440x900 and mobile 390x844, ar RTL and en LTR; logged out, owner, manager).

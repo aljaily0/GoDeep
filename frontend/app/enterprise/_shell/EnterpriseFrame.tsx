@@ -21,7 +21,7 @@ import { CommandBar } from "./CommandBar";
 
 const SIDEBAR_KEY = "au_sidebar_collapsed";
 
-function Shell({ children }: { children: React.ReactNode }) {
+function Shell({ children, anonFallback }: { children: React.ReactNode; anonFallback?: React.ReactNode }) {
   const s = useSession();
   const { t, lang } = s;
   const path = usePathname() || "";
@@ -94,6 +94,12 @@ function Shell({ children }: { children: React.ReactNode }) {
     return [...nav, ...orgs, ...actions];
   }, [groups, ready, s.orgs, s.orgId, lang, path]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // "/" supplies its own full-screen sign-in instead of the "log in from the main app" panel; no chrome while the session is checked.
+  if (anonFallback) {
+    if (s.phase === "anon") return <>{anonFallback}</>;
+    if (s.phase === "loading") return <div className="aurora au-boot" dir={dir} lang={lang}><Loading /></div>;
+  }
+
   let content: React.ReactNode = children;
   if (s.phase === "loading") content = <Loading />;
   else if (s.phase === "anon") content = (
@@ -126,6 +132,6 @@ function Toasts({ children }: { children: React.ReactNode }) {
 }
 
 /** The AURORA shell (session, sidebar, header, palette, toasts). Used by /enterprise/* and by the business pages (/customers, /projects, ...). */
-export function EnterpriseFrame({ children }: { children: React.ReactNode }) {
-  return <SessionProvider apiBase={process.env.NEXT_PUBLIC_ENTERPRISE_API_BASE || undefined}><Toasts><Shell>{children}</Shell></Toasts></SessionProvider>;
+export function EnterpriseFrame({ children, anonFallback }: { children: React.ReactNode; anonFallback?: React.ReactNode }) {
+  return <SessionProvider apiBase={process.env.NEXT_PUBLIC_ENTERPRISE_API_BASE || undefined}><Toasts><Shell anonFallback={anonFallback}>{children}</Shell></Toasts></SessionProvider>;
 }

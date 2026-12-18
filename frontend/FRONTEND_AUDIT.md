@@ -48,9 +48,9 @@ Scope: `frontend/` as found on branch `feature/aurora-enterprise`, before the AU
 
 ## 5. Components requiring refactoring (not done now)
 
-- Classic `page.tsx` / `business-page.tsx` / `business-modules.tsx` / `agent-console.tsx`: split, type, adopt the client and design system. Out of scope for this checkpoint ("no mass migration").
+- Classic `page.tsx` / `business-page.tsx` / `business-modules.tsx` / `agent-console.tsx`: split, type, adopt the client and design system. Out of scope for this checkpoint ("no mass migration"). **Update (UI checkpoint 4):** done for `/` and `/reset-password`; `business-page.tsx`, `business-modules.tsx` and `agent-console.tsx` no longer exist (see AURORA_DESIGN_SYSTEM.md section 14).
 - Enterprise sub-pages use global classes (`.card`, `button`, `.ent-*`). They are re-skinned dark by a compatibility layer in `aurora.css` and should be moved to the design-system components one centre at a time.
-- Hand-written Arabic strings in the classic app should move to the dictionary.
+- Hand-written Arabic strings in the classic app should move to the dictionary. (Done for `/` and `/reset-password` in checkpoint 4: `auth_*` and `ops_*` keys.)
 
 ## 6. Missing design infrastructure (at audit time)
 
@@ -100,3 +100,5 @@ Used by the new shell and Command Center: see the integration table in the final
 - **Performance**: external Google Fonts `@import` blocks first paint on slow or offline networks; entire enterprise area is client-rendered (`"use client"`), so first paint is the loading state; no code-splitting beyond Next's per-route chunks.
 - **RTL**: Arabic default with enterprise ar/en toggle; classic pages RTL only.
 - **Tests (before)**: one file, `api-client.test.ts` (9 tests; client, query, idempotency, `fetchAllPages`, `can`). No component or layout tests; vitest environment is `node` and no jsdom/testing-library exists in `node_modules`, so only pure logic is unit-testable.
+
+> Status note (checkpoint 4): this audit describes the state before the migration. `/` (sign-in + operations desk) and `/reset-password` now use the AURORA design system; no classic light-theme page remains except the global `globals.css` that the root layout still loads.

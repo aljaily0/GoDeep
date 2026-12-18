@@ -28,6 +28,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "overview", labelKey: "nav_overview", href: "/enterprise", icon: "dashboard", perm: null, status: "live", exact: true },
   ] },
   { id: "operations", labelKey: "grp_operations", icon: "tasks", items: [
+    { id: "ops", labelKey: "nav_ops", href: "/", icon: "list", perm: "tasks.read", status: "live", exact: true },
     { id: "tasks", labelKey: "nav_tasks", href: "/enterprise/tasks", icon: "tasks", perm: "tasks.read", status: "live" },
     { id: "approvals", labelKey: "nav_approvals", href: "/enterprise/approvals", icon: "approvals", perm: "tasks.read", status: "live" },
   ] },

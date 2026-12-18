@@ -58,6 +58,8 @@ export interface ApiClient {
   /** Added for the classic business endpoints (/api/companies/...), which update with PATCH and remove with DELETE. */
   patch<T>(path: string, o?: RequestOptions): Promise<T>;
   del<T>(path: string, o?: RequestOptions): Promise<T>;
+  /** POST whose successful answer is a file (the classic ZIP export); errors are parsed exactly like the JSON calls. */
+  postBlob(path: string, o?: RequestOptions): Promise<Blob>;
 }
 
 async function toProblem(res: Response): Promise<ApiProblemError> {
@@ -80,7 +82,7 @@ export function createApiClient(opts: ClientOptions): ApiClient {
   const base = (opts.baseUrl ?? DEFAULT_API_BASE).replace(/\/$/, "");
   const f = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
 
-  async function request<T>(method: string, path: string, o: RequestOptions & { idempotent?: boolean } = {}): Promise<T> {
+  async function request<T>(method: string, path: string, o: RequestOptions & { idempotent?: boolean; as?: "json" | "blob" } = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json, application/problem+json" };
     const token = opts.getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -101,6 +103,7 @@ export function createApiClient(opts: ClientOptions): ApiClient {
       throw err;
     }
     if (res.status === 204) return undefined as T;
+    if (o.as === "blob") return (await res.blob()) as unknown as T;
     return (await res.json()) as T;
   }
 
@@ -109,6 +112,7 @@ export function createApiClient(opts: ClientOptions): ApiClient {
     post: (p, o) => request("POST", p, o),
     patch: (p, o) => request("PATCH", p, o),
     del: (p, o) => request("DELETE", p, o),
+    postBlob: (p, o) => request<Blob>("POST", p, { ...o, as: "blob" }),
   };
 }
 
