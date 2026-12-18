@@ -60,6 +60,10 @@ def record_agent_execution(status: str, code: str | None, duration_seconds: floa
 KILL_SWITCH_CHANGES = Counter("aurora_kill_switch_changes_total",
                               "Kill-switch state changes made through the admin API", ("scope", "state"))
 
+# ---- deprecated legacy routes ------------------------------------------------------------------------------------
+LEGACY_AGENT_RUN_CALLS = Counter("aurora_legacy_agent_run_calls_total",
+                                 "Calls to the deprecated ungoverned POST /api/companies/{id}/agents/{id}/run route")
+
 # ---- RLS startup check -------------------------------------------------------------------------------------------
 RLS_CHECK_OK = Gauge("aurora_rls_check_ok", "1 when the last RLS role/policy check found no problem, else 0")
 RLS_CHECK_LAST_RUN = Gauge("aurora_rls_check_last_run_timestamp_seconds",

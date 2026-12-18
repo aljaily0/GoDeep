@@ -33,6 +33,7 @@ from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
 from app.kill_switch_api import create_kill_switch_router
 from app.metrics import register_db_gauges
+from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ register_db_gauges()   # outbox backlog + kill-switch gauges, computed at scrape
 validate_production_settings()
 app = FastAPI(title=settings.app_name, version="2.53.0")
 app.add_middleware(PrometheusMiddleware)
+install_legacy_agent_run_deprecation(app)
 
 login_rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=60)
 reset_rate_limiter = LoginRateLimiter(max_attempts=3, window_seconds=900)
@@ -1615,9 +1617,10 @@ def ai_ceo_agent_execution_history(
     }
 
 
-@app.post("/api/companies/{company_id}/agents/{agent_id}/run")
+@app.post("/api/companies/{company_id}/agents/{agent_id}/run", deprecated=True)
 def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = Depends(tasks_update)):
     user, db = ctx.user, ctx.db
+    record_legacy_agent_run_call(company_id, user.id, agent_id)   # deprecation: WARNING log + bounded counter
     # Migration backlog: this endpoint runs agents outside the governed aurora kernel (use /api/v1/.../agent-executions).
     legacy_on = settings.allow_legacy_agent_run if settings.allow_legacy_agent_run is not None else settings.environment.strip().lower() not in {"production","prod"}
     if not legacy_on:
