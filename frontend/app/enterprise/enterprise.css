@@ -4,3 +4,14 @@
  * Only rules that are specific to enterprise sub-pages and not covered there remain.
  */
 button:disabled[title] { cursor: not-allowed; }
+
+/* Members & invitations centre (mb-*) */
+.mb-section { margin-block-end: var(--au-space-4); }
+.mb-note { margin-block-start: var(--au-space-3); display: flex; gap: 6px; align-items: center; }
+.mb-form { max-width: 640px; }
+.mb-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--au-space-3); }
+.mb-secret { font-family: var(--au-font-mono); font-size: var(--au-fs-xs); word-break: break-all; resize: none; }
+.mb-ack { display: flex; gap: 10px; align-items: flex-start; font-size: var(--au-fs-sm); cursor: pointer; }
+.mb-ack input { margin-block-start: 3px; width: 18px; height: 18px; accent-color: var(--au-cyan); flex: none; }
+.mb-accept { max-width: 560px; margin: 8vh auto 0; }
+@media (max-width: 600px) { .mb-row { grid-template-columns: minmax(0, 1fr); } .mb-accept { margin-top: 3vh; } }

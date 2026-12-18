@@ -1,4 +1,5 @@
 import { BZ_AR, BZ_EN } from "./i18n-business";
+import { MB_AR, MB_EN } from "./i18n-members";
 import { OPS_AR, OPS_EN } from "./i18n-ops";
 
 export type Lang = "ar" | "en";
@@ -919,7 +920,7 @@ const en: Dict = {
   tk_noDue: "No due date",
 };
 
-export const DICTS: Record<Lang, Dict> = { ar: { ...ar, ...BZ_AR, ...OPS_AR }, en: { ...en, ...BZ_EN, ...OPS_EN } };
+export const DICTS: Record<Lang, Dict> = { ar: { ...ar, ...BZ_AR, ...OPS_AR, ...MB_AR }, en: { ...en, ...BZ_EN, ...OPS_EN, ...MB_EN } };
 
 export function translate(lang: Lang, key: string, params?: Record<string, string | number>): string {
   let s = DICTS[lang][key] ?? DICTS.ar[key] ?? key;

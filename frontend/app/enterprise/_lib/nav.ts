@@ -43,6 +43,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "models", labelKey: "nav_models", href: U("models"), icon: "model", perm: null, status: "unavailable" },
   ] },
   { id: "security", labelKey: "grp_security", icon: "shield", items: [
+    { id: "members", labelKey: "nav_members", href: "/enterprise/members", icon: "users", perm: "members.read", status: "live" },
     { id: "audit", labelKey: "nav_audit", href: "/enterprise/audit", icon: "audit", perm: "audit.read", status: "live" },
     { id: "soc", labelKey: "nav_soc", href: U("soc"), icon: "shield", perm: null, status: "unavailable" },
     { id: "noc", labelKey: "nav_noc", href: U("noc"), icon: "network", perm: null, status: "unavailable" },

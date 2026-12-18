@@ -384,7 +384,7 @@ a.au-metric:active { background: var(--au-bg-1); }
 
 /* ---------- toasts ---------- */
 .au-toasts { position: fixed; inset-block-end: var(--au-space-4); inset-inline-end: var(--au-space-4); z-index: 97; display: flex; flex-direction: column; gap: var(--au-space-2); width: min(380px, calc(100vw - 32px)); pointer-events: none; }
-.au-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--au-radius-md); background: var(--au-bg-2); border: 1px solid var(--au-border-strong); box-shadow: var(--au-shadow-pop); font-size: var(--au-fs-sm); animation: au-toast-in var(--au-dur-base) var(--au-ease); }
+.au-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--au-radius-md); background: var(--au-bg-2); border: 1px solid var(--au-border-strong); box-shadow: var(--au-shadow-pop); color: var(--au-text-1); font-size: var(--au-fs-sm); animation: au-toast-in var(--au-dur-base) var(--au-ease); }
 @keyframes au-toast-in { from { transform: translateY(8px); opacity: 0; } }
 .au-toast > svg { flex: none; margin-block-start: 2px; }
 .au-toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }

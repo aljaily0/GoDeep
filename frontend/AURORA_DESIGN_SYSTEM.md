@@ -394,3 +394,45 @@ Every endpoint above exists in `backend/app/api.py` (checked); none of the old c
 - The kill-switch dialog reads the reason as typed; the audit trail of changes is the backend's (this UI shows no kill-switch history).
 - The global kill switch is display-only (the endpoint offers no write for it).
 - Tests: vitest (env node) covers parsing/fail-closed logic, reason validation, body shape and enum mapping; the dialog, banners and layouts were checked in headless Chrome (Windows) against the local backend: owner and manager, desktop 1440x900 and mobile 390x844, ar RTL and en LTR (activate and deactivate round trip, empty-reason validation, no horizontal overflow, no console errors). The permission-error banner (failed `iam/permissions`) was not exercised in the browser.
+
+## 16. Checkpoint 6: members & invitations centre, invitation accept page, self-hosted font
+
+### Members centre (`/enterprise/members`, nav: Security & Infrastructure)
+Why a specialised centre: membership is a governance surface (who may act in this organisation), so it sits with Security, is gated by the backend permission list (`members.read`, fail closed) and keeps every consequential step behind an explicit dialog: three stacked panels instead of one generic table (members with role/status, the invite form, pending invitations). Nothing is mocked; every button calls a real endpoint.
+
+| UI action | Endpoint (existing) | Gate in the UI (backend still enforces) |
+|---|---|---|
+| Members list (role, active/suspended) | `GET /api/companies/{id}/members` | `members.read` |
+| Suspend / reactivate (ConfirmDialog) | `PATCH /api/companies/{id}/members/{user}/status` `{is_active}` | `members.suspend` (owner); not self, not the owner row |
+| Invite (email, role, validity 1-30 days) | `POST /api/companies/{id}/invitations` | `members.manage`; role `admin` only with `members.manage_admin`; `owner` is never offered |
+| Pending invitations | `GET /api/companies/{id}/invitations` | `members.read` |
+| Revoke (ConfirmDialog) | `DELETE /api/companies/{id}/invitations/{id}` | `members.manage` (+ `members.manage_admin` for admin invitations) |
+| Accept | `POST /api/invitations/accept` `{token}` | any signed-in user whose e-mail matches |
+
+- **One-time link.** There is no mailer; the create response carries the raw token once. It is shown in a dialog with the full acceptance link (`<origin>/invitations/accept#token=...`), copy buttons, and a warning that it will not be shown again and must be sent over a secure channel. Esc/backdrop/Close are inert until the user ticks "I copied the link", so an accidental click cannot destroy the only copy. The token is kept only in component state; it is not written to storage, logs or the URL query.
+- **Accept page (`/invitations/accept`).** The token is read from the URL **fragment** (never sent to any server), validated (32-200 chars, token_urlsafe alphabet) and removed from the address bar with `history.replaceState` immediately; afterwards it lives only in memory. Signed out: the full-screen sign-in is shown on the same page and, after signing in, the same page continues with the in-memory token. Signed in: one "Accept" button. Result states (ar/en): success (button opens the workspace for the new company), 404 unknown token or e-mail mismatch, 410 expired/revoked/used, 409 already a member, 401, 422, 5xx, network. No token in the link: explanatory message.
+
+### Self-hosted Arabic font
+The Google Fonts `@import` in `app/globals.css` is removed. IBM Plex Sans Arabic (Arabic + Latin in one file per weight) is served from `/fonts` via `app/_design-system/styles/fonts.css` (`@font-face`, `font-display: swap`; no unicode-range split because one file already holds both scripts). `--au-font-sans` keeps its system fallbacks. Weight 800 requests resolve to 700.
+
+- Licence: SIL Open Font License 1.1, `public/fonts/OFL.txt` (upstream `LICENSE.txt`, Copyright 2017 IBM Corp., Reserved Font Name "Plex"; line endings normalised to LF here: upstream SHA-256 `7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da`, stored file `37784b44044a4ffd9256702b7c0982c37e5c8887ba90c6dca0479aea93dc898d`).
+- Source: github.com/IBM/plex, tag `@ibm/plex-sans-arabic@1.1.0` (commit `e3bbb5c4aab541927866f09a146fc38b8c708662`), path `packages/plex-sans-arabic/fonts/complete/woff2/`, e.g. `https://raw.githubusercontent.com/IBM/plex/%40ibm/plex-sans-arabic%401.1.0/packages/plex-sans-arabic/fonts/complete/woff2/IBMPlexSansArabic-Regular.woff2`. The same bytes were downloaded from `master` and from the tag.
+
+| File | Weight | Bytes | SHA-256 |
+|---|---|---|---|
+| IBMPlexSansArabic-Regular.woff2 | 400 | 71,904 | 74112e1b7bf2e2c547989a4e947a60cba6cd1f9156e0065670134636e717199d |
+| IBMPlexSansArabic-Medium.woff2 | 500 | 75,936 | c72f6986f50ded745d06e71e508096209c52a55a6b3a81029954e33c52ba1dd2 |
+| IBMPlexSansArabic-SemiBold.woff2 | 600 | 76,408 | 869b2acd0a9660607a2025f0fe1c640110bf23d33417509328f07722922b8063 |
+| IBMPlexSansArabic-Bold.woff2 | 700 | 73,788 | db6650a05969c144ab5ab9bb6c3beca6ca4dbb3537bb5f2311c878dd293875b4 |
+
+Total 298,036 bytes (~291 KiB); browsers fetch only the weights a page uses (400/600/700 on the members page; 500 stayed unloaded). Verified in Chrome: `document.fonts` reports the faces loaded, `document.fonts.check` is true for Arabic and Latin text, no request to `fonts.googleapis.com` / `fonts.gstatic.com`. This supersedes the "no font was downloaded" caveats of section 4.
+
+### Also fixed
+- `.au-toast` had no text colour, so toasts (rendered outside `.aurora`) inherited the legacy dark ink and the message was unreadable on the dark card; it now sets `color: var(--au-text-1)`.
+
+### Limitations
+- The invitee must already have an account that can sign in (the sign-in requires membership in at least one company; the backend has no self-registration), and must use the invited e-mail.
+- A page reload or a single-sign-on redirect on the accept page drops the in-memory token by design; open the original link again.
+- No bulk actions, no member role change and no member removal in this centre (those endpoints exist but were out of scope); invitation e-mail delivery does not exist.
+- Members list is not paged (the backend returns the whole list).
+- Not tested: Safari/Firefox, clipboard permission denial (the fallback message is implemented but was not triggered).

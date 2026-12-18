@@ -18,7 +18,7 @@
   --au-space-6: 24px; --au-space-8: 32px; --au-space-10: 40px; --au-space-12: 48px; --au-space-16: 64px;
   /* radii */
   --au-radius-sm: 6px; --au-radius-md: 10px; --au-radius-lg: 14px; --au-radius-xl: 20px; --au-radius-pill: 999px;
-  /* typography: system stack only (no network font download; see AURORA_DESIGN_SYSTEM.md) */
+  /* typography: self-hosted IBM Plex Sans Arabic (@font-face in styles/fonts.css, files in /public/fonts) then system fallbacks */
   --au-font-sans: "IBM Plex Sans Arabic","Noto Sans Arabic","Segoe UI",Tahoma,Inter,system-ui,sans-serif;
   --au-font-mono: ui-monospace,"Cascadia Mono",Consolas,monospace;
   --au-fs-xs: .75rem; --au-fs-sm: .8125rem; --au-fs-base: .9375rem; --au-fs-md: 1rem; --au-fs-lg: 1.125rem;

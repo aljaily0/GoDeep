@@ -1,0 +1,10 @@
+/*
+ * Self-hosted IBM Plex Sans Arabic (SIL OFL 1.1) - Arabic + Latin glyphs in one file per weight, served from /fonts.
+ * Source, version, licence and SHA-256 of each file: frontend/AURORA_DESIGN_SYSTEM.md section 16.
+ * font-display: swap keeps text visible with the system fallbacks (see --au-font-sans) while a file loads.
+ * No unicode-range split: one woff2 already holds both scripts, so a split would only add requests.
+ */
+@font-face { font-family: "IBM Plex Sans Arabic"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/IBMPlexSansArabic-Regular.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans Arabic"; font-style: normal; font-weight: 500; font-display: swap; src: url("/fonts/IBMPlexSansArabic-Medium.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans Arabic"; font-style: normal; font-weight: 600; font-display: swap; src: url("/fonts/IBMPlexSansArabic-SemiBold.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans Arabic"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/IBMPlexSansArabic-Bold.woff2") format("woff2"); }
