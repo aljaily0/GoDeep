@@ -37,3 +37,10 @@ See `PHASE-5-GOVERNED-RELEASE.md`.
 Attestation verification port, fail-closed staged deploy gate with SoD and audited break-glass,
 rollback, secrets port and DR restore evidence, all in-process with fakes. Cosign/Vault/real
 deploy adapters are untested stubs. See `TRUST_DEPLOY_PHASE7.md`.
+
+## Phase 8 - Controlled Evolution (kernel part, in progress)
+Agent/prompt/workflow-only proposals, shadow -> canary -> promote with rollback, digest-bound
+human approval + TrustGate verdict, no autonomy/tool widening, protected-path guard at repo
+(CI check function) and runtime layers. The DB layer is a contract + in-memory fake only; real
+backend enforcement, CI wiring, real metrics/canary traffic and the human red-team review are
+NOT done. See `EVOLUTION_PHASE8.md`.
