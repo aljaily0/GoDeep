@@ -42,7 +42,7 @@ from app.enterprise_core import (
     CURRENT_POLICY_VERSION, TenantContext, append_audit_event, consume_approval,
     enqueue_outbox_event,
 )
-from app.kernel_stores import KernelStores, StoreConflictError
+from app.kernel_stores import KernelStores, StoreConflictError, read_global_kill, read_tenant_kill
 from app.metrics import record_tool_denial
 from app.models import KernelAgentExecution, Task, now_utc
 from app.problem import ProblemError, get_correlation_id
@@ -221,6 +221,7 @@ _BLOCK_MESSAGES = {
     "permissions_outside_manifest": "Requested permissions exceed the agent manifest",
     "agent_not_registered": "The agent has no registered manifest",
     "agent_version_mismatch": "The agent runtime version has no matching manifest",
+    "kill_switch_active": "A kill switch is active; agent runs are stopped",
     "agent_execution_refused": "The governed execution was refused",
 }
 
@@ -280,6 +281,23 @@ class AgentKernel:
         previous = self.memory_tenant_kill_active(organization_id)
         (gw.kill_tenant if on else gw.resume_tenant)(str(organization_id), str(actor), reason)
         return previous
+
+    def kill_switch_scope(self, db: Session, organization_id: int) -> str | None:
+        """'global' or 'tenant' when a kill switch stops this tenant's runs; None otherwise.
+
+        Run admission check: the ToolGateway only reads the switches when a tool is called, so without this a run
+        that calls no tool would complete while the switch is on. Persistent mode reads the rows on the caller's
+        RLS-scoped session (the same rows the admin API writes; the policy lets every tenant see the global row);
+        process-memory mode reads the tenant gateway's store. A read error propagates: the run never starts."""
+        org = str(organization_id)
+        if self.stores is not None:
+            if read_global_kill(db):
+                return "global"
+            return "tenant" if read_tenant_kill(db, org) else None
+        kill = self.tool_gateway(organization_id)._kill   # read-only peek, as memory_tenant_kill_active
+        if kill.is_global():
+            return "global"
+        return "tenant" if kill.is_tenant(org) else None
 
     def _guard(self, tenant: str) -> ExecutionGuard:
         """The tenant's single guard: per-task ledger + tenant-wide budget survive across runs (process lifetime)."""
@@ -437,6 +455,10 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
     pre = None
     if problem is not None and problem[0] == "agent_not_found":
         raise ProblemError(404, problem[0], problem[1])
+    if problem is None:
+        scope = kernel.kill_switch_scope(db, ctx.organization_id)
+        if scope is not None:
+            problem = ("kill_switch_active", f"{scope} kill switch active")
     row = KernelAgentExecution(
         organization_id=ctx.organization_id, task_id=task.id, agent_id=agent_id, status="running",
         requested_by_kind=principal.kind, requested_by_id=principal.id)

@@ -31,8 +31,12 @@ GET -> {"scope":"tenant","organization_id":7,"active":true,"global_active":false
 * `persistence`: `database` when the kernel has PostgreSQL stores (the default on PostgreSQL). With `AURORA_KERNEL_STORE=memory`
   the state lives only in the process-local gateway (`persistence: "process_memory"`, `global_active: null`); it is audited but
   NOT shared between workers/replicas. Do not rely on memory mode in production.
-* The ToolGateway enforces the switch; a running agent is stopped at its NEXT governed tool call (the switch does not abort an
-  in-flight pure-computation run).
+* Enforcement has two points. (1) Run admission (added after UI checkpoint 2): `execute_agent_on_task` reads the global and
+  tenant switch (`AgentKernel.kill_switch_scope`, on the RLS-scoped request session in database mode) BEFORE the run starts;
+  while either is on, the run is refused: execution row `blocked`, audit `agent.execution.refused` with code
+  `kill_switch_active`, HTTP 409 problem `kill_switch_active`, Idempotency-Key released (`tests/test_kill_switch_admission.py`).
+  Before this, a run that called no tool completed while the switch was on. (2) The ToolGateway: a run already in flight is
+  stopped at its NEXT governed tool call (the switch still does not abort an in-flight pure-computation run).
 
 ### Global kill switch: NOT exposed over HTTP (deliberate)
 `app/iam.py` has only per-organization roles; no platform-level (cross-tenant) permission exists. Inventing one (or letting an
