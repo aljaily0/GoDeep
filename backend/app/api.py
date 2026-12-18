@@ -1085,6 +1085,8 @@ def dashboard(company_id: int, ctx: TenantContext = Depends(tasks_read)):
         "tasks_pending": counts.get("pending", 0),
         "tasks_approved": counts.get("approved", 0),
         "tasks_rejected": counts.get("rejected", 0),
+        "tasks_in_progress": counts.get("in_progress", 0),
+        "tasks_completed": counts.get("completed", 0),
         "agents_total": db.query(func.count(Agent.id)).filter_by(company_id=company_id).scalar() or 0,
         "customers_total": db.query(func.count(Customer.id)).filter_by(company_id=company_id).scalar() or 0,
         "projects_total": db.query(func.count(Project.id)).filter_by(company_id=company_id).scalar() or 0,

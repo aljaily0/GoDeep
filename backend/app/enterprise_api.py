@@ -6,12 +6,12 @@ import re
 import uuid
 from typing import Callable
 
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,6 +25,14 @@ from app.models import EnterpriseApproval, EnterpriseAuditEvent, now_utc
 from app.problem import ProblemError
 
 _DIGEST = r"^sha256:[0-9a-f]{64}$"
+APPROVAL_STATUSES = ("pending", "granted", "rejected")   # values ever stored in enterprise_approvals.status
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    """Naive ISO timestamps are interpreted as UTC."""
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 class ApprovalRequestIn(BaseModel):
@@ -71,11 +79,33 @@ def create_router(current_user: Callable) -> APIRouter:
     # ---- audit ----
     @router.get("/audit-events")
     def list_audit_events(limit: int = Query(50, ge=1, le=200), cursor: str | None = None,
+                          action: str | None = Query(None, min_length=1, max_length=120,
+                                                     description="Exact action; a trailing '*' makes it a prefix match"),
+                          actor_user_id: int | None = Query(None, ge=1),
+                          target_type: str | None = Query(None, min_length=1, max_length=80),
+                          since: datetime | None = Query(None, description="ISO 8601, inclusive"),
+                          until: datetime | None = Query(None, description="ISO 8601, inclusive"),
                           ctx: TenantContext = Depends(require_permission("audit.read"))):
         after = decode_cursor(cursor)
+        since, until = _utc(since), _utc(until)
+        if since is not None and until is not None and since > until:
+            raise ProblemError(422, "invalid_time_range", "'since' must not be after 'until'")
         q = select(EnterpriseAuditEvent).where(EnterpriseAuditEvent.organization_id == ctx.organization_id)
         if after is not None:
             q = q.where(EnterpriseAuditEvent.seq < after)
+        if action is not None:
+            if action.endswith("*"):
+                q = q.where(EnterpriseAuditEvent.action.startswith(action[:-1], autoescape=True))
+            else:
+                q = q.where(EnterpriseAuditEvent.action == action)
+        if actor_user_id is not None:
+            q = q.where(EnterpriseAuditEvent.actor_user_id == actor_user_id)
+        if target_type is not None:
+            q = q.where(EnterpriseAuditEvent.target_type == target_type)
+        if since is not None:
+            q = q.where(EnterpriseAuditEvent.occurred_at >= since)
+        if until is not None:
+            q = q.where(EnterpriseAuditEvent.occurred_at <= until)
         rows = ctx.db.execute(q.order_by(EnterpriseAuditEvent.seq.desc()).limit(limit + 1)).scalars().all()
         page = rows[:limit]
         return {"items": [audit_json(r) for r in page],
@@ -127,15 +157,29 @@ def create_router(current_user: Callable) -> APIRouter:
 
     @router.get("/approvals")
     def list_approvals(limit: int = Query(50, ge=1, le=200), cursor: str | None = None,
+                       status: str | None = Query(None, pattern=r"^(pending|granted|rejected)$"),
                        ctx: TenantContext = Depends(require_permission("tasks.read"))):
         # Cursor is the created-order rank; ids are UUIDs, so page on (created_at, id) via rank offset.
         after = decode_cursor(cursor) or 0
+        q = select(EnterpriseApproval).where(EnterpriseApproval.organization_id == ctx.organization_id)
+        if status is not None:
+            q = q.where(EnterpriseApproval.status == status)
         rows = ctx.db.execute(
-            select(EnterpriseApproval).where(EnterpriseApproval.organization_id == ctx.organization_id)
-            .order_by(EnterpriseApproval.created_at, EnterpriseApproval.id).offset(after).limit(limit + 1)
+            q.order_by(EnterpriseApproval.created_at, EnterpriseApproval.id).offset(after).limit(limit + 1)
         ).scalars().all()
         return {"items": [approval_json(r) for r in rows[:limit]],
                 "next_cursor": encode_cursor(after + limit) if len(rows) > limit else None}
+
+    # Declared before /approvals/{approval_id} so "summary" is never treated as an approval id.
+    @router.get("/approvals/summary")
+    def approvals_summary(ctx: TenantContext = Depends(require_permission("tasks.read"))):
+        found = dict(ctx.db.execute(
+            select(EnterpriseApproval.status, func.count(EnterpriseApproval.id))
+            .where(EnterpriseApproval.organization_id == ctx.organization_id)
+            .group_by(EnterpriseApproval.status)).all())
+        counts = {st: int(found.pop(st, 0)) for st in APPROVAL_STATUSES}
+        counts.update({k: int(v) for k, v in found.items()})
+        return {"counts": counts, "total": sum(counts.values())}
 
     @router.get("/approvals/{approval_id}")
     def get_approval(approval_id: str, ctx: TenantContext = Depends(require_permission("tasks.read"))):
