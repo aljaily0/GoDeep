@@ -7,7 +7,7 @@ WHAT IS REAL vs FAKE (see docs/TRUST_DEPLOY_PHASE7.md):
   * Test-grade: ``HmacTestSigner`` is a SYMMETRIC HMAC-SHA256 stand-in for a signature scheme.
     aurora has no asymmetric-crypto dependency, so this is NOT Cosign/sigstore and offers no
     public verifiability. Production verification belongs behind ``SignatureVerifier``
-    (see the UNTESTED ``trust_adapters.CosignCliVerifier`` stub).
+    (see ``trust_adapters.CosignCliVerifier``, integration-tested locally).
   * Fakes: ``InMemoryDeployTarget``, ``InMemorySecretStore``.
 """
 from __future__ import annotations

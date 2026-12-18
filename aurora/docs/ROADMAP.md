@@ -35,8 +35,9 @@ See `PHASE-5-GOVERNED-RELEASE.md`.
 
 ## Phase 7 - Trust & Deployment (kernel part, in progress)
 Attestation verification port, fail-closed staged deploy gate with SoD and audited break-glass,
-rollback, secrets port and DR restore evidence, all in-process with fakes. Cosign/Vault/real
-deploy adapters are untested stubs. See `TRUST_DEPLOY_PHASE7.md`.
+rollback, secrets port and DR restore evidence. Cosign (static key, tlog check disabled offline)
+and Vault (KV v2, token auth, dev mode) adapters are integration-tested locally; the Kubernetes
+deploy adapter is still an untested stub. See `TRUST_DEPLOY_PHASE7.md`.
 
 ## Phase 8 - Controlled Evolution (kernel part, in progress)
 Agent/prompt/workflow-only proposals, shadow -> canary -> promote with rollback, digest-bound

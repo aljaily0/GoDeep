@@ -1,7 +1,8 @@
 # Phase 7 - Trust & Deployment (kernel part)
 
 Module: `aurora/trust_deploy.py` (logic, ports, fakes), `aurora/trust_adapters.py`
-(UNTESTED stubs). Tests: `tests/test_trust_deploy.py`. No existing module was modified, no
+(Cosign + Vault adapters, integration-tested locally; Kubernetes still a stub). Tests:
+`tests/test_trust_deploy.py`, `tests/test_trust_adapters_integration.py`. No existing module was modified, no
 dependency added, no JSON schema changed (plain dataclasses, not contract models).
 
 ## Done (real logic, tested in-process)
@@ -41,15 +42,65 @@ dependency added, no JSON schema changed (plain dataclasses, not contract models
 - `InMemoryDeployTarget`, `InMemorySecretStore`, `TrustEvidenceLog` (in-memory, process-local;
   not durable, though it can be mirrored into the file-based `AuditLog` by the caller).
 
-## UNTESTED stubs (not wired, refuse to run)
-`CosignCliVerifier`, `VaultSecretStore`, `KubernetesDeployTarget` in `trust_adapters.py`.
+## Real adapters (`trust_adapters.py`) - locally integration-tested
+Opt-in wiring; nothing imports them by default. No new dependency (stdlib `subprocess`/`urllib`).
+
+**`CosignCliVerifier`** (`SignatureVerifier`): `cosign verify-blob --key <pub> --signature <sig>`
+with a list of args, no shell, timeout, stdin closed, `COSIGN_PASSWORD`/`VAULT_TOKEN` stripped
+from the child env. Exit 0 => True; unknown key id, malformed/oversized signature, missing
+binary, timeout, any OSError or non-zero exit => False.
+- Tested against **cosign v3.1.7** (`cosign-windows-amd64.exe`, SHA-256
+  `be12bfd0f59136ea1c044edbca976a15b448a931239c58e020edc90dd6721695`, matched against the
+  release's `cosign_checksums.txt`). Throw-away key pairs from `cosign generate-key-pair`
+  in a temp dir; keys never in the repo.
+- cosign 3.x needs `--new-bundle-format=false` for a detached `--signature` (default here,
+  `legacy_signature_flags=False` for 2.x). Those flags are deprecated upstream; moving to the
+  bundle format is future work.
+- **Offline / tlog caveat.** Without network there is no Rekor inclusion proof, so a real run
+  needs `--insecure-ignore-tlog=true` (`insecure_ignore_tlog=True`, OFF by default and an
+  explicit opt-in). Meaning: the signature is cryptographically valid for that public key, but
+  there is NO transparency-log evidence it was published; a stolen signing key can mint
+  signatures nobody else can detect. A test proves the default (tlog required) denies a bare
+  static-key signature.
+
+**`VaultSecretStore`** (`SecretStore`): KV v2 `GET /v1/<mount>/data/<path>`, token auth,
+`path#field` selects a key (default `value`), timeouts, no redirects, proxies bypassed, plain
+http only for loopback (https required otherwise, optional `ssl_context`), response size cap,
+strict path/field validation. Every failure raises `SecretStoreError` with a generic message
+(no token/body/value, no exception chain). `principal` is only validated: access control is
+the Vault policy of the token (one token per service).
+- Tested against **hashicorp/vault 1.19.5** (Vault v1.19.5, pulled as
+  `public.ecr.aws/hashicorp/vault:1.19.5`, HashiCorp's ECR Public mirror; Docker Hub blobs
+  returned 403 behind the local proxy) in DEV mode (container `aurora-vault-it`, loopback
+  port, random root token per run, in-memory, plain HTTP): read existing secret, missing
+  secret/field, wrong token (403), server down.
+
+**End-to-end gate**: `DeploymentPipeline` + `AttestationChecker` + `CosignCliVerifier` with
+real cosign signatures: valid artifact passes staging/canary/prod; replayed-on-other-digest,
+tampered provenance, tampered SBOM digest, other-key signature, unsigned and missing-binary are
+all denied and nothing is deployed.
+
+Run (integration tests skip with a clear reason when the env vars are absent):
+```
+AURORA_IT_COSIGN=<path to cosign>  AURORA_IT_VAULT_ADDR=http://127.0.0.1:<port>
+AURORA_IT_VAULT_TOKEN=<dev root token>   # never commit
+.venv/Scripts/python -m pytest -q aurora/tests/test_trust_adapters_integration.py \
+  -p no:cacheprovider --rootdir aurora -c aurora/pyproject.toml
+docker run -d --name aurora-vault-it -p 127.0.0.1:<port>:8200 \
+  -e VAULT_DEV_ROOT_TOKEN_ID=<random hex, no 'hvs.' prefix> public.ecr.aws/hashicorp/vault:1.19.5 server -dev -dev-listen-address=0.0.0.0:8200
+```
+
+## Still a stub
+`KubernetesDeployTarget` (refuses to run; no cluster was available).
 
 ## Not done
-- Real Cosign keyless/key verification, Rekor transparency log, real SLSA attestations from CI,
-  SBOM generation, OPA bundle signing in the build pipeline (only the verification side).
-- Vault integration, trust-root custody, key ceremony, key rotation procedure.
+- Cosign keyless (Fulcio/OIDC identities), Rekor transparency-log verification (tests run with
+  the tlog check explicitly disabled), real SLSA attestations from CI, SBOM generation, OPA
+  bundle signing in the build pipeline (only the verification side).
+- Vault auth methods other than a static token (AppRole/Kubernetes/JWT), production Vault TLS
+  and HA/raft, token renewal/lease handling, trust-root custody, key ceremony, key rotation.
 - Trust plane as a separate deployable with its own DB role/identity (backend/ha scope).
-- Real deploy adapters; durable (PostgreSQL) evidence/ledger store; PITR drill against a real
+- Real deploy adapters (Kubernetes); durable (PostgreSQL) evidence/ledger store; PITR drill against a real
   database; rollback drill against real infrastructure.
 - Break-glass via the ReleaseController path; per-tenant scoping of gate state.
 - Phase 8 items are untouched.
