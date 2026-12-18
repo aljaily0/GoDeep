@@ -48,6 +48,7 @@ export interface AuditEvent {
 }
 export interface AuditVerifyResult {
   valid: boolean; checked: number; first_invalid_seq: number | null; reason?: string;
+  sealed?: boolean; last_seq?: number | null; keyed_since_seq?: number | null; key_id?: string | null;
 }
 
 export type ExecutionStatus = "running" | "succeeded" | "failed" | "blocked";
@@ -66,3 +67,14 @@ export interface ProblemBody {
   type?: string; title?: string; status?: number; detail?: string; instance?: string;
   correlation_id?: string; code?: string; errors?: { loc: string[]; msg: string; type: string }[];
 }
+
+/** GET /api/companies/{id}/workflow/overview (legacy /api route, tasks.read): true server-side counts. */
+export interface WorkflowOverview { workflow: string; states: string[]; overdue_count: number; counts: Record<string, number> }
+/** GET /api/v1/organizations/{id}/agent-kill-switch (agents.read). global_active is null in process-memory mode. */
+export interface KillSwitchState { scope: string; organization_id: number; active: boolean; global_active: boolean | null; persistence: string }
+/** GET /api/companies/{id}/notifications (any member): the caller's own notifications. */
+export interface NotificationItem { id: number; title: string; body: string; is_read: boolean; created_at: string | null }
+export interface NotificationList { items: NotificationItem[]; total: number; limit: number; offset: number }
+/** GET /health and /health/ready (unauthenticated). */
+export interface HealthLive { status: string; app?: string; version?: string }
+export interface HealthReady { status: string; database?: string; version?: string }

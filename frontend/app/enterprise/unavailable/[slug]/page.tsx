@@ -1,18 +1,21 @@
 "use client";
 import { useParams } from "next/navigation";
+import { UnavailableState } from "../../../_design-system/components/States";
+import { Badge } from "../../../_design-system/components/Badge";
 import { useSession } from "../../_lib/session";
+import { NAV_GROUPS, findItem } from "../../_lib/nav";
 import { PageHeader } from "../../_lib/ui";
-
-const KNOWN = ["soc", "noc", "evolution", "deployment", "verification"];
 
 export default function Unavailable() {
   const { slug } = useParams<{ slug: string }>();
   const { t } = useSession();
-  const name = KNOWN.includes(slug) ? t(`nav_${slug}`) : slug;
+  const hit = findItem(NAV_GROUPS, `/enterprise/unavailable/${slug}`);
+  const name = hit ? t(hit.item.labelKey) : slug;
   return (
     <>
-      <PageHeader title={name}><span className="ent-unavail">{t("unavailableBadge")}</span></PageHeader>
-      <section className="card"><h2>{t("unavailableTitle")}</h2><p>{t("unavailableBody")}</p></section>
+      <PageHeader title={name}><Badge tone="warning">{t("unavailableBadge")}</Badge></PageHeader>
+      {hit && <p className="muted">{t("unavailableGroup")}: {t(hit.group.labelKey)}</p>}
+      <UnavailableState title={t("unavailableTitle")}>{t("unavailableBody")} {t("unavailableNoSource")}</UnavailableState>
     </>
   );
 }

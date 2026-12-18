@@ -1,0 +1,39 @@
+/* AURORA design tokens - "Dark Sovereign + Cyan/Electric Blue". Mirror of tokens.ts (a test enforces it). */
+:root {
+  /* surfaces */
+  --au-bg-0: #080F1C; --au-bg-1: #0D1929; --au-bg-2: #142338; --au-bg-3: #1B3048;
+  /* brand accents */
+  --au-cyan: #00D5F2; --au-blue: #168BFF;
+  /* text */
+  --au-text-1: #F1F7FC; --au-text-2: #A8B9CB; --au-text-3: #71869D;
+  /* semantic */
+  --au-success: #35D6A0; --au-warning: #FFB84D; --au-error: #FF5C70; --au-info: #168BFF; --au-info-text: #5DB1FF;
+  --au-on-accent: #080F1C;
+  /* derived (translucent tints of the tokens above; text on them is always a token that passes AA on the base surface) */
+  --au-border: #1f3550; --au-border-strong: #2c4768;
+  --au-success-bg: rgba(53,214,160,.12); --au-warning-bg: rgba(255,184,77,.12);
+  --au-error-bg: rgba(255,92,112,.12); --au-info-bg: rgba(22,139,255,.14); --au-cyan-bg: rgba(0,213,242,.12);
+  /* spacing */
+  --au-space-1: 4px; --au-space-2: 8px; --au-space-3: 12px; --au-space-4: 16px; --au-space-5: 20px;
+  --au-space-6: 24px; --au-space-8: 32px; --au-space-10: 40px; --au-space-12: 48px; --au-space-16: 64px;
+  /* radii */
+  --au-radius-sm: 6px; --au-radius-md: 10px; --au-radius-lg: 14px; --au-radius-xl: 20px; --au-radius-pill: 999px;
+  /* typography: system stack only (no network font download; see AURORA_DESIGN_SYSTEM.md) */
+  --au-font-sans: "IBM Plex Sans Arabic","Noto Sans Arabic","Segoe UI",Tahoma,Inter,system-ui,sans-serif;
+  --au-font-mono: ui-monospace,"Cascadia Mono",Consolas,monospace;
+  --au-fs-xs: .75rem; --au-fs-sm: .8125rem; --au-fs-base: .9375rem; --au-fs-md: 1rem; --au-fs-lg: 1.125rem;
+  --au-fs-xl: 1.375rem; --au-fs-2xl: 1.75rem; --au-fs-3xl: 2.25rem;
+  --au-lh-tight: 1.25; --au-lh-snug: 1.4; --au-lh-normal: 1.65;
+  /* z-index */
+  --au-z-sticky: 20; --au-z-sidebar: 40; --au-z-header: 50; --au-z-dropdown: 60; --au-z-overlay: 80; --au-z-dialog: 90; --au-z-palette: 95; --au-z-skip: 100;
+  /* motion */
+  --au-dur-fast: 120ms; --au-dur-base: 200ms; --au-dur-slow: 320ms; --au-ease: cubic-bezier(.2,.8,.2,1);
+  /* focus ring */
+  --au-focus-color: var(--au-cyan); --au-focus-width: 2px; --au-focus-offset: 2px;
+  --au-shadow-pop: 0 18px 48px rgba(0,0,0,.55);
+  /* layout */
+  --au-header-h: 56px; --au-sidebar-w: 280px; --au-sidebar-w-rail: 68px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --au-dur-fast: 0ms; --au-dur-base: 0ms; --au-dur-slow: 0ms; }
+}

@@ -1,5 +1,6 @@
 "use client";
 import { ApiProblemError } from "./api-client";
+import { PageHeader as DsPageHeader } from "../../_design-system/components/Header";
 import { useSession } from "./session";
 
 /** RFC 9457 problem display: title + detail + correlation id (+ field errors). */
@@ -45,8 +46,9 @@ export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge ent-status ent-status-${status}`}>{label === key ? status : label}</span>;
 }
 
+/** Delegates to the design-system PageHeader (same props as before: title + optional action children). */
 export function PageHeader({ title, children }: { title: string; children?: React.ReactNode }) {
-  return <div className="ent-pagehead"><h1>{title}</h1>{children}</div>;
+  return <DsPageHeader title={title}>{children}</DsPageHeader>;
 }
 
 export function PagerFooter({ count, next, loading, onMore }: { count: number; next: string | null; loading: boolean; onMore: () => void }) {

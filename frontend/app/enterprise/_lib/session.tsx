@@ -22,6 +22,8 @@ interface SessionValue {
   can: (permission: string) => boolean;
   lang: Lang;
   setLang: (l: Lang) => void;
+  /** Same behaviour as the classic app: revoke the token server-side (best effort), clear the session keys, go to `/`. */
+  logout: () => Promise<void>;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 const Ctx = createContext<SessionValue | null>(null);
@@ -88,9 +90,16 @@ export function SessionProvider({ children, apiBase }: { children: React.ReactNo
     try { localStorage.setItem(LANG_STORAGE_KEY, l); } catch { /* ignore */ }
   }, []);
 
+  const logout = useCallback(async () => {
+    try { if (tokenRef.current) await client.post("/api/auth/logout"); } catch { /* best effort, as in the classic app */ }
+    try { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(COMPANY_KEY); sessionStorage.removeItem(ROLE_KEY); } catch { /* ignore */ }
+    tokenRef.current = null;
+    window.location.assign("/");
+  }, [client]);
+
   const value: SessionValue = {
     phase, error, client, me, orgs, orgId, org, role, setOrg,
-    can: (p) => can(role, p), lang, setLang, t: (k, p) => translate(lang, k, p),
+    can: (p) => can(role, p), lang, setLang, logout, t: (k, p) => translate(lang, k, p),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

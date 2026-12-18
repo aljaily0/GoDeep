@@ -1,69 +1,119 @@
 "use client";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import "../_design-system/styles/aurora.css";
 import "./enterprise.css";
+import { AppShell } from "../_design-system/layouts/AppShell";
+import { Sidebar } from "../_design-system/layouts/Sidebar";
+import type { SidebarGroup } from "../_design-system/layouts/Sidebar";
+import { Breadcrumbs } from "../_design-system/components/Breadcrumbs";
+import { CommandPalette } from "../_design-system/components/CommandPalette";
+import { isPaletteShortcut } from "../_design-system/components/palette-logic";
+import type { Command } from "../_design-system/components/palette-logic";
+import { Badge } from "../_design-system/components/Badge";
+import { dirOf } from "./_lib/i18n";
+import { NAV_GROUPS, buildCrumbs, filterNav, isActive } from "./_lib/nav";
 import { SessionProvider, useSession } from "./_lib/session";
 import { Loading, ProblemAlert } from "./_lib/ui";
+import { CommandBar } from "./_shell/CommandBar";
 
-const NAV = [
-  { slug: "", key: "nav_overview", perm: null },
-  { slug: "tasks", key: "nav_tasks", perm: "tasks.read" },
-  { slug: "approvals", key: "nav_approvals", perm: "tasks.read" },
-  { slug: "audit", key: "nav_audit", perm: "audit.read" },
-  { slug: "agents", key: "nav_agents", perm: "agents.read" },
-] as const;
-export const UNAVAILABLE = ["soc", "noc", "evolution", "deployment", "verification"] as const;
+const SIDEBAR_KEY = "au_sidebar_collapsed";
 
 function Shell({ children }: { children: React.ReactNode }) {
   const s = useSession();
   const { t, lang } = s;
   const path = usePathname() || "";
-  const dir = lang === "ar" ? "rtl" : "ltr";
+  const router = useRouter();
+  const dir = dirOf(lang);
+  const ready = s.phase === "ready" && s.orgs.length > 0;
+
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Sidebar preference: saved choice wins; otherwise tablet widths start as the icon rail.
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(SIDEBAR_KEY); } catch { /* ignore */ }
+    if (saved === "1" || saved === "0") setCollapsed(saved === "1");
+    else setCollapsed(window.matchMedia("(min-width: 721px) and (max-width: 1024px)").matches);
+  }, []);
+  const toggleSidebar = useCallback(() => setCollapsed((c) => { try { localStorage.setItem(SIDEBAR_KEY, c ? "0" : "1"); } catch { /* ignore */ } return !c; }), []);
+
+  // Keep the document language/direction in sync (root layout defaults to ar/rtl); restore on leave.
+  useEffect(() => {
+    const el = document.documentElement; const prev = [el.lang, el.dir];
+    el.lang = lang; el.dir = dir;
+    return () => { el.lang = prev[0]; el.dir = prev[1]; };
+  }, [lang, dir]);
+
+  // Close the off-canvas sidebar on navigation and on Escape.
+  useEffect(() => { setMobileOpen(false); }, [path]);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    document.querySelector<HTMLElement>("#au-sidebar a")?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMobileOpen(false); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileOpen]);
+
+  // Ctrl/Cmd+K opens the palette.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (isPaletteShortcut(e)) { e.preventDefault(); setPaletteOpen((o) => !o); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Navigation is permission-aware via the existing can(); before the session is ready only permission-free items show.
+  const groups = useMemo(() => filterNav(NAV_GROUPS, (p) => ready && s.can(p)), [ready, s.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sidebarGroups: SidebarGroup[] = groups.map((g) => ({
+    id: g.id, label: t(g.labelKey), icon: g.icon,
+    items: g.items.map((i) => ({
+      id: i.id, label: t(i.labelKey), href: i.href, icon: i.icon, active: isActive(i, path),
+      badge: i.status === "unavailable" ? t("unavailableBadge") : i.legacy ? t("legacyBadge") : undefined,
+      unavailable: i.status === "unavailable",
+    })),
+  }));
+
+  const commands: Command[] = useMemo(() => {
+    const nav: Command[] = groups.flatMap((g) => g.items.map((i): Command => ({
+      id: `nav-${i.id}`, label: t(i.labelKey), group: t("cmdGroupNav"), icon: i.icon, keywords: `${i.href} ${t(g.labelKey)}`,
+      badge: i.status === "unavailable" ? t("unavailableBadge") : undefined, run: () => router.push(i.href),
+    })));
+    const orgs: Command[] = ready ? s.orgs.filter((o) => o.id !== s.orgId).map((o) => ({
+      id: `org-${o.id}`, label: t("cmdSwitchOrg", { name: o.name }), group: t("cmdGroupOrg"), icon: "network", run: () => s.setOrg(o.id),
+    })) : [];
+    const actions: Command[] = [
+      { id: "lang", label: t("cmdLang"), group: t("cmdGroupActions"), icon: "globe", keywords: "language arabic english عربي لغة", run: () => s.setLang(lang === "ar" ? "en" : "ar") },
+      ...(ready ? [{ id: "logout", label: t("cmdLogout"), group: t("cmdGroupActions"), icon: "logout" as const, keywords: "logout sign out خروج", run: () => void s.logout() }] : []),
+    ];
+    return [...nav, ...orgs, ...actions];
+  }, [groups, ready, s.orgs, s.orgId, lang, path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   let content: React.ReactNode = children;
   if (s.phase === "loading") content = <Loading />;
   else if (s.phase === "anon") content = (
-    <section className="card" aria-labelledby="need-login"><h1 id="need-login">{t("needLoginTitle")}</h1>
+    <section className="au-panel" aria-labelledby="need-login"><h1 id="need-login">{t("needLoginTitle")}</h1>
       <p>{t("needLoginBody")}</p><Link href="/">{t("goLogin")}</Link></section>);
   else if (s.phase === "error") content = <ProblemAlert error={s.error} />;
   else if (s.orgs.length === 0) content = <div className="ent-alert ent-alert-info" role="status">{t("noOrgs")}</div>;
 
-  const ready = s.phase === "ready" && s.orgs.length > 0;
-  const isCurrent = (slug: string) => (slug === "" ? path === "/enterprise" : path.startsWith(`/enterprise/${slug}`));
+  const crumbs = buildCrumbs(NAV_GROUPS, path).map((c) => ({ label: t(c.labelKey), href: c.href }));
+
   return (
-    <div className="ent-shell" dir={dir} lang={lang}>
-      <a className="ent-skip" href="#ent-main">{t("skip")}</a>
-      <div className="ent-top">
-        <div><strong>{t("appTitle")}</strong><p className="muted">{t("appSubtitle")}</p></div>
-        <div className="ent-top-tools">
-          {ready && <>
-            <label>{t("orgSwitch")}
-              <select value={s.orgId ?? ""} onChange={(e) => s.setOrg(Number(e.target.value))}>
-                {s.orgs.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-              </select>
-            </label>
-            <span className="session-role">{t("role")}: {s.role}</span>
-          </>}
-          <button type="button" className="button-secondary" onClick={() => s.setLang(lang === "ar" ? "en" : "ar")}>{t("language")}</button>
-          <Link href="/">{t("backToApp")}</Link>
-        </div>
+    <AppShell dir={dir} lang={lang} collapsed={collapsed} mobileOpen={mobileOpen} skipLabel={t("skip")} mainId="ent-main"
+      onBackdrop={() => setMobileOpen(false)}
+      header={<CommandBar ready={ready} onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={toggleSidebar} onOpenMobile={() => setMobileOpen(true)} />}
+      sidebar={<Sidebar groups={sidebarGroups} collapsed={collapsed} label={t("navLabel")} onNavigate={() => setMobileOpen(false)} />}>
+      <div className="au-workspacebar">
+        <Breadcrumbs items={crumbs} label={t("breadcrumbs")} />
+        {ready && <div className="au-ctx"><Badge tone="accent" title={t("org")}>{s.org?.name}</Badge><Badge tone="neutral" title={t("role")}>{s.role}</Badge></div>}
       </div>
-      <div className="ent-body">
-        <nav className="ent-nav" aria-label={t("navLabel")}>
-          <ul>
-            {NAV.filter((n) => !ready || !n.perm || s.can(n.perm)).map((n) => (
-              <li key={n.slug}><Link href={`/enterprise${n.slug ? "/" + n.slug : ""}`} aria-current={isCurrent(n.slug) ? "page" : undefined}>{t(n.key)}</Link></li>
-            ))}
-            <li className="ent-sep" aria-hidden="true">{t("unavailableTitle")}</li>
-            {UNAVAILABLE.map((slug) => (
-              <li key={slug}><Link href={`/enterprise/unavailable/${slug}`} aria-current={isCurrent(`unavailable/${slug}`) ? "page" : undefined}>
-                <span>{t(`nav_${slug}`)}</span><span className="ent-unavail">{t("unavailableBadge")}</span></Link></li>
-            ))}
-          </ul>
-        </nav>
-        <main id="ent-main" className="ent-main" tabIndex={-1} style={{ padding: 0, margin: 0, width: "auto" }}>{content}</main>
-      </div>
-    </div>
+      {content}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands}
+        labels={{ title: t("paletteTitle"), placeholder: t("searchPlaceholder"), empty: t("paletteEmpty"), hintNavigate: t("hintNavigate"), hintSelect: t("hintSelect"), hintClose: t("hintClose") }} />
+    </AppShell>
   );
 }
 

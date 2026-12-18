@@ -1,45 +1,6 @@
-/* Enterprise Command Center - extends app/globals.css tokens. Logical properties keep RTL/LTR correct. */
-.ent-shell{min-height:100vh}
-.ent-skip{position:absolute;inset-inline-start:8px;top:-60px;background:#fff;color:var(--brand-dark);padding:10px 14px;border-radius:8px;z-index:100;border:2px solid var(--brand-dark)}
-.ent-skip:focus{top:8px}
-.ent-top{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:14px 24px;background:#fff;border-bottom:1px solid var(--line)}
-.ent-top h1{font-size:1.15rem;margin:0}
-.ent-top p{margin:0;font-size:.8rem}
-.ent-top-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.ent-top-tools label{flex-direction:row;align-items:center;gap:8px}
-.ent-top-tools select{width:auto;min-width:160px}
-.ent-body{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px;max-width:1400px;margin:0 auto;padding:20px 24px 56px}
-.ent-nav{align-self:start;position:sticky;top:10px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px}
-.ent-nav ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
-.ent-nav a{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 12px;border-radius:9px;color:#33425d;text-decoration:none;font-weight:600;font-size:.9rem}
-.ent-nav a:hover{background:#eef2ff}
-.ent-nav a[aria-current=page]{background:var(--brand);color:#fff}
-.ent-nav a:focus-visible,.ent-top a:focus-visible{outline:3px solid #91a7ff;outline-offset:2px}
-.ent-nav .ent-sep{margin:8px 12px 4px;font-size:.72rem;letter-spacing:.08em;color:#4b5a74;font-weight:700}
-.ent-main{min-width:0}
-.ent-pagehead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.ent-pagehead h1{font-size:1.5rem;margin:0}
-.ent-alert{padding:12px 14px;border-radius:10px;margin:12px 0;overflow-wrap:anywhere}
-.ent-alert p{margin:6px 0}
-.ent-alert-error{background:#fef3f2;border:1px solid #fda29b;color:#7a271a}
-.ent-alert-ok{background:#ecfdf3;border:1px solid #75e0a7;color:#05603a}
-.ent-alert-info{background:#eff4ff;border:1px solid #b2ccff;color:#1d3a8a}
-.ent-meta{font-size:.82rem}
-.ent-tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#fff}
-.ent-tablewrap:focus-visible{outline:3px solid #91a7ff}
-.ent-tablewrap table{min-width:640px}
-.ent-tablewrap th,.ent-tablewrap td{text-align:start}
-.ent-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.ent-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-.ent-loading{display:flex;gap:8px;align-items:center;color:var(--muted)}
-.ent-empty{padding:18px;text-align:center;border:1px dashed var(--line);border-radius:12px}
-.ent-unavail{background:#fff7e6;color:#7a4b00;border:1px solid #f5c36b;border-radius:999px;padding:2px 8px;font-size:.72rem;font-weight:700;white-space:nowrap}
-.ent-status-granted,.ent-status-completed,.ent-status-succeeded{background:#ecfdf3;color:#05603a;border-color:#abefc6}
-.ent-status-rejected,.ent-status-failed,.ent-status-blocked{background:#fef3f2;color:#912018;border-color:#fecdca}
-.ent-status-pending,.ent-status-running{background:#fffaeb;color:#93370d;border-color:#fedf89}
-.ent-mono{font-family:ui-monospace,Consolas,monospace;font-size:.8rem;overflow-wrap:anywhere}
-.ent-cardlist{list-style:none;padding:0;margin:0}
-.button-danger{background:var(--danger)}
-.button-danger:hover:not(:disabled){background:#8e1b11}
-button:disabled[title]{cursor:not-allowed}
-@media(max-width:900px){.ent-body{grid-template-columns:1fr;padding:12px 12px 40px}.ent-nav{position:static}.ent-nav ul{flex-direction:row;flex-wrap:wrap}.ent-top{padding:12px}}
+/*
+ * Enterprise area styles. The AURORA design system (app/_design-system/styles/aurora.css) now owns the shell,
+ * tokens and the dark re-skin of the shared classes (.card, button, input, table, .badge, .ent-*).
+ * Only rules that are specific to enterprise sub-pages and not covered there remain.
+ */
+button:disabled[title] { cursor: not-allowed; }
