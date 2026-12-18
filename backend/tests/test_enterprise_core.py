@@ -26,6 +26,7 @@ except ImportError:  # env without the PostgreSQL driver: app.db only needs an e
 from app.api import app
 from app.config import settings
 from app.db import Base, get_db
+from app.kernel_stores import metadata as kernel_metadata
 from app.enterprise_core import append_audit_event, verify_audit_chain
 from app.models import AuthSession, Company, EnterpriseAuditEvent, Membership, OutboxEvent, User, now_utc
 from app.security import hash_password, make_token
@@ -44,6 +45,7 @@ def env(request):
     else:
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(engine)
+        kernel_metadata.create_all(engine)   # kernel tables (on PostgreSQL: migration 0027), e.g. kill switches
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     db = Session()
     org_a, org_b = Company(name="A"), Company(name="B")

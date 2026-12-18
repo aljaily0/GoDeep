@@ -34,6 +34,7 @@ from app.agent_executions_api import create_agent_executions_router
 from app.kill_switch_api import create_kill_switch_router
 from app.metrics import register_db_gauges
 from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
+from app.agent_kernel import AgentKernel, get_agent_kernel
 
 log = logging.getLogger(__name__)
 
@@ -356,6 +357,19 @@ members_read = _company_permission("members.read")
 members_manage = _company_permission("members.manage")
 members_suspend = _company_permission("members.suspend")
 ownership_transfer = _company_permission("company.transfer_ownership")
+
+def refuse_legacy_run_if_killed(db, kernel, company_id, actor_id, agent_id, route):
+    """Kill switch for the legacy (non-kernel) agent routes: same switches and same refusal code as the governed
+    route, checked before anything runs. The refusal is audited and committed; nothing else is written."""
+    scope = kernel.kill_switch_scope(db, company_id)
+    if scope is None:
+        return
+    audit(db, company_id, actor_id, "agent.legacy_run_refused", "agent", agent_id,
+          {"code": "kill_switch_active", "scope": scope, "route": route})
+    db.commit()
+    raise HTTPException(409, {"code": "kill_switch_active",
+                              "message": "A kill switch is active; agent runs are stopped"})
+
 
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
@@ -1481,6 +1495,7 @@ def ai_ceo_execute_assigned_tasks(
     agent_id: int,
     body: AgentTaskExecuteIn,
     ctx: TenantContext = Depends(tasks_update),
+    kernel: AgentKernel = Depends(get_agent_kernel),
 ):
     """Execute only explicitly-authored, allowlisted internal actions for tasks assigned to this agent."""
     user, db = ctx.user, ctx.db
@@ -1499,6 +1514,7 @@ def ai_ceo_execute_assigned_tasks(
         return {"execution_id": prior.id, "agent_id": prior.agent_id, "status": prior.status,
                 "result": prior_result, "idempotent_replay": True,
                 "message": "أُعيدت نتيجة الطلب السابق؛ لم تُشغّل الإجراءات مرة أخرى."}
+    refuse_legacy_run_if_killed(db, kernel, company_id, user.id, agent_id, "ai-ceo/execute-assigned-tasks")
     agent = db.query(Agent).filter_by(id=agent_id, company_id=company_id, is_enabled=True).first()
     if not agent:
         raise HTTPException(404, "الوكيل غير موجود في هذه الشركة أو أنه معطّل")
@@ -1618,7 +1634,8 @@ def ai_ceo_agent_execution_history(
 
 
 @app.post("/api/companies/{company_id}/agents/{agent_id}/run", deprecated=True)
-def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = Depends(tasks_update)):
+def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = Depends(tasks_update),
+              kernel: AgentKernel = Depends(get_agent_kernel)):
     user, db = ctx.user, ctx.db
     record_legacy_agent_run_call(company_id, user.id, agent_id)   # deprecation: WARNING log + bounded counter
     # Migration backlog: this endpoint runs agents outside the governed aurora kernel (use /api/v1/.../agent-executions).
@@ -1626,6 +1643,7 @@ def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = D
     if not legacy_on:
         audit(db,company_id,user.id,"agent.legacy_run_denied","agent",agent_id,{}); db.commit()
         raise HTTPException(403,"Legacy ungoverned agent execution is disabled; use the governed /api/v1 agent-executions API")
+    refuse_legacy_run_if_killed(db, kernel, company_id, user.id, agent_id, "agents/run")
     audit(db,company_id,user.id,"agent.legacy_run_attempt","agent",agent_id,{"governed":False}); db.commit()
     agent=db.query(Agent).filter_by(company_id=company_id,id=agent_id,is_enabled=True).first()
     if not agent: raise HTTPException(404,"الوكيل غير موجود أو معطّل")

@@ -29,11 +29,17 @@ to remove the route (zero calls over a full release cycle).
 Result: governed runs get manifests, kill switch, audit chain, outbox events and idempotency. The legacy route has no
 equivalent of "goal -> plan -> create tasks"; create the tasks first (`POST .../tasks`) then execute the agent on them.
 
-## Security finding: kill switch is NOT honoured by the legacy routes
-- `POST /api/companies/{id}/agents/{id}/run`: does not read the global or tenant kill switch. It only checks the
-  production gate (`allow_legacy_agent_run`), agent enabled, and `plan.generate`/`task.create` in `allowed_tools_json`.
-  An active kill switch does **not** stop it. Not fixed here (behaviour change); mitigation today: set
-  `ALLOW_LEGACY_AGENT_RUN=false` (default in production) so it returns 403.
-- `POST /api/companies/{id}/ai-ceo/agents/{id}/execute-assigned-tasks` (row 57): also bypasses the governed kernel (no
-  kill switch, no manifest, no kernel audit chain); it executes allowlisted internal actions guarded only by
-  `task.execute_internal` in `allowed_tools_json`. Unchanged, reported only.
+## Security finding (fixed): kill switch on the legacy routes
+Found during the deprecation work: `POST /api/companies/{id}/agents/{id}/run` and
+`POST /api/companies/{id}/ai-ceo/agents/{id}/execute-assigned-tasks` (row 57) never read the global or tenant kill
+switch, so an active switch did not stop them (they bypass the governed kernel).
+
+Fixed in a follow-up commit: both routes call `refuse_legacy_run_if_killed` (`app/api.py`) before anything runs. It
+uses `AgentKernel.kill_switch_scope` (the same check as the governed route: request session in database mode, the
+tenant gateway in memory mode). While a switch is on the call returns **409** with
+`detail = {"code": "kill_switch_active", ...}`, writes an `agent.legacy_run_refused` audit entry
+(`code`, `scope`, `route`) and creates no execution or task. On the run route the production gate still answers
+first (403 when `ALLOW_LEGACY_AGENT_RUN` is off); on execute-assigned-tasks an idempotent replay of an earlier
+request still returns the stored result (nothing runs). Tests: `tests/test_legacy_agent_kill_switch.py`
+(tenant, global, other-tenant, memory and database mode). Both routes otherwise remain outside the kernel (no
+manifests, no kernel audit chain); migrate callers to `/api/v1/.../agent-executions`.
