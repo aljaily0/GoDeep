@@ -1,0 +1,63 @@
+name: AURORA evolution guard (repo layer)
+
+# Phase 8, repo layer of the protected-path guard (aurora/docs/EVOLUTION_PHASE8.md).
+# Changes proposed by the evolution system arrive as pull requests from branches named evolution/*.
+# Such a pull request may only touch prompts/ and workflows/, and never a protected path
+# (trust roots and keys, approvals, security policy, verifier/guard config, the evolution module
+# and policy, CI files). Human pull requests are not affected by this workflow.
+#
+# pull_request_target on purpose: the workflow definition comes from the BASE branch, so an evolution pull
+# request cannot edit this file to switch the guard off. Safe because no code from the pull request is ever
+# checked out or executed here: only the list of changed file NAMES is read from git.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evolution-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    if: startsWith(github.head_ref, 'evolution/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          # the guard itself comes from the BASE revision: the pull request cannot weaken the checker it is judged by
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the AURORA kernel (base revision)
+        working-directory: aurora
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      - name: List the files changed by the pull request
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA" || { echo "::error::pull request head moved"; exit 1; }
+          git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA"   # vs the merge base > "$RUNNER_TEMP/changed.txt"
+          echo "Changed files:"; cat "$RUNNER_TEMP/changed.txt"
+          test -s "$RUNNER_TEMP/changed.txt" || { echo "::error::empty changeset"; exit 1; }
+      - name: Refuse protected paths
+        run: python -m aurora.evolution < "$RUNNER_TEMP/changed.txt"
+      - name: Refuse paths outside prompts/ and workflows/
+        run: |
+          bad=$(grep -vE '^(prompts|workflows)/' "$RUNNER_TEMP/changed.txt" || true)
+          if [ -n "$bad" ]; then
+            echo "::error::evolution pull requests may only change prompts/ and workflows/"
+            printf '%s\n' "$bad"
+            exit 1
+          fi

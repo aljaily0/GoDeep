@@ -48,7 +48,17 @@ fail-closed, no new dependency, no import of backend (ADR-0008).
 - **Real DB-layer enforcement (backend)**: NOT done. Needs a DB role/trigger/constraint that
   refuses writes to protected keys independent of application code, and the evolution engine
   running under a DB identity that has no grant on those tables. Only the contract + fake exist.
-- CI wiring: no workflow runs `check_changeset_paths`; no CODEOWNERS/branch-protection change.
+- CI wiring: `.github/workflows/evolution-guard.yml` runs on pull requests from `evolution/*`
+  branches. It uses `pull_request_target`, so the workflow and the checker both come from the BASE
+  revision and a pull request cannot weaken the guard it is judged by. No code from the pull
+  request is checked out or run; only the names of the changed files are read. It then refuses any protected path (`python -m aurora.evolution`) and any path outside
+  `prompts/` and `workflows/`. Human pull requests are not affected. Not done:
+  - The workflow has not run on GitHub yet; its YAML is validated and the check was exercised
+    locally.
+  - Making the check a required status check (branch protection) and a CODEOWNERS file for the
+    protected paths are repository settings that need the owner's GitHub teams.
+  - Nothing yet forces the evolution system to use `evolution/*` branch names; that belongs to
+    whatever opens its pull requests.
 - A real `StageMetricsSource`, real shadow traffic mirroring and canary traffic split.
 - Authentication of principals: the engine trusts the principal strings/objects it is given;
   the backend must mint them. No approver role allow-list yet (any non-agent, non-proposer
