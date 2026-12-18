@@ -47,6 +47,18 @@ class Settings(BaseSettings):
     # V6-13: when true every keyed key id in a chain must have a signed rotation boundary row. None = strict envs.
     audit_require_key_boundaries: bool | None = None
     rls_recheck_interval_seconds: int = 0
+    # Generic OpenID Connect single sign-on (see backend/OIDC_SSO.md). Disabled unless issuer + client id + redirect URI are set.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""                # confidential client; empty = public client (PKCE S256 is always used)
+    oidc_redirect_uri: str = ""                 # the backend callback, e.g. https://api.example.com/api/auth/oidc/callback
+    oidc_scopes: str = "openid email profile"
+    oidc_allowed_email_domains: str = ""        # comma separated; empty = any verified e-mail of an existing user
+    oidc_auto_provision: bool = False           # create users for unknown verified e-mails (never grants a membership)
+    oidc_clock_skew_seconds: int = 60
+    oidc_http_timeout_seconds: float = 5.0
+    oidc_cache_ttl_seconds: int = 3600          # discovery + JWKS cache, clamped to 60..86400
+    oidc_display_name: str = ""                 # label shown on the sign-in button (non-secret)
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
@@ -102,6 +114,35 @@ def audit_anchor_problems(config: Settings = settings) -> list[str]:
     return out
 
 
+def oidc_enabled(config: Settings = settings) -> bool:
+    return bool(config.oidc_issuer.strip() and config.oidc_client_id.strip() and config.oidc_redirect_uri.strip())
+
+
+def oidc_config_problems(config: Settings = settings) -> list[str]:
+    """OIDC configuration check. Nothing is checked while OIDC is unconfigured. Messages never contain secrets."""
+    if not (config.oidc_issuer.strip() or config.oidc_client_id.strip() or config.oidc_client_secret):
+        return []
+    out = []
+    if not oidc_enabled(config):
+        out.append("OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_REDIRECT_URI must all be set together")
+    prod = config.environment.lower() in {"production", "prod"}
+    for name, value in (("OIDC_ISSUER", config.oidc_issuer), ("OIDC_REDIRECT_URI", config.oidc_redirect_uri)):
+        v = value.strip().lower()
+        if not v:
+            continue
+        if not v.startswith(("https://", "http://")):
+            out.append(f"{name} must be an http(s) URL")
+        elif prod and not v.startswith("https://"):
+            out.append(f"Production {name} must use HTTPS")
+    if config.oidc_issuer.strip() and ("#" in config.oidc_issuer or "?" in config.oidc_issuer):
+        out.append("OIDC_ISSUER must not contain a query or fragment")
+    if config.oidc_clock_skew_seconds < 0 or config.oidc_clock_skew_seconds > 300:
+        out.append("OIDC_CLOCK_SKEW_SECONDS must be between 0 and 300")
+    if config.oidc_http_timeout_seconds <= 0 or config.oidc_http_timeout_seconds > 30:
+        out.append("OIDC_HTTP_TIMEOUT_SECONDS must be between 0 and 30")
+    return out
+
+
 def validate_production_settings(config: Settings = settings) -> None:
     """Fail closed when production secrets or deployment settings are unsafe."""
     from app.database_url import normalize_database_url, UnsupportedDatabaseURL
@@ -109,6 +150,9 @@ def validate_production_settings(config: Settings = settings) -> None:
         normalize_database_url(config.database_url)
     except UnsupportedDatabaseURL as exc:
         raise RuntimeError("All environments require PostgreSQL via DATABASE_URL") from exc
+    oidc_problems = oidc_config_problems(config)
+    if oidc_problems:
+        raise RuntimeError("Invalid OIDC configuration: " + "; ".join(oidc_problems))
     if config.environment.lower() not in {"production", "prod"}:
         return
     defaults = {"unsafe-development-secret-change-me", "unsafe-bootstrap-token-change-me", "replace-with-a-long-random-secret", "replace-with-a-separate-random-token-at-least-32-chars"}

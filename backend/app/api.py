@@ -32,6 +32,7 @@ from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
 from app.kill_switch_api import create_kill_switch_router
+from app.oidc_api import create_oidc_router
 from app.metrics import register_db_gauges
 from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
 from app.agent_kernel import AgentKernel, get_agent_kernel
@@ -47,6 +48,7 @@ install_legacy_agent_run_deprecation(app)
 
 login_rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=60)
 reset_rate_limiter = LoginRateLimiter(max_attempts=3, window_seconds=900)
+oidc_rate_limiter = LoginRateLimiter(max_attempts=10, window_seconds=60)
 
 # Single-process lightweight scheduler. For multi-worker/production deployments,
 # replace with a durable queue/worker and database-level idempotency constraints.
@@ -848,6 +850,10 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), mfa_cod
         raise HTTPException(401, "البريد الإلكتروني أو كلمة المرور غير صحيحة", headers={"WWW-Authenticate":"Bearer"})
 
     login_rate_limiter.clear([account_key])
+    return _issue_session(db, request, user)
+
+def _issue_session(db: Session, request: Request, user: User) -> dict:
+    """Create the AuthSession + access token for an authenticated user (shared by password login and OIDC SSO)."""
     # Opportunistically purge expired revocation records to bound table growth.
     db.query(RevokedToken).filter(RevokedToken.expires_at < datetime.now(timezone.utc)).delete(synchronize_session=False)
     db.commit()
@@ -2750,3 +2756,4 @@ app.include_router(create_enterprise_router(current_user))
 app.include_router(create_tasks_router(current_user))
 app.include_router(create_agent_executions_router(current_user))
 app.include_router(create_kill_switch_router(current_user))
+app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

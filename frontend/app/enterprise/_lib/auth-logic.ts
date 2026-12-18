@@ -52,3 +52,16 @@ export function resetTokenFromSearch(search: string): string {
 export function pickFirstCompany<T extends { id: number; role: string }>(companies: T[] | undefined | null): T | null {
   return companies && companies.length ? companies[0] : null;
 }
+
+/** Public SSO configuration from GET /api/auth/oidc/config; anything unexpected means "disabled" (fail closed). */
+export function parseOidcConfig(body: unknown): { enabled: boolean; displayName: string | null } {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const name = typeof b.display_name === "string" && b.display_name.trim() ? b.display_name.trim().slice(0, 60) : null;
+  return { enabled: b.enabled === true, displayName: name };
+}
+
+/** The one-time SSO code travels in the URL fragment (never the query string, so it is not sent to servers or logs). */
+export function oidcCodeFromHash(hash: string): string {
+  const code = new URLSearchParams(hash.replace(/^#/, "")).get("code") || "";
+  return /^[A-Za-z0-9_-]{10,256}$/.test(code) ? code : "";
+}

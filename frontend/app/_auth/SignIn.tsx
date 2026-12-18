@@ -1,11 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { Button } from "../_design-system/components/Button";
+import { Button, buttonClass } from "../_design-system/components/Button";
 import { Icon } from "../_design-system/components/Icon";
 import { Input } from "../_design-system/components/Field";
 import {
-  SESSION_COMPANY_KEY, SESSION_ROLE_KEY, SESSION_TOKEN_KEY, classifyAuthFailure, loginFormBody, pickFirstCompany,
+  SESSION_COMPANY_KEY, SESSION_ROLE_KEY, SESSION_TOKEN_KEY, classifyAuthFailure, loginFormBody, parseOidcConfig, pickFirstCompany,
 } from "../enterprise/_lib/auth-logic";
 import type { AuthFailure } from "../enterprise/_lib/auth-logic";
 import { useSession } from "../enterprise/_lib/session";
@@ -43,6 +43,13 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AuthFailure | null>(null);
   const [notice, setNotice] = useState("");
+  const [sso, setSso] = useState<{ enabled: boolean; displayName: string | null }>({ enabled: false, displayName: null });
+  // The SSO button is shown only when the backend says OIDC is enabled; any error keeps it hidden.
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API}/api/auth/oidc/config`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (!cancelled) setSso(parseOidcConfig(d)); }).catch(() => { /* keep hidden */ });
+    return () => { cancelled = true; };
+  }, []);
 
   function switchMode(m: "login" | "reset") { setMode(m); setFailure(null); setNotice(""); }
 
@@ -102,6 +109,12 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
             <button type="button" className="sgn-link" onClick={() => setShowMfa(true)}>{t("auth_mfaToggle")}</button>
           )}
           <Button variant="primary" type="submit" loading={busy} className="sgn-submit">{busy ? t("auth_signingIn") : t("auth_signIn")}</Button>
+          {sso.enabled && (
+            <>
+              <p className="sgn-note" aria-hidden="true">{t("auth_ssoOr")}</p>
+              <a className={buttonClass("secondary", "md", "sgn-submit")} href={`${API}/api/auth/oidc/login`}>{sso.displayName ? `${t("auth_sso")} · ${sso.displayName}` : t("auth_sso")}</a>
+            </>
+          )}
           <div className="sgn-links"><button type="button" className="sgn-link" onClick={() => switchMode("reset")}>{t("auth_forgot")}</button></div>
           <p className="sgn-note">{t("auth_ownerNote")}</p>
         </form>
