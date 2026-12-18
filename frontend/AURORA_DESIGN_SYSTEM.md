@@ -253,3 +253,55 @@ Not present before and still not offered: task comments/assignment/rejection, ki
 
 ### Verification
 Screenshots of the running app against the real backend (1440x900 and 390x844, Arabic RTL and English LTR, drawers, dialogs, mobile nav) were inspected and the problems found were fixed (bidi order of `#id`, `type / id`, drawer header margin and mobile wrapping, tab strip collapsing on mobile, board width). Fonts: still system stack; only Chrome on Windows was exercised.
+
+## 13. Checkpoint 3: the classic business pages on the design system
+
+`/customers`, `/projects`, `/products`, `/finance` (all previously one generic light-theme `business-page.tsx`) and `/software-factory` now render inside the same AURORA shell as `/enterprise`. Routes are unchanged. Each route folder has a tiny `layout.tsx` that wraps the page in `EnterpriseFrame` (`enterprise/_shell/EnterpriseFrame.tsx`, extracted from `enterprise/layout.tsx`, which now only delegates to it). The classic login keeps working (same sessionStorage keys). The "Classic UI" badge was removed from these five sidebar links. `business-page.tsx` was deleted because it was imported only by the four pages above and no longer has any user (`business-modules.tsx` and `agent-console.tsx` are used by the classic `/` page and are untouched).
+
+Supporting code: `_lib/business-logic.ts` (pure, tested: role gating lists, grouping, overdue, per-currency summaries, amount conversion, dependency/progress), `_lib/use-offset-list.ts` (limit/offset paging with auto-load), `_lib/use-action.ts`, `_lib/biz-ui.tsx` (localised error display for `{detail}` errors, `Money`), `_lib/i18n-business.ts` (`bz_*` keys, ar + en, parity test), `ApiClient.patch/del` and `companyPath()` in `api-client.ts`, `bz-*` styles at the end of `aurora.css`.
+
+### Design decisions per page
+
+- **Customers = sales pipeline.** A stage distribution bar and legend (counts, shares) first, then lanes lead > qualified > proposal > customer, with "lost" de-emphasised (dashed); board/list toggle; stage chips (server filter) and server search. Drawer: stage stepper (quick move), contact facts incl. phone/source/notes (read-only; these exist in the API but the classic form never edited them), edit form, delete confirm.
+- **Projects = portfolio by status.** Summary tiles (active, planned, on hold, overdue), then groups in the order active > planned > on hold; completed and cancelled are collapsed. Inside a group overdue first, then earliest due date. Cards show owner id, due date, overdue flag. Overdue = past due date and status planned/active/on hold (stated on screen).
+- **Products = lifecycle rail.** A vertical rail idea > discovery > development > beta > launched > retired (empty stages stay visible), stage and type chips, cards with type and the recorded monthly price (free text, no currency; shown only when not 0, stated on screen).
+- **Finance = ledger + per-currency summaries.** One card per currency (net, income, expense, split bar, expense share). Currencies are never added together (test-enforced). Summaries come from the server's `totals_by_currency` over all matching entries (not just loaded rows) and say so. Ledger has separate income/expense columns, currency and entry-type chips, search. Entries are read-only (no endpoint exists for edit/delete).
+- **Software factory = project list + engineering board.** Execution-gate banner first (no worker is connected; nothing runs). Project list, then the selected project's objective, requirements, progress (done / loaded tasks) and a board backlog / in progress / blocked / done sorted by priority; cards show unfinished dependencies (computed from loaded tasks) and run counts. Task drawer: dependencies with their status, status select, execution requests with approve (dialog) and test result.
+
+### Action / API inventory (before = classic `business-page.tsx` / old software-factory, after = this checkpoint)
+
+| Page | Action | Endpoint | Gate (UI mirror, backend decides) | Before | After |
+|---|---|---|---|---|---|
+| Customers | list (search, stage) | `GET /api/companies/{id}/customers?limit&offset&stage&search` | `crm.read` | limit 25 pages | limit 100, auto-loaded to 500 |
+| Customers | create `{name,email,stage}` | `POST .../customers` | owner/admin/manager/operator | yes | yes (drawer) |
+| Customers | edit `{name,email,stage}` | `PATCH .../customers/{id}` | same | yes | yes (drawer) |
+| Customers | move stage `{stage}` | `PATCH .../customers/{id}` | same | via edit form | stepper in drawer (subset body) |
+| Customers | delete | `DELETE .../customers/{id}` | owner/admin/manager | window.confirm | ConfirmDialog, same text |
+| Projects | list / create / edit / delete | `GET/POST .../projects`, `PATCH/DELETE .../projects/{id}` (body name, description, status) | read all; create/edit/delete owner/admin/manager | yes | yes |
+| Products | list / create / edit / delete | `GET/POST .../products`, `PATCH/DELETE .../products/{id}` (name, product_type, description, status) | same | yes | yes |
+| Finance | list + `totals_by_currency` (search, currency) | `GET .../finance` | `finance.read` | limit 25 | limit 100, "load more" |
+| Finance | create `{entry_type,description,amount_minor=round(amount*100),currency,category}` | `POST .../finance` | owner/admin | yes | yes |
+| Software | list projects / create `{name,objective,requirements:[]}` | `GET/POST .../software-projects` | read all; create owner/admin/manager | yes | yes |
+| Software | tasks + runs | `GET .../software-projects/{id}/tasks`, `.../runs` | read | yes | yes |
+| Software | generate plan / create task / change status | `POST .../plan`, `POST .../tasks`, `PATCH .../tasks/{id}` | owner/admin/manager | yes | yes |
+| Software | request run `{request_id}` / approve `{approval_note}` / test result | `POST .../tasks/{id}/runs`, `POST .../runs/{id}/approve`, `GET .../runs/{id}/test-result` | manage / manage / read | yes | yes |
+
+### Behaviour changes (all minimal, none touch endpoints, bodies or authorisation)
+
+1. List page size 25 -> 100 (the API maximum), boards auto-load up to 500 records so lanes/groups are complete; beyond that a visible note says more exist. Finance pages manually by 100.
+2. Search is applied while typing (350 ms debounce) and stage/status/currency chips apply immediately, instead of an "apply" button. Currency filter is chips of currencies present in the data instead of a free 3-letter box.
+3. `window.confirm` / `window.prompt` replaced by ConfirmDialog / a dialog with a textarea (approval reason still needs >= 5 characters, note sent untrimmed as before).
+4. Requests go through the same-origin `/backend-proxy` (as `/enterprise` does) instead of `NEXT_PUBLIC_API_URL` directly; same backend routes.
+5. Role comes from `/api/me` (as in `/enterprise`) instead of the cached `abos_role`; page-level permission gate uses the existing `can()` mirror (finance needs `finance.read`, so operator/viewer see a "no permission" note instead of the server's 403 text).
+6. Finance create validates amount > 0 and a 3-letter currency in the UI before sending.
+7. Customers: stage stepper in the drawer (additive; `PATCH {stage}` is a subset of the edit body).
+8. The old tables showed a `created_at` column for projects and finance although those endpoints do not return it; the new views show `due_at` / `entry_date` instead.
+
+### Known limitations and backend proposals (not implemented)
+
+- Stage/status counts and the overdue count are computed from loaded records (labelled when partial). A counts-by-stage / by-status endpoint would make them exact beyond 500.
+- Finance: amounts assume 2 decimals for every currency (as the classic form did; wrong for JPY/KWD); needs a currency exponent. No server filter on `entry_type`; `start_date`/`end_date` filters exist but were never in the UI. Entries cannot be edited or deleted.
+- Projects have no `created_at`/`updated_at` in the list and show owner as an id only; customers have no deal value or owner; product `monthly_price` is free text without currency and is not editable here (same as before).
+- Software: server caps (100 projects, 200 tasks per project, 50 runs); no pagination UI for runs; repair-attempt and quality-metric endpoints have no UI (none before).
+- The shell remounts when moving between `/enterprise/*` and the business pages (separate layouts), refetching `/api/me`.
+- Verified in Chrome on Windows only (desktop 1440x900 and mobile 390x844, ar RTL and en LTR, owner and manager); no horizontal overflow, correct `lang`/`dir`, no console errors, drawers trap focus and close with Esc.

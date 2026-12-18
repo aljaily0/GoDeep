@@ -32,7 +32,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "approvals", labelKey: "nav_approvals", href: "/enterprise/approvals", icon: "approvals", perm: "tasks.read", status: "live" },
   ] },
   { id: "engineering", labelKey: "grp_engineering", icon: "factory", items: [
-    { id: "software-factory", labelKey: "nav_software_factory", href: "/software-factory", icon: "factory", perm: "projects.read", status: "live", legacy: true },
+    { id: "software-factory", labelKey: "nav_software_factory", href: "/software-factory", icon: "factory", perm: "projects.read", status: "live" },
     { id: "deployment", labelKey: "nav_deployment", href: U("deployment"), icon: "deploy", perm: null, status: "unavailable" },
     { id: "evolution", labelKey: "nav_evolution", href: U("evolution"), icon: "evolution", perm: null, status: "unavailable" },
   ] },
@@ -51,10 +51,10 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "continuity", labelKey: "nav_continuity", href: U("continuity"), icon: "backup", perm: null, status: "unavailable" },
   ] },
   { id: "business", labelKey: "grp_business", icon: "finance", items: [
-    { id: "customers", labelKey: "nav_customers", href: "/customers", icon: "users", perm: "crm.read", status: "live", legacy: true },
-    { id: "products", labelKey: "nav_products", href: "/products", icon: "box", perm: "projects.read", status: "live", legacy: true },
-    { id: "projects", labelKey: "nav_projects", href: "/projects", icon: "project", perm: "projects.read", status: "live", legacy: true },
-    { id: "finance", labelKey: "nav_finance", href: "/finance", icon: "finance", perm: "finance.read", status: "live", legacy: true },
+    { id: "customers", labelKey: "nav_customers", href: "/customers", icon: "users", perm: "crm.read", status: "live" },
+    { id: "products", labelKey: "nav_products", href: "/products", icon: "box", perm: "projects.read", status: "live" },
+    { id: "projects", labelKey: "nav_projects", href: "/projects", icon: "project", perm: "projects.read", status: "live" },
+    { id: "finance", labelKey: "nav_finance", href: "/finance", icon: "finance", perm: "finance.read", status: "live" },
   ] },
 ];
 

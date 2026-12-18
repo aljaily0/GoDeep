@@ -1,32 +1,281 @@
 "use client";
-import { useEffect, useState } from "react";
-const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-type Project = {id:number;name:string;objective:string;status:string;requirements:string[]};
-type Task = {id:number;title:string;description:string;role:string;status:string;priority:string;dependencies:number[]};
-type Run = {id:number;task_id:number;status:string;execution_mode:string;request_id:string;approval_note:string;created_at:string};
-type TestResult = {run_id:number;status:string;tests_executed?:boolean;reason?:string;message?:string;stdout?:string;stderr?:string;return_code?:number;recorded_at?:string};
-const priorities:Record<string,string>={low:"منخفضة",medium:"متوسطة",high:"عالية",critical:"حرجة"};
-const roles:Record<string,string>={cto:"مدير تقني",analyst:"محلل متطلبات",architect:"مهندس معمارية",frontend:"مهندس واجهة",backend:"مهندس خلفية",database:"مهندس قواعد بيانات",reviewer:"مراجع كود",qa:"ضمان الجودة",devsecops:"DevSecOps",devops:"DevOps",sre:"SRE"};
-export default function SoftwareFactory(){
- const [token,setToken]=useState(""); const [company,setCompany]=useState(""); const [role,setRole]=useState(""); const [projects,setProjects]=useState<Project[]>([]); const [selected,setSelected]=useState(""); const [tasks,setTasks]=useState<Task[]>([]); const [runs,setRuns]=useState<Run[]>([]); const [name,setName]=useState(""); const [objective,setObjective]=useState(""); const [taskTitle,setTaskTitle]=useState(""); const [taskDescription,setTaskDescription]=useState(""); const [taskRole,setTaskRole]=useState("analyst"); const [taskPriority,setTaskPriority]=useState("medium"); const [message,setMessage]=useState(""); const [error,setError]=useState(""); const [testResults,setTestResults]=useState<Record<number,TestResult>>({}); const [loadingResult,setLoadingResult]=useState<number|null>(null); const [creatingProject,setCreatingProject]=useState(false); const [sessionReady,setSessionReady]=useState(false);
- async function api(path:string,init:RequestInit={}){if(!token)throw new Error("انتهت الجلسة أو لم يتم تحميل رمز الدخول. ارجع إلى الصفحة الرئيسية وسجّل الدخول مجددًا.");if(!company)throw new Error("لم يتم تحديد الشركة. اختر الشركة من الصفحة الرئيسية ثم أعد المحاولة.");let r:Response;try{r=await fetch(API.replace(/\/$/,"")+path,{...init,headers:{Accept:"application/json",...(init.body?{"Content-Type":"application/json"}:{}),Authorization:`Bearer ${token}`,...(init.headers||{})}});}catch{throw new Error(`تعذر الاتصال بالخادم (${API}). تحقق من تشغيل Backend ومن إعداد NEXT_PUBLIC_API_URL.`)}const d=await r.json().catch(()=>({}));if(r.status===401){try{sessionStorage.removeItem("abos_token");sessionStorage.removeItem("abos_company");sessionStorage.removeItem("abos_role");}catch{}setToken("");setCompany("");setRole("");throw new Error("انتهت صلاحية جلسة الدخول أو أن رمز الدخول غير صالح. أُزيلت الجلسة الحالية؛ ارجع إلى الصفحة الرئيسية وسجّل الدخول مجددًا.");}if(r.status===403)throw new Error("ليست لديك صلاحية لتنفيذ هذا الإجراء.");if(!r.ok){const detail=typeof d.detail==="string"?d.detail:Array.isArray(d.detail)?d.detail.map((x:any)=>x.msg||JSON.stringify(x)).join("؛ "):"";throw new Error(detail||`فشل الطلب (${r.status})`);}return d;}
- async function loadProjects(t=token,c=company){if(!t||!c)return;const d=await api(`/api/companies/${c}/software-projects`);setProjects(d.items||[]);}
- async function loadTasks(projectId=selected){if(!projectId)return;const d=await api(`/api/companies/${company}/software-projects/${projectId}/tasks`);setTasks(d.items||[]);const r=await api(`/api/companies/${company}/software-projects/${projectId}/runs`);setRuns(r.items||[]);}
- useEffect(()=>{try{setToken(sessionStorage.getItem("abos_token")||"");setCompany(sessionStorage.getItem("abos_company")||"");setRole(sessionStorage.getItem("abos_role")||"");}catch{}finally{setSessionReady(true);}},[]);
- useEffect(()=>{if(token&&company)loadProjects().catch(e=>setError(e.message));},[token,company]);
- useEffect(()=>{if(selected)loadTasks(selected).catch(e=>setError(e.message));else setTasks([]);},[selected]);
- async function createProject(e:React.FormEvent){e.preventDefault();if(creatingProject)return;const cleanName=name.trim();if(cleanName.length<2){setError("اسم المشروع يجب أن يتكون من حرفين على الأقل.");return;}setCreatingProject(true);setError("");setMessage("");try{const p=await api(`/api/companies/${company}/software-projects`,{method:"POST",body:JSON.stringify({name:cleanName,objective:objective.trim(),requirements:[]})});if(!p||!Number.isInteger(Number(p.id)))throw new Error("استجاب الخادم دون معرّف مشروع صالح؛ راجع سجل الخادم قبل إعادة المحاولة.");setProjects(old=>[p,...old.filter(x=>x.id!==p.id)]);setSelected(String(p.id));setName("");setObjective("");setTasks([]);setRuns([]);setMessage(`تم إنشاء المشروع «${p.name||cleanName}» بنجاح (رقم ${p.id}).`);void loadProjects().catch((refreshError:any)=>setError(`تم إنشاء المشروع، لكن تعذر تحديث القائمة: ${refreshError.message}`));}catch(e:any){setError(e instanceof Error?e.message:"تعذر إنشاء المشروع. راجع اتصال الخادم وسجلات Backend.");}finally{setCreatingProject(false);}}
- async function createTask(e:React.FormEvent){e.preventDefault();setError("");setMessage("");try{await api(`/api/companies/${company}/software-projects/${selected}/tasks`,{method:"POST",body:JSON.stringify({title:taskTitle,description:taskDescription,role:taskRole,priority:taskPriority})});setTaskTitle("");setTaskDescription("");setTaskPriority("medium");await loadTasks();setMessage("تم إنشاء المهمة. لم تُنفذ تلقائيًا؛ هذه النسخة تدير التخطيط والتتبع فقط.");}catch(e:any){setError(e.message)}}
- async function generatePlan(){if(!selected)return;setError("");setMessage("");try{const d=await api(`/api/companies/${company}/software-projects/${selected}/plan`,{method:"POST"});await loadTasks();setMessage(`${d.message||"تم إنشاء الخطة"} عدد المهام: ${(d.items||[]).length}`);}catch(e:any){setError(e.message)}}
- async function updateTask(id:number,status:string){try{await api(`/api/companies/${company}/software-projects/${selected}/tasks/${id}`,{method:"PATCH",body:JSON.stringify({status})});await loadTasks();}catch(e:any){setError(e.message)}}
- async function requestRun(id:number){setError("");setMessage("");try{const rid=`ui-${Date.now()}-${Math.random().toString(36).slice(2,10)}`;const d=await api(`/api/companies/${company}/software-projects/${selected}/tasks/${id}/runs`,{method:"POST",body:JSON.stringify({request_id:rid})});await loadTasks();setMessage(`تم تسجيل طلب التنفيذ #${d.id} للمراجعة. لم يُشغّل أي كود.`);}catch(e:any){setError(e.message)}}
- async function loadTestResult(id:number){setLoadingResult(id);setError("");try{const d=await api(`/api/companies/${company}/software-projects/${selected}/runs/${id}/test-result`);setTestResults(old=>({...old,[id]:d}));}catch(e:any){setError(e.message)}finally{setLoadingResult(null)}}
- async function approveRun(id:number){const note=window.prompt("اكتب سبب الموافقة. لن يبدأ التنفيذ الفعلي في هذا الإصدار:");if(!note||note.trim().length<5)return;setError("");try{const d=await api(`/api/companies/${company}/software-projects/${selected}/runs/${id}/approve`,{method:"POST",body:JSON.stringify({approval_note:note})});await loadTasks();setMessage(d.message||"تم تسجيل الموافقة.");}catch(e:any){setError(e.message)}}
- if(!sessionReady)return <main className="page-shell"><p>جارٍ تحميل الجلسة…</p></main>;
- if(!token||!company)return <main className="page-shell"><h1>AI Software Factory</h1><p>لم يتم العثور على جلسة دخول. سجّل الدخول من الصفحة الرئيسية أولًا، ثم افتح هذه الصفحة.</p><a href="/">العودة إلى النظام</a></main>;
- const canManage=["owner","admin","manager"].includes(role);
- return <main className="page-shell" style={{maxWidth:1100,margin:"0 auto",padding:24}}><p><a href="/">العودة إلى لوحة النظام</a></p><h1>AI Software Factory</h1><p>إدارة المشاريع والمهام مع بوابة تدقيق لطلبات التنفيذ. الطلبات تتطلب موافقة، لكن عامل التنفيذ المعزول غير موصول في هذا الإصدار؛ لا يتم تشغيل كود أو نشر تلقائيًا.</p>{message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
- <section className="panel" style={{padding:16,marginBottom:20}}><h2>المشاريع البرمجية</h2><label>اختر مشروعًا <select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">اختر مشروعًا</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>{projects.length===0&&<p>لا توجد مشاريع بعد.</p>}{selected&&projects.filter(p=>String(p.id)===selected).map(p=><div key={p.id}><h3>{p.name}</h3><p>{p.objective||"لا يوجد وصف"}</p><p>الحالة: {p.status}</p></div>)}{canManage&&<form onSubmit={createProject} style={{display:"grid",gap:8,marginTop:16}}><h3>إنشاء مشروع</h3><input required minLength={2} maxLength={200} value={name} onChange={e=>setName(e.target.value)} placeholder="اسم المشروع"/><textarea value={objective} onChange={e=>setObjective(e.target.value)} maxLength={10000} placeholder="الهدف ونطاق العمل"/><button type="submit">إنشاء المشروع</button></form>}</section>
- {selected&&<section className="panel" style={{padding:16}}><h2>مهام الفريق الهندسي</h2>{canManage&&<div style={{marginBottom:12}}><button type="button" onClick={generatePlan}>توليد خطة أولية وإنشاء المهام</button><p>تُنشئ الخطة مهامًا محلية بأولويات واعتماديات. طلبات التنفيذ تُسجّل وتُراجع فقط؛ لا يوجد عامل تشغيل متصل حتى الآن.</p></div>}{canManage&&<form onSubmit={createTask} style={{display:"grid",gap:8,marginBottom:16}}><input required minLength={2} maxLength={240} value={taskTitle} onChange={e=>setTaskTitle(e.target.value)} placeholder="عنوان المهمة"/><textarea value={taskDescription} onChange={e=>setTaskDescription(e.target.value)} placeholder="وصف المهمة"/><label>الأولوية<select value={taskPriority} onChange={e=>setTaskPriority(e.target.value)}>{Object.entries(priorities).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label><label>الموظف الافتراضي<select value={taskRole} onChange={e=>setTaskRole(e.target.value)}>{Object.entries(roles).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label><button type="submit">إضافة مهمة</button></form>}{tasks.length===0?<p>لا توجد مهام لهذا المشروع.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>المهمة</th><th>الدور</th><th>الأولوية</th><th>المهام السابقة المطلوبة</th><th>الحالة</th><th>تحديث الحالة</th><th>بوابة التنفيذ</th></tr></thead><tbody>{tasks.map(t=><tr key={t.id}><td><strong>{t.title}</strong><br/>{t.description}</td><td>{roles[t.role]||t.role}</td><td>{priorities[t.priority]||t.priority}</td><td>{(t.dependencies||[]).map(id=>`#${id}`).join(", ")||"لا توجد"}</td><td>{t.status}</td><td>{canManage&&<select value={t.status} onChange={e=>updateTask(t.id,e.target.value)}><option value="backlog">قائمة الانتظار</option><option value="in_progress">قيد التنفيذ</option><option value="blocked">متوقفة</option><option value="done">مكتملة</option></select>}</td><td>{canManage&&<button type="button" onClick={()=>requestRun(t.id)}>طلب تنفيذ</button>}<br/>{runs.filter(r=>r.task_id===t.id).map(r=><div key={r.id} style={{borderTop:"1px solid #ddd",paddingTop:6,marginTop:6}}>طلب #{r.id}: {r.status}{canManage&&r.status==="awaiting_approval"&&<button type="button" onClick={()=>approveRun(r.id)}>موافقة</button>}<br/><button type="button" onClick={()=>loadTestResult(r.id)} disabled={loadingResult===r.id}>{loadingResult===r.id?"جارٍ تحميل النتيجة…":"عرض نتيجة الاختبار"}</button>{testResults[r.id]&&<div role="status"><p>نتيجة الاختبار: {testResults[r.id].status} — {testResults[r.id].tests_executed?"تم تشغيل الاختبارات":"لم يتم تشغيل الاختبارات"}</p>{testResults[r.id].message&&<p>{testResults[r.id].message}</p>}{testResults[r.id].reason&&<p>السبب: {testResults[r.id].reason}</p>}{testResults[r.id].return_code!==undefined&&<p>رمز الخروج: {testResults[r.id].return_code}</p>}{testResults[r.id].stdout&&<details><summary>مخرجات الاختبار</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{testResults[r.id].stdout}</pre></details>}{testResults[r.id].stderr&&<details><summary>أخطاء الاختبار</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{testResults[r.id].stderr}</pre></details>}</div>}</div>)}</td></tr>)}</tbody></table></div>}</section>}
- </main>;
+import { useCallback, useMemo, useState } from "react";
+import { Badge } from "../_design-system/components/Badge";
+import type { Tone } from "../_design-system/components/Badge";
+import { Button } from "../_design-system/components/Button";
+import { Dialog } from "../_design-system/components/Dialog";
+import { Drawer } from "../_design-system/components/Drawer";
+import { Input } from "../_design-system/components/Field";
+import { Icon } from "../_design-system/components/Icon";
+import { EmptyState, LoadingState } from "../_design-system/components/States";
+import { useToast } from "../_design-system/components/Toast";
+import { companyPath } from "../enterprise/_lib/api-client";
+import { BizProblem } from "../enterprise/_lib/biz-ui";
+import {
+  SOFTWARE_PRIORITIES, SOFTWARE_ROLES, SOFTWARE_STATUSES, canBiz, groupInOrder, isValidApprovalNote, newRunRequestId, runsByTask,
+  softwareProgress, sortSoftwareTasks, unfinishedDependencies,
+} from "../enterprise/_lib/business-logic";
+import type { SoftwareProject, SoftwareRun, SoftwareTask } from "../enterprise/_lib/business-logic";
+import { Ltr } from "../enterprise/_lib/centre-ui";
+import { formatDate, formatNumber } from "../enterprise/_lib/i18n";
+import { useSession } from "../enterprise/_lib/session";
+import { PageHeader, RequirePermission } from "../enterprise/_lib/ui";
+import { useAction } from "../enterprise/_lib/use-action";
+import { useAsync } from "../enterprise/_lib/use-async";
+
+interface TestResult { run_id: number; status: string; tests_executed?: boolean; reason?: string; message?: string; stdout?: string; stderr?: string; return_code?: number; recorded_at?: string }
+const PRIORITY_TONE: Record<string, Tone> = { low: "neutral", medium: "info", high: "warning", critical: "error" };
+
+function SoftwareFactoryView() {
+  const { t, lang, client, orgId, role } = useSession();
+  const toast = useToast();
+  const canManage = canBiz(role, "software", "create");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+
+  const projectsQ = useAsync(useCallback(async () => (await client.get<{ items: SoftwareProject[] }>(companyPath(orgId as number, "/software-projects"))).items ?? [], [client, orgId]), orgId !== null);
+  const projects = projectsQ.data ?? [];
+  const project = projects.find((p) => p.id === selectedId) ?? null;
+
+  const workQ = useAsync(useCallback(async () => {
+    const base = companyPath(orgId as number, `/software-projects/${selectedId}`);
+    const tasks = (await client.get<{ items: SoftwareTask[] }>(`${base}/tasks`)).items ?? [];
+    const runs = (await client.get<{ items: SoftwareRun[] }>(`${base}/runs`)).items ?? [];
+    return { projectId: selectedId as number, tasks, runs };
+  }, [client, orgId, selectedId]), orgId !== null && selectedId !== null);
+  const work = workQ.data && workQ.data.projectId === selectedId ? workQ.data : null;
+  const tasks = work?.tasks ?? [], runs = work?.runs ?? [];
+
+  const [taskId, setTaskId] = useState<number | null>(null);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [pName, setPName] = useState(""), [pObjective, setPObjective] = useState("");
+  const [tTitle, setTTitle] = useState(""), [tDesc, setTDesc] = useState(""), [tPriority, setTPriority] = useState("medium"), [tRole, setTRole] = useState("analyst");
+  const [approving, setApproving] = useState<SoftwareRun | null>(null);
+  const [note, setNote] = useState("");
+  const [results, setResults] = useState<Record<number, TestResult>>({});
+  const [loadingResult, setLoadingResult] = useState<number | null>(null);
+  const [nameErr, setNameErr] = useState("");
+  const createProject = useAction(), createTask = useAction(), plan = useAction(), statusA = useAction(), runA = useAction(), approve = useAction(), testA = useAction();
+
+  const base = (pid: number) => companyPath(orgId as number, `/software-projects/${pid}`);
+  const grouped = useMemo(() => groupInOrder(sortSoftwareTasks(tasks), SOFTWARE_STATUSES, (x) => x.status), [tasks]);
+  const byTask = useMemo(() => runsByTask(runs), [runs]);
+  const progress = useMemo(() => softwareProgress(tasks), [tasks]);
+  const task = taskId !== null ? tasks.find((x) => x.id === taskId) ?? null : null;
+  const label = (prefix: string, v: string) => { const k = `${prefix}${v}`; const s = t(k); return s === k ? v : s; };
+
+  async function submitProject(e: React.FormEvent) {
+    e.preventDefault(); if (createProject.busy || orgId === null) return;
+    const name = pName.trim();
+    if (name.length < 2) { setNameErr(t("bz_sf_projectNameShort")); return; }
+    setNameErr("");
+    const p = await createProject.run(() => client.post<SoftwareProject>(companyPath(orgId, "/software-projects"), { body: { name, objective: pObjective.trim(), requirements: [] } }));
+    if (p === undefined) return;
+    if (!p || !Number.isInteger(Number(p.id))) { toast.push("error", t("bz_requestFailed")); return; }
+    toast.push("success", t("bz_sf_projectCreated", { name: p.name || name, id: p.id }));
+    setPName(""); setPObjective(""); setNewProjectOpen(false); setSelectedId(p.id); void projectsQ.reload();
+  }
+  async function submitTask(e: React.FormEvent) {
+    e.preventDefault(); if (createTask.busy || selectedId === null) return;
+    const ok = await createTask.run(() => client.post(`${base(selectedId)}/tasks`, { body: { title: tTitle, description: tDesc, role: tRole, priority: tPriority } }));
+    if (ok === undefined) return;
+    setTTitle(""); setTDesc(""); setTPriority("medium"); setNewTaskOpen(false); toast.push("success", t("bz_sf_taskCreated")); void workQ.reload();
+  }
+  async function generatePlan() {
+    if (selectedId === null || plan.busy) return;
+    const d = await plan.run(() => client.post<{ items?: unknown[]; message?: string }>(`${base(selectedId)}/plan`));
+    if (d === undefined) return;
+    toast.push("success", `${d?.message || t("bz_sf_planDone")} ${t("bz_sf_planCount", { n: (d?.items ?? []).length })}`); void workQ.reload();
+  }
+  async function setStatus(x: SoftwareTask, status: string) {
+    if (selectedId === null || statusA.busy || status === x.status) return;
+    const ok = await statusA.run(() => client.patch(`${base(selectedId)}/tasks/${x.id}`, { body: { status } }));
+    if (ok !== undefined) void workQ.reload();
+  }
+  async function requestRun(x: SoftwareTask) {
+    if (selectedId === null || runA.busy) return;
+    const d = await runA.run(() => client.post<{ id: number }>(`${base(selectedId)}/tasks/${x.id}/runs`, { body: { request_id: newRunRequestId() } }));
+    if (d === undefined) return;
+    toast.push("success", t("bz_sf_runRequested", { id: d?.id ?? "" })); void workQ.reload();
+  }
+  async function submitApproval(e: React.FormEvent) {
+    e.preventDefault(); if (!approving || selectedId === null || approve.busy || !isValidApprovalNote(note)) return;
+    const run = approving;
+    const d = await approve.run(() => client.post<{ message?: string }>(`${base(selectedId)}/runs/${run.id}/approve`, { body: { approval_note: note } }));
+    if (d === undefined) return;
+    toast.push("success", d?.message || t("bz_sf_approved")); setApproving(null); setNote(""); void workQ.reload();
+  }
+  async function loadResult(run: SoftwareRun) {
+    if (selectedId === null) return;
+    setLoadingResult(run.id);
+    const d = await testA.run(() => client.get<TestResult>(`${base(selectedId)}/runs/${run.id}/test-result`));
+    setLoadingResult(null);
+    if (d !== undefined) setResults((old) => ({ ...old, [run.id]: d }));
+  }
+
+  const laneTone = (s: string) => (s === "done" ? "success" : s === "blocked" ? "error" : s === "in_progress" ? "info" : "neutral");
+  const card = (x: SoftwareTask) => {
+    const waiting = x.status === "done" ? [] : unfinishedDependencies(x, tasks);
+    const rs = byTask.get(x.id) ?? [];
+    return (
+      <button key={x.id} type="button" className="bz-card" aria-haspopup="dialog" aria-label={t("bz_openRecord", { name: x.title })} onClick={() => { setTaskId(x.id); statusA.clear(); runA.clear(); approve.clear(); testA.clear(); }}>
+        <span className="bz-card-title">{x.title}</span>
+        <span className="bz-card-meta"><Badge tone={PRIORITY_TONE[x.priority] ?? "neutral"}>{label("bz_sf_pr_", x.priority)}</Badge><span>{label("bz_sf_role_", x.role)}</span><bdi dir="ltr">#{x.id}</bdi></span>
+        {waiting.length > 0 && <span className="bz-card-wait"><Icon name="lock" size={12} /> {t("bz_sf_waiting", { ids: waiting.map((i) => `\u2066#${i}\u2069`).join(lang === "ar" ? "\u060C " : ", ") })}</span>}
+        {rs.length > 0 && <span className="au-note">{t("bz_sf_runs")}: {formatNumber(lang, rs.length)}{rs.some((r) => r.status === "awaiting_approval") ? ` · ${label("bz_sf_runst_", "awaiting_approval")}` : ""}</span>}
+      </button>
+    );
+  };
+
+  const taskRuns = task ? byTask.get(task.id) ?? [] : [];
+  return (
+    <>
+      <PageHeader title={t("nav_software_factory")} description={t("bz_sf_sub")}>
+        <Button onClick={() => { void projectsQ.reload(); if (selectedId !== null) void workQ.reload(); }} loading={(projectsQ.status === "loading" && projectsQ.data !== null) || (workQ.status === "loading" && workQ.data !== null)} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
+        {canManage && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => { setNewProjectOpen(true); createProject.clear(); setNameErr(""); }}>{t("bz_sf_newProject")}</Button>}
+      </PageHeader>
+      <div className="au-banner au-banner--info" role="note"><Icon name="shield" size={18} /><div><strong>{t("bz_sf_gateTitle")}</strong><small>{t("bz_sf_gateBody")}</small></div></div>
+      {!canManage && <p className="au-note" style={{ marginTop: 8 }}><Icon name="lock" size={14} /> {t("bz_sf_viewOnly")}</p>}
+
+      <BizProblem error={projectsQ.error} onRetry={() => void projectsQ.reload()} />
+      <div className="bz-sf">
+        <aside className="bz-sf-list" aria-label={t("bz_sf_projects")}>
+          <h2 className="au-section-title">{t("bz_sf_projects")}<small>{formatNumber(lang, projects.length)}</small></h2>
+          {projectsQ.status === "loading" && projectsQ.data === null ? <LoadingState label={t("loading")} />
+            : projects.length === 0 && projectsQ.status === "ready" ? <EmptyState icon="factory" title={t("bz_sf_noProjects")} />
+            : <ul>{projects.map((p) => (
+              <li key={p.id}><button type="button" className={`bz-sf-item${p.id === selectedId ? " is-active" : ""}`} aria-pressed={p.id === selectedId} onClick={() => { setSelectedId(p.id); setTaskId(null); }}>
+                <span className="bz-card-title">{p.name}</span>
+                <span className="bz-card-meta"><Badge tone="neutral">{label("bz_sf_pst_", p.status)}</Badge><span>{formatDate(lang, p.updated_at)}</span></span>
+              </button></li>))}</ul>}
+          {projects.length >= 100 && <p className="au-note">{t("bz_sf_projectsCap")}</p>}
+        </aside>
+
+        <section className="bz-sf-work" aria-live="polite">
+          {!project ? <EmptyState icon="factory" title={t("bz_sf_pick")} /> : (
+            <>
+              <header className="bz-sf-head">
+                <div>
+                  <h2>{project.name}</h2>
+                  <p className="au-pagehead-desc">{project.objective || t("bz_sf_noObjective")}</p>
+                  {project.requirements.length > 0 && <div className="bz-reqs" aria-label={t("bz_sf_requirements")}>{project.requirements.map((r, i) => <span key={i} className="au-chip-static">{r}</span>)}</div>}
+                </div>
+                {canManage && <div className="au-inline">
+                  <Button onClick={() => void generatePlan()} loading={plan.busy} icon={<Icon name="evolution" size={16} />}>{t("bz_sf_genPlan")}</Button>
+                  <Button variant="primary" onClick={() => { setNewTaskOpen(true); createTask.clear(); }} icon={<Icon name="plus" size={16} />}>{t("bz_sf_newTask")}</Button>
+                </div>}
+              </header>
+              {canManage && <p className="au-note">{t("bz_sf_genPlanNote")}</p>}
+              <BizProblem error={plan.error ?? workQ.error} onRetry={() => void workQ.reload()} />
+              {work === null ? <LoadingState label={t("loading")} />
+                : tasks.length === 0 ? <EmptyState icon="tasks" title={t("bz_sf_noTasks")} />
+                : (
+                  <>
+                    <div className="bz-progress" role="group" aria-label={t("bz_sf_progress", { done: progress.done, total: progress.total })}>
+                      <div className="cc-bar"><span style={{ width: `${progress.pct}%` }} /></div>
+                      <span className="au-note">{t("bz_sf_progress", { done: formatNumber(lang, progress.done), total: formatNumber(lang, progress.total) })} · {tasks.length >= 200 ? t("bz_sf_tasksCap") : ""}</span>
+                    </div>
+                    <div className="bz-sfboard" role="list" aria-label={t("bz_sf_tasksTitle")}>
+                      {grouped.groups.map(({ key, items }) => (
+                        <section key={key} className={`bz-lane bz-lane--${laneTone(key)}`} role="listitem" aria-labelledby={`sf-lane-${key}`}>
+                          <h3 className="bz-lane-head" id={`sf-lane-${key}`}><span>{t(`bz_sf_st_${key}`)}</span><span className="au-tab-count">{items.length}</span></h3>
+                          <div className="bz-lane-body">{items.length === 0 ? <p className="tk-empty">{t("bz_sf_laneEmpty")}</p> : items.map(card)}</div>
+                        </section>))}
+                      {grouped.other.length > 0 && <section className="bz-lane" role="listitem" aria-labelledby="sf-lane-other"><h3 className="bz-lane-head" id="sf-lane-other"><span>{t("bz_cu_other")}</span><span className="au-tab-count">{grouped.other.length}</span></h3><div className="bz-lane-body">{grouped.other.map(card)}</div></section>}
+                    </div>
+                  </>
+                )}
+            </>
+          )}
+        </section>
+      </div>
+
+      {task && (
+        <Drawer open onClose={() => setTaskId(null)} size="lg" title={task.title} closeLabel={t("ui_closePanel")}
+          subtitle={<><Badge tone={PRIORITY_TONE[task.priority] ?? "neutral"}>{label("bz_sf_pr_", task.priority)}</Badge><span>{t(`bz_sf_st_${task.status}`) === `bz_sf_st_${task.status}` ? task.status : t(`bz_sf_st_${task.status}`)}</span><bdi dir="ltr">#{task.id}</bdi></>}
+          footer={canManage ? <Button variant="primary" loading={runA.busy} onClick={() => void requestRun(task)}>{t("bz_sf_requestRun")}</Button> : undefined}>
+          <BizProblem error={statusA.error ?? runA.error ?? approve.error ?? testA.error} />
+          {task.description && <section className="au-block" aria-labelledby="sf-desc"><h3 id="sf-desc">{t("description")}</h3><p style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.description}</p></section>}
+          <dl className="au-kv">
+            <dt>{t("bz_sf_taskRole")}</dt><dd>{label("bz_sf_role_", task.role)}</dd>
+            <dt>{t("bz_sf_deps")}</dt>
+            <dd>{task.dependencies.length === 0 ? t("bz_sf_depsNone") : <ul className="bz-deps">{task.dependencies.map((id) => {
+              const dep = tasks.find((x) => x.id === id);
+              return <li key={id}><bdi dir="ltr">#{id}</bdi> {dep ? <>{dep.title} <Badge tone={dep.status === "done" ? "success" : "warning"}>{label("bz_sf_st_", dep.status)}</Badge></> : null}</li>;
+            })}</ul>}<p className="au-note">{t("bz_sf_depsHint")}</p></dd>
+            <dt>{t("createdAt")}</dt><dd>{formatDate(lang, task.created_at)}</dd>
+            <dt>{t("bz_sf_updatedAt")}</dt><dd>{formatDate(lang, task.updated_at)}</dd>
+          </dl>
+          {canManage && (
+            <div className="au-field"><label htmlFor="sf-status">{t("bz_sf_changeStatus")}</label>
+              <select id="sf-status" className="au-select au-select--field" value={task.status} disabled={statusA.busy} onChange={(e) => void setStatus(task, e.target.value)}>
+                {SOFTWARE_STATUSES.map((s) => <option key={s} value={s}>{t(`bz_sf_st_${s}`)}</option>)}</select></div>)}
+          <section aria-labelledby="sf-runs">
+            <h3 className="au-section-title" id="sf-runs">{t("bz_sf_runs")}<small>{formatNumber(lang, taskRuns.length)}</small></h3>
+            {taskRuns.length === 0 ? <p className="au-note">{t("bz_sf_noRuns")}</p> : (
+              <ul className="bz-runs">{taskRuns.map((r) => (
+                <li key={r.id} className="bz-run">
+                  <div className="bz-run-head"><strong>{t("bz_sf_runN", { id: r.id })}</strong><Badge tone={r.status === "awaiting_approval" ? "warning" : "info"}>{label("bz_sf_runst_", r.status)}</Badge><span className="au-note">{formatDate(lang, r.created_at)}</span></div>
+                  {r.approval_note && <p className="au-note">{r.approval_note}</p>}
+                  <div className="au-inline">
+                    {canManage && r.status === "awaiting_approval" && <Button size="sm" variant="primary" onClick={() => { setApproving(r); setNote(""); approve.clear(); }}>{t("bz_sf_approve")}</Button>}
+                    <Button size="sm" onClick={() => void loadResult(r)} loading={loadingResult === r.id}>{loadingResult === r.id ? t("bz_sf_loadingTest") : t("bz_sf_showTest")}</Button>
+                  </div>
+                  {results[r.id] && (
+                    <div className="au-block" role="status">
+                      <h3>{t("bz_sf_testResult")}: <bdi dir="ltr">{results[r.id].status}</bdi></h3>
+                      <p>{results[r.id].tests_executed ? t("bz_sf_testRan") : t("bz_sf_testNotRan")}</p>
+                      {results[r.id].message && <p>{results[r.id].message}</p>}
+                      {results[r.id].reason && <p>{t("bz_sf_reason")}: {results[r.id].reason}</p>}
+                      {results[r.id].return_code !== undefined && <p>{t("bz_sf_exitCode")}: <bdi dir="ltr">{results[r.id].return_code}</bdi></p>}
+                      {results[r.id].stdout && <details><summary>{t("bz_sf_stdout")}</summary><pre className="au-pre" dir="ltr">{results[r.id].stdout}</pre></details>}
+                      {results[r.id].stderr && <details><summary>{t("bz_sf_stderr")}</summary><pre className="au-pre" dir="ltr">{results[r.id].stderr}</pre></details>}
+                    </div>)}
+                </li>))}</ul>)}
+          </section>
+        </Drawer>
+      )}
+
+      <Drawer open={newProjectOpen} onClose={() => setNewProjectOpen(false)} title={t("bz_sf_newProject")} closeLabel={t("ui_closePanel")}
+        footer={<><Button onClick={() => setNewProjectOpen(false)}>{t("cancel")}</Button>
+          <Button variant="primary" type="submit" form="sf-proj-form" loading={createProject.busy} disabled={pName.trim().length < 2}>{createProject.busy ? t("creating") : t("create")}</Button></>}>
+        <form id="sf-proj-form" onSubmit={submitProject} className="au-stack">
+          <Input label={t("bz_sf_projName")} value={pName} onChange={(e) => setPName(e.target.value)} required minLength={2} maxLength={200} error={nameErr || undefined} hint={t("bz_minTwo")} />
+          <div className="au-field"><label htmlFor="sf-obj">{t("bz_sf_objective")}</label><textarea id="sf-obj" className="au-textarea" value={pObjective} onChange={(e) => setPObjective(e.target.value)} maxLength={10000} /></div>
+          <BizProblem error={createProject.error} />
+        </form>
+      </Drawer>
+
+      <Drawer open={newTaskOpen} onClose={() => setNewTaskOpen(false)} title={t("bz_sf_newTask")} closeLabel={t("ui_closePanel")}
+        footer={<><Button onClick={() => setNewTaskOpen(false)}>{t("cancel")}</Button>
+          <Button variant="primary" type="submit" form="sf-task-form" loading={createTask.busy} disabled={tTitle.trim().length < 2}>{createTask.busy ? t("creating") : t("create")}</Button></>}>
+        <form id="sf-task-form" onSubmit={submitTask} className="au-stack">
+          <Input label={t("bz_sf_taskTitle")} value={tTitle} onChange={(e) => setTTitle(e.target.value)} required minLength={2} maxLength={240} hint={t("bz_minTwo")} />
+          <div className="au-field"><label htmlFor="sf-tdesc">{t("bz_sf_taskDesc")}</label><textarea id="sf-tdesc" className="au-textarea" value={tDesc} onChange={(e) => setTDesc(e.target.value)} maxLength={10000} /></div>
+          <div className="au-field"><label htmlFor="sf-tpri">{t("bz_sf_taskPriority")}</label>
+            <select id="sf-tpri" className="au-select au-select--field" value={tPriority} onChange={(e) => setTPriority(e.target.value)}>{SOFTWARE_PRIORITIES.map((p) => <option key={p} value={p}>{t(`bz_sf_pr_${p}`)}</option>)}</select></div>
+          <div className="au-field"><label htmlFor="sf-trole">{t("bz_sf_taskRole")}</label>
+            <select id="sf-trole" className="au-select au-select--field" value={tRole} onChange={(e) => setTRole(e.target.value)}>{SOFTWARE_ROLES.map((p) => <option key={p} value={p}>{t(`bz_sf_role_${p}`)}</option>)}</select></div>
+          <p className="au-note">{t("bz_sf_genPlanNote")}</p>
+          <BizProblem error={createTask.error} />
+        </form>
+      </Drawer>
+
+      <Dialog open={approving !== null} onClose={() => setApproving(null)} title={approving ? t("bz_sf_approveTitle", { id: approving.id }) : ""}
+        actions={<><Button onClick={() => setApproving(null)} disabled={approve.busy}>{t("cancel")}</Button>
+          <Button variant="primary" type="submit" form="sf-approve-form" loading={approve.busy} disabled={!isValidApprovalNote(note)}>{t("bz_sf_approve")}</Button></>}>
+        <form id="sf-approve-form" onSubmit={submitApproval} className="au-stack">
+          <p>{t("bz_sf_approveBody")}</p>
+          <div className="au-field"><label htmlFor="sf-note">{t("bz_sf_approveNote")}</label>
+            <textarea id="sf-note" className="au-textarea" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} required minLength={5} />
+            <span className="au-field-hint">{t("bz_sf_approveMin")}</span></div>
+          <BizProblem error={approve.error} />
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+export default function SoftwareFactoryPage() {
+  return <RequirePermission permission="projects.read"><SoftwareFactoryView /></RequirePermission>;
 }

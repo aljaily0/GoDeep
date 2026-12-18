@@ -55,6 +55,9 @@ export interface ApiClient {
   get<T>(path: string, o?: RequestOptions): Promise<T>;
   /** POST; if `idempotent` is true (or a key is given) an Idempotency-Key header is sent. Reuse the same key to retry. */
   post<T>(path: string, o?: RequestOptions & { idempotent?: boolean }): Promise<T>;
+  /** Added for the classic business endpoints (/api/companies/...), which update with PATCH and remove with DELETE. */
+  patch<T>(path: string, o?: RequestOptions): Promise<T>;
+  del<T>(path: string, o?: RequestOptions): Promise<T>;
 }
 
 async function toProblem(res: Response): Promise<ApiProblemError> {
@@ -104,9 +107,13 @@ export function createApiClient(opts: ClientOptions): ApiClient {
   return {
     get: (p, o) => request("GET", p, o),
     post: (p, o) => request("POST", p, o),
+    patch: (p, o) => request("PATCH", p, o),
+    del: (p, o) => request("DELETE", p, o),
   };
 }
 
+/** Classic business endpoints (customers, projects, products, finance, software-projects) are keyed by company id. */
+export const companyPath = (companyId: number | string, suffix = "") => `/api/companies/${companyId}${suffix}`;
 export const orgPath = (orgId: number | string, suffix = "") => `/api/v1/organizations/${orgId}${suffix}`;
 
 /** Follow next_cursor until exhausted or maxPages reached (guards against runaway loops). */
