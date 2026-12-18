@@ -107,3 +107,43 @@ Not completed because the Docker engine hung again (`docker ps` returned nothing
 - PostgreSQL client certificates for app/monitor/backup roles (`clientcert=verify-full`, needs certificates whose CN equals the role): not done; only replication uses a client cert. Password (SCRAM) over verified TLS is the client authentication.
 - `docs/operations/runbook-*`: only the two commands that stop working (Patroni REST, redis-cli) were updated.
 - Rotation and PKI integration are procedures, not exercised here.
+
+
+## 8. Live verification results (2026-12-18)
+
+Environment: Windows 10, Docker Desktop (engine 29.5.2), 8 GB RAM, compose project `tlsv` with a port-remapping override (nothing published on the default ports), dev certificates from `ha/tls/gen-dev-certs.sh`, random throw-away secrets. Images: `quay.io/coreos/etcd:v3.5.17`, `tlsv-patroni*` built from `ha/patroni/Dockerfile` (`postgres:16-bookworm` + Patroni 4.0.6 / PostgreSQL 16.16 / OpenSSL 3.0.22, ~806 MB each, one shared layer set), `haproxy:3.0.32-alpine`, `postgres-exporter:v0.16.0`, `redis_exporter:v1.67.0`, `redis:7.4-alpine`, `prom/prometheus:v2.55.1` (a throw-away container using the real job definitions of `observability/prometheus-ha.yml`, 5 s interval, `scheme: https` + `ca_file` for the Patroni job). The disk of this Docker Desktop VM was very slow (etcd logged "slow disk" warnings, `pg_basebackup` of a 78 MB cluster took minutes), which matters for the failover result below.
+
+### 8.1 Configuration bugs found by the live test (fixed in the same change)
+
+The configuration committed in fc468eb could NOT start a cluster. Three defects, each fixed minimally:
+
+1. **etcd rejects every gRPC-gateway request from a client certificate that has a CommonName once authentication is enabled.** Patroni's etcd3 client and `etcd-auth-init` talk to the `/v3` JSON gateway; after `etcd-auth-init` enabled auth every call returned HTTP 400 `CommonName of client sending a request against gateway will be ignored and not used as expected`, so Patroni looped on "waiting on etcd". Fix: `ha/tls/gen-dev-certs.sh` issues the etcd-client certificates (`etcd-auth-init`, `patroni1..3`) without a CN (subject `O=Aurora DEV`; the servers verify the DNS SANs, identity comes from the etcd user/password). Existing certificates must be re-issued (`--renew`) and the Patroni containers restarted. For production PKI: etcd client certificates used through the gateway must have an empty CN.
+2. **`pg_hba` had no `local` line**, so `post-init.sh` (psql over the unix socket) failed with `no pg_hba.conf entry for host "[local]"` and the bootstrap was aborted. Fix: `- local all postgres peer` as first rule in `ha/patroni/patroni{1,2,3}.yml` (socket only, OS user `postgres`, no password). (Section 7 listed this as an untested assumption; it was wrong.)
+3. **Two defects that are not TLS related but also blocked a first start**: `ha/patroni/post-init.sh` ran `CREATE DATABASE ... OWNER aurora` before Patroni creates the `bootstrap.users` role (`role "aurora" does not exist`); it now creates the role without a password first (Patroni then sets password and options). And `/var/lib/postgresql/data` was created mode 0755 in `ha/patroni/Dockerfile`, so a replica built with `pg_basebackup` failed with `data directory has invalid permissions` (state `start failed`); it is now 0700. These two are pre-existing (commit c3cfdcc), only found now because the stack had never been brought up end to end.
+
+### 8.2 What passed (observed)
+
+| Check | Result | Evidence |
+|---|---|---|
+| etcd client TLS + mTLS | PASS | with the Patroni client cert: `{"health":"true","reason":""}`; without a client certificate and with a certificate from a foreign CA: `curl: (55)/(16) ... Connection reset by peer`; plaintext `http://etcd1:2379`: `curl: (52) Empty reply from server`; plaintext on the peer port 2380 and TLS without client cert on 2380: `http=000` |
+| etcd peer TLS | PASS | `etcdctl --endpoints=https://etcd{1,2,3}:2379 endpoint status`: 3 members, one leader, same raft term 2 and raft index 212/213/214 (replicating over the https peer URLs); the three containers stay `healthy` |
+| etcd auth + `etcd-auth-init` over TLS | PASS (after fix 1) | `etcd authentication enabled; accounts: root, patroni (prefix /service/)`; re-run idempotent |
+| Patroni REST over https | PASS | `GET https://patroni3:8008/cluster` with `--cacert ca.crt`: leader + sync_standby + replica; plaintext `http://...:8008`: `Connection reset by peer`; no CA: certificate verification failure |
+| Patroni unsafe endpoints | PASS | `POST /reload` without client cert: `client certificate required http=403`; with client cert but no Basic auth: `no auth header received http=401` |
+| PostgreSQL TLS, verify-full | PASS | via HAProxy `psql` with `sslmode=verify-full sslrootcert=ca.crt`: `in_recovery=false ssl=true TLSv1.3 TLS_AES_256_GCM_SHA384`; wrong host name: `server certificate for "patroni3" (and 3 other names) does not match host name "nonexistent"`; no CA: `root certificate file ... does not exist` |
+| Plaintext refused | PASS | `sslmode=disable` via HAProxy and direct: `FATAL: pg_hba.conf rejects connection for host ..., no encryption` |
+| Replication over TLS with client cert | PASS | on the primary `pg_stat_replication` joined to `pg_stat_ssl`: `patroni1 streaming sync ssl=true TLSv1.3 clientdn=/O=Aurora DEV`, `patroni2 streaming async ssl=true TLSv1.3 clientdn=/O=Aurora DEV`; `pg_basebackup` of both replicas succeeded over TLS (after fix 3) |
+| HAProxy checks over TLS | PASS | `haproxy_server_status{proxy="postgres_write",server="patroni3"} 1` and the other two 0; `postgres_read`: patroni1 and patroni2 `1`, patroni3 `0` (the primary correctly excluded); a write through HAProxy:5432 succeeded (`INSERT 0 1`) with verify-full; `ha-db-provision` (verify-full through HAProxy) ran |
+| Exporters and Prometheus | PASS | Prometheus 2.55.1 with the real jobs: 10/10 targets `up` (`patroni` x3 over https with `ca_file`, `postgres` x3 via exporters using `sslmode=verify-full`, `haproxy`, `redis` x3 through `redis_exporter` with `rediss://` + mTLS client cert) |
+| Planned failover | PASS | `docker stop` of the leader (patroni3) at 22:12:26: the stop itself took 15 s (graceful Patroni shutdown); the first connection through HAProxy after that already reached the new primary (patroni1, `rec=false`, data written before still present). Elapsed from the start of the stop to a working verify-full write path: about 18 s. The stopped node, started again, came back as a `replica` of the new leader (timeline 2, lag 0, `streaming`) |
+
+### 8.3 What did NOT pass / not verified
+
+- **Rejoin of the old leader and stability under load were not demonstrated end to end.** After the planned failover the VM disk was saturated (etcd `read timed out`, "slow disk" warnings); the new leader lost its lock and the leadership moved again (patroni1 -> patroni2, timeline 5). A `pg_rewind` of patroni1 aborted because the leader it was reading from restarted (`pg_rewind: error: unexpected result while fetching remote files`), and at the end of the test patroni1 was still `starting` ("waiting for WAL to become available") while patroni2 (leader) and patroni3 (`sync_standby`, streaming, lag 0) were healthy. This looks like an overload effect, not a TLS effect (no TLS error in those logs), but it was not proven; re-run the failover on a machine with fast disk, and with `loop_wait`/`ttl` as in production, before relying on it.
+- Failover timing is therefore a single measurement of a graceful stop on a slow disk; an abrupt kill (`docker kill`) was not measured.
+- The app stack (`docker-compose.app-ha.yml`: backend/worker DATABASE_URLs with verify-full, backend Redis TLS against the real server), the redis part of Prometheus was only scraped, not a Redis/Sentinel failover over TLS (only the earlier Section 6 subset), PostgreSQL client certificates for app roles, certificate rotation and production PKI.
+- `docker compose` alerting rules and the full `prometheus-ha.yml` (alertmanager, rule files) were not loaded; only the scrape jobs.
+
+### 8.4 Re-running
+
+`bash ha/tls/gen-dev-certs.sh --renew` (needed once after fix 1), then `docker compose -f docker-compose.ha.yml up -d --build`. The first bootstrap takes several minutes on a slow disk (`pg_basebackup`); patroni containers report `healthy` only after the cluster formed.

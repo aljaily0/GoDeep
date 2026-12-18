@@ -87,6 +87,9 @@ postgresql:
   # Remote access ONLY with TLS (hostssl); every non-TLS TCP connection is rejected explicitly (no fallback).
   # App / monitor / backup / replication roles all reach PostgreSQL through these two lines (or HAProxy -> here).
   pg_hba:
+    # Unix socket, OS user postgres only (no TCP, no password): used by post-init.sh (psql over the socket) at bootstrap.
+    # Without a "local" line the bootstrap fails with 'no pg_hba.conf entry for host "[local]"' and the cluster never forms.
+    - local all postgres peer
     - hostssl replication replicator 0.0.0.0/0 scram-sha-256 clientcert=verify-ca
     - hostssl all all 0.0.0.0/0 scram-sha-256
     - hostnossl all all 0.0.0.0/0 reject

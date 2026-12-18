@@ -88,6 +88,11 @@ IP.1 = 127.0.0.1"
     for d in $extra; do san="$san
 DNS.$n = $d"; n=$((n + 1)); done
   fi
+  # etcd (3.5) rejects EVERY request that reaches its gRPC gateway (/v3 JSON, used by Patroni's etcd3 client and by
+  # etcd-auth-init) with "CommonName of client sending a request against gateway will be ignored" once authentication
+  # is enabled, when the client certificate carries a CommonName. Certificates of etcd clients therefore have NO CN
+  # (identity comes from the etcd user/password; DNS SANs are what the servers verify).
+  case "$name" in etcd-auth-init|patroni*) cn_line="" ;; *) cn_line="CN = $name" ;; esac
   cfg="$(mktemp)"
   cat >"$cfg" <<EOC
 [req]
@@ -95,7 +100,7 @@ distinguished_name = dn
 prompt = no
 [dn]
 O = Aurora DEV
-CN = $name
+$cn_line
 [ext]
 basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature,keyEncipherment
