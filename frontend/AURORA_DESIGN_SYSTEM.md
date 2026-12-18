@@ -138,7 +138,7 @@ Caveats:
 | CommandPalette | combobox + listbox, `aria-activedescendant`; Ctrl/Cmd+K, ArrowUp/Down (wrapping), Home/End, Enter, Esc; Arabic-aware search normalisation |
 | Sidebar | `nav` landmark, groups are buttons with `aria-expanded`, `aria-current=page`, rail mode keeps accessible names |
 
-Tabs and a standalone Drawer were not built: nothing in this checkpoint needs them. The mobile off-canvas sidebar is the only drawer (inside `AppShell`/CSS).
+Drawer, Tabs, FilterBar, Timeline, Toast and ConfirmDialog were added in checkpoint 2 (section 12). The mobile off-canvas sidebar remains separate (inside `AppShell`/CSS) and now has an explicit close button.
 
 ## 6. Layout capabilities (for varied page compositions)
 
@@ -207,3 +207,49 @@ Primitives still needed for these: Drawer, Timeline, Tabs, filter bar, Toast.
 - The legacy compatibility skin is a bridge; sub-pages still use global classes.
 - No jsdom/testing-library: components are verified by pure-logic unit tests plus real browser screenshots, not component tests.
 - Only Chrome on Windows 10 was exercised (see the report for what was run).
+
+## 12. Checkpoint 2: the four existing centres on the design system
+
+New primitives (`_design-system/components/`, all tested logic in `tabs-logic.ts`, `toast-logic.ts`, `focus.ts`):
+
+| Primitive | Behaviour |
+|---|---|
+| Drawer | side panel on the inline-end edge (left in RTL), full screen on mobile; `role=dialog aria-modal`, always-visible close button, Esc, Tab trap, focus enters on open and returns to the opener, page scroll locked, scrim click closes |
+| Tabs / TabPanel | WAI-ARIA tabs, roving tabindex, Arrow/Home/End (arrows mirrored in RTL) |
+| FilterBar, FilterSelect, FilterSearch, FilterChips | labelled group; chips are `aria-pressed` buttons with text + count (never colour alone) |
+| TimelineGroup / TimelineItem | day heading + rail; each row is a real button; time is an LTR-isolated `<bdi>` |
+| ToastProvider / useToast | polite live region, 5 s (errors 9 s), max 4; errors that need action stay inline (`ProblemAlert`) |
+| ConfirmDialog | built on Dialog; Cancel is first in DOM so initial focus is the safe choice |
+
+Shell fixes: (1) the mobile navigation drawer has an explicit close button (focus moves to it on open and returns to the hamburger on close). (2) Flash of Arabic: the SSR HTML is Arabic and the saved language is only readable on the client, so the shell chrome is `visibility:hidden` (dark canvas stays) until `SessionProvider` has read `localStorage` (`langReady`). Chosen over an inline `<script>` because it touches no root layout/classic pages and cannot cause a hydration mismatch; cost: chrome appears after hydration instead of at first paint. (3) Arabic ordering: identifiers, ids, hashes and timestamps are wrapped in `<bdi dir="ltr">`; the whole `type / id` pair is one LTR unit; Arabic strings that embed `#id` carry LRI/PDI marks (test-enforced); timeline rows show digits-only `HH:mm:ss` and the date moves to the day heading.
+
+### Design decisions per centre
+
+- **Approvals = decision queue.** Order is the job: "Needs a decision" (oldest first, longest wait on top), "Granted, waiting to be used", then "Closed". State chips with counts replace a status dropdown. A row shows what is being approved, who asked, wait time and expiry. The drawer leads with the human-decision panel (reason + Grant/Reject), then the exact binding being approved (operation, target, digest, policy version), then a lifecycle built only from real timestamps. Grant/Reject/Consume now go through a confirm dialog that says it is a human decision written to the audit log (stricter than before: grant/reject had no confirm). States shown are only those the data carries: pending, granted, consumed (consumed_at), rejected, expired (derived from `expires_at`, labelled as derived). There is no recommendation/proposed stage in the data, so none is shown. The queue auto-loads up to 600 requests because ordering a queue needs the full set (the API has no status filter).
+- **Audit = evidence timeline.** Chain integrity is a persistent banner at the top (idle / running / intact / broken + sealed/last-seq when the API returns them); events are grouped by day; filters (type, action, actor, resource type, free text) work on loaded events only because the API has no filters (stated on screen). Drawer tabs: Summary, Payload, Chain (hashes, with an honest note that this page does not recompute them).
+- **Agents = registry + detail.** Kill-switch state is the first thing on the page, in words and colour, with the global switch and storage mode when reported; it is read-only (no control existed before). There is no agent catalog endpoint, so the registry is derived from loaded executions and says so; it shows no permissions or autonomy because the API reports none. Agent drawer: execution history + facts. Execution drawer tabs: Overview, Result and approval (digest, approved, approval id on record, the unchanged approve flow), Output.
+- **Tasks = work board / list.** Board lanes follow the workflow (pending, approved, in progress, completed, rejected), cards sorted by priority then due date, overdue called out, Start/Complete on the card where the API offers them; a list view (stacked cards on mobile) is one toggle away. The status filter is still applied by the server; priority, search, overdue and "assigned to me" apply to loaded tasks. Drawer: progress path, full description, people and dates.
+
+### Action / API inventory (before = checkpoint-1 pages, after = this checkpoint)
+
+| Centre | Action | Endpoint | Permission gate | Before | After |
+|---|---|---|---|---|---|
+| Approvals | list | `GET /approvals?limit&cursor` (limit 25 -> 100, auto-paged) | `tasks.read` | yes | yes |
+| Approvals | request (Idempotency-Key, same key reuse rule, prefill via query) | `POST /approvals` | button `tasks.create` | yes | yes (in a drawer; prefill link opens it) |
+| Approvals | grant / reject (binding + reason) | `POST /approvals/{id}/grant|reject` | `tasks.approve` and not own request | yes | yes, plus confirm dialog |
+| Approvals | consume (binding, reason "") | `POST /approvals/{id}/consume` | `tasks.update`, not `agent.result.*` | yes (window.confirm) | yes (ConfirmDialog, same text) |
+| Audit | list | `GET /audit-events?limit=50&cursor` | `audit.read` | yes | yes |
+| Audit | verify chain | `GET /audit-events/verify` | `audit.read` | yes | yes |
+| Tasks | list with server status filter | `GET /tasks?limit&cursor&status` (limit 25 -> 100, auto-paged to 400) | `tasks.read` | yes | yes |
+| Tasks | create (idempotent) | `POST /tasks` | `tasks.create` + title >= 2 | yes | yes |
+| Tasks | start / complete | `POST /tasks/{id}/start|complete` | `tasks.update` | yes | yes (card, list row, drawer) |
+| Agents | list executions | `GET /agent-executions` (limit 25 -> 100, auto-paged to 400) | `agents.read` | yes | yes |
+| Agents | run (idempotent, validation) | `POST /agent-executions` | `agents.manage` | yes | yes (drawer) |
+| Agents | execution detail | `GET /agent-executions/{id}` | `agents.read` | yes | yes |
+| Agents | approve result | `POST /agent-executions/{id}/approve-result` | `tasks.approve` | yes | yes |
+| Agents | kill-switch state | `GET /agent-kill-switch` | `agents.read` | no (Command Center only) | read-only display |
+
+Not present before and still not offered: task comments/assignment/rejection, kill-switch change, approval detail fetch (`GET /approvals/{id}` returns the list shape). Added, additive and URL-compatible: `?q=` on Audit and `?execution=` on Agents (deep links from the Approvals drawer). Route paths, `permissions.ts`, `api-client.ts` and the idempotency rules are unchanged; each form's idempotency-key state moved from the form component to the page (`use-idem.ts`) so closing the drawer cannot change the key.
+
+### Verification
+Screenshots of the running app against the real backend (1440x900 and 390x844, Arabic RTL and English LTR, drawers, dialogs, mobile nav) were inspected and the problems found were fixed (bidi order of `#id`, `type / id`, drawer header margin and mobile wrapping, tab strip collapsing on mobile, board width). Fonts: still system stack; only Chrome on Windows was exercised.

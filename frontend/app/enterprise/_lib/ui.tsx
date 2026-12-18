@@ -47,8 +47,8 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 /** Delegates to the design-system PageHeader (same props as before: title + optional action children). */
-export function PageHeader({ title, children }: { title: string; children?: React.ReactNode }) {
-  return <DsPageHeader title={title}>{children}</DsPageHeader>;
+export function PageHeader({ title, description, children }: { title: string; description?: string; children?: React.ReactNode }) {
+  return <DsPageHeader title={title} description={description}>{children}</DsPageHeader>;
 }
 
 export function PagerFooter({ count, next, loading, onMore }: { count: number; next: string | null; loading: boolean; onMore: () => void }) {

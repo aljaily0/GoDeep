@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Icon } from "../components/Icon";
+import { IconButton } from "../components/Button";
 import type { IconName } from "../components/Icon";
 
 export interface SidebarItem { id: string; label: string; href: string; icon: IconName; active: boolean; badge?: string; unavailable?: boolean }
@@ -12,13 +13,19 @@ export interface SidebarGroup { id: string; label: string; icon: IconName; items
  * In rail mode (CSS data-collapsed on the shell) labels are hidden visually; each link keeps an accessible name via
  * aria-label so the rail stays usable by screen readers and has a tooltip (title).
  */
-export function Sidebar({ groups, onNavigate, collapsed, label }: { groups: SidebarGroup[]; onNavigate?: () => void; collapsed: boolean; label: string }) {
+export function Sidebar({ groups, onNavigate, collapsed, label, onClose, closeLabel }: { groups: SidebarGroup[]; onNavigate?: () => void; collapsed: boolean; label: string; onClose?: () => void; closeLabel?: string }) {
   // Groups that contain only "not available yet" items default to collapsed (unless one is the current page) to keep live
   // centres prominent. A user's explicit toggle always wins.
   const [override, setOverride] = useState<Record<string, boolean>>({});
   const defaultClosed = (g: SidebarGroup) => g.items.every((i) => i.unavailable) && !g.items.some((i) => i.active);
   return (
     <nav aria-label={label}>
+      {onClose && closeLabel && (
+        <div className="au-sidebar-head">
+          <span aria-hidden="true">{label}</span>
+          <IconButton label={closeLabel} outline onClick={onClose}><Icon name="close" /></IconButton>
+        </div>
+      )}
       {groups.map((g) => {
         const isClosed = g.id in override ? override[g.id] : defaultClosed(g);
         const open = collapsed || !isClosed;

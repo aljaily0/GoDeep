@@ -41,6 +41,12 @@ const PATHS = {
   cpu: "M7 7h10v10H7zM9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3",
   key: "M15 7a4 4 0 11-3.6 5.7L4 20v-3H1v-3l7.4-7.4A4 4 0 0115 7z",
   logo: "M12 3l8 9-8 9-8-9zM12 8l4 4-4 4-4-4z",
+  check: "M5 12l5 5 9-10",
+  plus: "M12 5v14M5 12h14",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  columns: "M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v6h-4z",
+  filter: "M3 5h18l-7 8v6l-4-2v-4z",
+  clock: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2",
 } as const;
 export type IconName = keyof typeof PATHS;
 

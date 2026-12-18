@@ -12,6 +12,7 @@ import { CommandPalette } from "../_design-system/components/CommandPalette";
 import { isPaletteShortcut } from "../_design-system/components/palette-logic";
 import type { Command } from "../_design-system/components/palette-logic";
 import { Badge } from "../_design-system/components/Badge";
+import { ToastProvider } from "../_design-system/components/Toast";
 import { dirOf } from "./_lib/i18n";
 import { NAV_GROUPS, buildCrumbs, filterNav, isActive } from "./_lib/nav";
 import { SessionProvider, useSession } from "./_lib/session";
@@ -52,10 +53,12 @@ function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => { setMobileOpen(false); }, [path]);
   useEffect(() => {
     if (!mobileOpen) return;
-    document.querySelector<HTMLElement>("#au-sidebar a")?.focus();
+    // focus the explicit close button; closing (button, Esc, backdrop, navigation) returns focus to the hamburger that opened it
+    const opener = document.activeElement as HTMLElement | null;
+    document.querySelector<HTMLElement>("#au-sidebar .au-sidebar-head button")?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMobileOpen(false); };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); if (opener && document.contains(opener)) opener.focus(); };
   }, [mobileOpen]);
 
   // Ctrl/Cmd+K opens the palette.
@@ -102,10 +105,10 @@ function Shell({ children }: { children: React.ReactNode }) {
   const crumbs = buildCrumbs(NAV_GROUPS, path).map((c) => ({ label: t(c.labelKey), href: c.href }));
 
   return (
-    <AppShell dir={dir} lang={lang} collapsed={collapsed} mobileOpen={mobileOpen} skipLabel={t("skip")} mainId="ent-main"
+    <AppShell dir={dir} lang={lang} collapsed={collapsed} mobileOpen={mobileOpen} skipLabel={t("skip")} langReady={s.langReady} mainId="ent-main"
       onBackdrop={() => setMobileOpen(false)}
       header={<CommandBar ready={ready} onOpenPalette={() => setPaletteOpen(true)} onToggleSidebar={toggleSidebar} onOpenMobile={() => setMobileOpen(true)} />}
-      sidebar={<Sidebar groups={sidebarGroups} collapsed={collapsed} label={t("navLabel")} onNavigate={() => setMobileOpen(false)} />}>
+      sidebar={<Sidebar groups={sidebarGroups} collapsed={collapsed} label={t("navLabel")} onNavigate={() => setMobileOpen(false)} onClose={() => setMobileOpen(false)} closeLabel={t("closeMenu")} />}>
       <div className="au-workspacebar">
         <Breadcrumbs items={crumbs} label={t("breadcrumbs")} />
         {ready && <div className="au-ctx"><Badge tone="accent" title={t("org")}>{s.org?.name}</Badge><Badge tone="neutral" title={t("role")}>{s.role}</Badge></div>}
@@ -117,6 +120,11 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
+function Toasts({ children }: { children: React.ReactNode }) {
+  const { t } = useSession();
+  return <ToastProvider dismissLabel={t("close")} regionLabel={t("notifications")}>{children}</ToastProvider>;
+}
+
 export default function EnterpriseLayout({ children }: { children: React.ReactNode }) {
-  return <SessionProvider apiBase={process.env.NEXT_PUBLIC_ENTERPRISE_API_BASE || undefined}><Shell>{children}</Shell></SessionProvider>;
+  return <SessionProvider apiBase={process.env.NEXT_PUBLIC_ENTERPRISE_API_BASE || undefined}><Toasts><Shell>{children}</Shell></Toasts></SessionProvider>;
 }

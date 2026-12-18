@@ -21,6 +21,8 @@ interface SessionValue {
   setOrg: (id: number) => void;
   can: (permission: string) => boolean;
   lang: Lang;
+  /** false until the saved language preference has been read from localStorage (first client effect). */
+  langReady: boolean;
   setLang: (l: Lang) => void;
   /** Same behaviour as the classic app: revoke the token server-side (best effort), clear the session keys, go to `/`. */
   logout: () => Promise<void>;
@@ -40,6 +42,7 @@ export function SessionProvider({ children, apiBase }: { children: React.ReactNo
   const [me, setMe] = useState<Me | null>(null);
   const [orgId, setOrgId] = useState<number | null>(null);
   const [lang, setLangState] = useState<Lang>("ar");
+  const [langReady, setLangReady] = useState(false);
   const tokenRef = useRef<string | null>(null);
 
   const client = useMemo(() => createApiClient({
@@ -55,6 +58,7 @@ export function SessionProvider({ children, apiBase }: { children: React.ReactNo
 
   useEffect(() => {
     try { const l = localStorage.getItem(LANG_STORAGE_KEY); if (l === "en" || l === "ar") setLangState(l); } catch { /* ignore */ }
+    setLangReady(true);
     let token = "", savedOrg = "";
     try { token = sessionStorage.getItem(TOKEN_KEY) || ""; savedOrg = sessionStorage.getItem(COMPANY_KEY) || ""; } catch { /* ignore */ }
     if (!token) { setPhase("anon"); return; }
@@ -99,7 +103,7 @@ export function SessionProvider({ children, apiBase }: { children: React.ReactNo
 
   const value: SessionValue = {
     phase, error, client, me, orgs, orgId, org, role, setOrg,
-    can: (p) => can(role, p), lang, setLang, logout, t: (k, p) => translate(lang, k, p),
+    can: (p) => can(role, p), lang, langReady, setLang, logout, t: (k, p) => translate(lang, k, p),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
