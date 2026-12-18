@@ -362,3 +362,35 @@ Every endpoint above exists in `backend/app/api.py` (checked); none of the old c
 - Records tables are generic (field fallbacks of the old panel); notifications/audit/agent-executions are read-only; no edit/delete there (none before).
 - Backend proposals (not implemented): a per-status count in the dashboard (`tasks_in_progress`, `tasks_completed`); a structured result for `lifecycle-summary` text fields; `Retry-After` exposed in CORS so the rate-limit message can show a countdown; a single preview endpoint response shared by routing/internal actions.
 - Verified in Chrome on Windows only (desktop 1440x900 and mobile 390x844, ar RTL and en LTR; logged out, owner, manager).
+
+## 15. Checkpoint 5: backend permissions, kill-switch control, records enum translation
+
+### What changed
+1. **Permissions come from the backend.** The hand-kept role->permission table in `permissions.ts` is deleted. `SessionProvider` fetches `GET /api/companies/{id}/iam/permissions` (needs `iam.read`, which every role has) once per company (and again on company switch or an explicit retry) and `can(permission)` answers from that list. `permissions.ts` now holds only pure helpers (`parsePermissions`, `hasPermission`, state constructors). The session also exposes `permStatus` (`loading | ready | error`), `permError`, `reloadPermissions`.
+   - **Fail closed, no fallback.** While loading, on a network/HTTP error, on a malformed body, or when the answer is for a different company than the current one, `can()` is `false` for everything. Privileged actions are therefore hidden/disabled and navigation shows only permission-free items. There is no local fallback table. `RequirePermission` and the Command Center sections show "loading your permissions" / "your permissions could not be loaded" instead of the misleading "no permission"; the shell shows a warning banner with a retry button on error.
+   - The backend stays the only authority: every action is still enforced server-side (403 problem+json). UI gating is cosmetic.
+2. **Kill-switch control on `/enterprise/agents`.** The existing status banner (tenant state, read-only global state, persistence mode, exactly as `GET` returns them) now has, only for users whose permission list contains `agents.manage`, a button: "Activate" (danger style) or "Deactivate". It opens a `ConfirmDialog` with a mandatory reason (3..500 chars, trimmed, validated client-side like the backend). Activation wording states that new agent runs will be refused and in-flight runs stop at their next tool call. It calls the existing `PUT /api/v1/organizations/{org}/agent-kill-switch` `{active, reason}`, shows a success/info/error Toast (RFC 9457 problem also shown inline in the dialog, which stays open on error), and re-reads the state with `GET`. Users without `agents.manage` see a lock note instead of a button.
+3. **Records table enum translation** (Operations desk, company records tab): the "state" cell now translates customer stage, project status, product status (+ product type), finance entry type, automation action type and agent-execution status through the existing ar/en dictionaries (`recordStateText`). Unknown values and unmapped modules show the raw value as before. The raw JSON `<details>` is unchanged.
+
+### Action / API inventory (before -> after)
+| Item | Before | After |
+|---|---|---|
+| Permission source | frontend role table (manual sync) | `GET /api/companies/{id}/iam/permissions` |
+| New API calls | - | `iam/permissions` (1 per company per session); `PUT .../agent-kill-switch` (existing endpoint, now used) |
+| Kill switch | read-only banner, "change via API" note | read + activate/deactivate with reason for `agents.manage` |
+| Records state cell | raw enum (`lost`, `on_hold`, `income`) | translated, raw fallback |
+| Endpoints invented / routes changed | - | none |
+
+### Behaviour changes (explicit)
+- A new request after sign-in and on every company switch; the nav and gated buttons appear only after it succeeds (a short delay compared with the old instant role lookup).
+- If that request fails, privileged actions that used to appear based on role are hidden/disabled, with an error banner and retry. Previously they showed regardless.
+- The agents page note "Read-only here / no control" was replaced; the kill switch can now be changed from the UI by owner/admin.
+- `ApiClient` gained `put()`.
+- Products rows in the records table show `status · type` (the type was previously only in the raw JSON).
+- Not changed: the classic business pages and the operations desk still gate with their older role lists (`canBiz`, `canCreateRecord`, `canRun`, ...), which mirror the legacy `/api/companies/...` endpoints' role rules rather than `iam` permissions. They are not driven by the permissions response and may drift; the backend still enforces.
+
+### Limitations
+- The permission list is read once per company; a role change made while a session is open is picked up on reload or company switch.
+- The kill-switch dialog reads the reason as typed; the audit trail of changes is the backend's (this UI shows no kill-switch history).
+- The global kill switch is display-only (the endpoint offers no write for it).
+- Tests: vitest (env node) covers parsing/fail-closed logic, reason validation, body shape and enum mapping; the dialog, banners and layouts were checked in headless Chrome (Windows) against the local backend: owner and manager, desktop 1440x900 and mobile 390x844, ar RTL and en LTR (activate and deactivate round trip, empty-reason validation, no horizontal overflow, no console errors). The permission-error banner (failed `iam/permissions`) was not exercised in the browser.

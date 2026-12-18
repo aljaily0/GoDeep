@@ -57,6 +57,8 @@ export interface ApiClient {
   post<T>(path: string, o?: RequestOptions & { idempotent?: boolean }): Promise<T>;
   /** Added for the classic business endpoints (/api/companies/...), which update with PATCH and remove with DELETE. */
   patch<T>(path: string, o?: RequestOptions): Promise<T>;
+  /** PUT (agent kill switch). */
+  put<T>(path: string, o?: RequestOptions): Promise<T>;
   del<T>(path: string, o?: RequestOptions): Promise<T>;
   /** POST whose successful answer is a file (the classic ZIP export); errors are parsed exactly like the JSON calls. */
   postBlob(path: string, o?: RequestOptions): Promise<Blob>;
@@ -111,6 +113,7 @@ export function createApiClient(opts: ClientOptions): ApiClient {
     get: (p, o) => request("GET", p, o),
     post: (p, o) => request("POST", p, o),
     patch: (p, o) => request("PATCH", p, o),
+    put: (p, o) => request("PUT", p, o),
     del: (p, o) => request("DELETE", p, o),
     postBlob: (p, o) => request<Blob>("POST", p, { ...o, as: "blob" }),
   };

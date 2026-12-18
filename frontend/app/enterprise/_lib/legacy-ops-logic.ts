@@ -192,6 +192,28 @@ export function recordSummary(x: Record<string, any>): { id: string; primary: st
   return { id: x.id === undefined || x.id === null ? "—" : String(x.id), primary: String(primary), secondary: String(secondary) };
 }
 
+/** Dictionary key prefix per module and field for the enum values the generic records table shows. */
+const ENUM_PREFIX: Record<string, Record<string, string>> = {
+  customers: { stage: "bz_cu_stage_" }, projects: { status: "bz_pj_status_" }, products: { status: "bz_pd_stage_" },
+  finance: { entry_type: "ops_et_" }, automations: { action_type: "ops_ac_" }, "agent-executions": { status: "st_" },
+};
+const STATE_FIELDS = ["stage", "status", "entry_type", "action_type", "action", "message"];
+function translateEnum(prefix: string, value: string, t: T): string {
+  const k = `${prefix}${value}`; const v = t(k); return v === k ? value : v;
+}
+/**
+ * The "state" cell of the records table with known enum values translated (customer stage, project status, product status
+ * and type, finance entry type, ...). Same field choice as recordSummary; any unknown value or module falls back to the raw text.
+ */
+export function recordStateText(module: string, x: Record<string, any>, t: T): string { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const raw = recordSummary(x).secondary;
+  const field = STATE_FIELDS.find((f) => x[f]);
+  const prefix = field ? ENUM_PREFIX[module]?.[field] : undefined;
+  if (!field || !prefix) return raw;
+  const state = translateEnum(prefix, String(x[field]), t);
+  return module === "products" && x.product_type ? `${state} · ${translateEnum("ops_pt_", String(x.product_type), t)}` : state;
+}
+
 // ---------- page tabs (kept compatible with the old in-page anchors) ----------
 export const OPS_TABS = ["tasks", "planning", "agents", "records"] as const;
 export type OpsTab = (typeof OPS_TABS)[number];

@@ -22,7 +22,9 @@ const APPROVAL_PAGE = 200, APPROVAL_PAGES = 3, EXEC_WINDOW = 100;
 
 /** Renders the right state for one data source: forbidden / loading / error (with retry) / ready. */
 function Source<T>({ perm, res, children }: { perm: string; res: AsyncState<T> & { reload: () => void }; children: (data: T) => ReactNode }) {
-  const { t, can } = useSession();
+  const { t, can, permStatus } = useSession();
+  if (permStatus === "loading") return <LoadingState label={t("permLoading")} />;
+  if (permStatus === "error") return <EmptyState icon="lock" title={t("permErrorTitle")} />;
   if (!can(perm)) return <EmptyState icon="lock" title={t("cc_forbidden", { p: perm })} />;
   if ((res.status === "loading" || res.status === "idle") && res.data === null) return <LoadingState label={t("loading")} />;
   if (res.status === "error" && res.data === null) {

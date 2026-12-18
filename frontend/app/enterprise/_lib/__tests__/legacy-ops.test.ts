@@ -203,6 +203,7 @@ describe("dictionary", () => {
         "ops_mod_": ["customers", "projects", "products", "finance", "knowledge", "automations", "agent-executions", "notifications", "audit"],
         "ops_pt_": ["digital", "saas", "service"], "ops_rs_": ["completed", "running", "queued", "failed"], "ops_tab_": ["tasks", "planning", "agents", "records"],
       };
+      if (k.endsWith("_")) return []; // bare prefix literal (e.g. recordStateText enum prefixes); resolved per value and covered by permissions.test.ts
       return k.endsWith("${") ? (sets[k.slice(0, -2)] ?? []).map((v) => k.slice(0, -2) + v) : [k];
     };
     for (const f of files) {

@@ -63,7 +63,9 @@ export function PagerFooter({ count, next, loading, onMore }: { count: number; n
 
 /** Renders children only if the role has `permission`; otherwise an explanatory message (backend still enforces). */
 export function RequirePermission({ permission, children }: { permission: string; children: React.ReactNode }) {
-  const { can, t } = useSession();
+  const { can, t, permStatus, reloadPermissions } = useSession();
+  if (permStatus === "loading") return <div className="ent-alert ent-alert-info" role="status">{t("permLoading")}</div>;
+  if (permStatus === "error") return <div className="ent-alert ent-alert-error" role="alert"><strong>{t("permErrorTitle")}</strong> {t("permErrorBody")} <button type="button" className="button-secondary" onClick={reloadPermissions}>{t("retry")}</button></div>;
   if (!can(permission)) return <div className="ent-alert ent-alert-info" role="note">{t("noPermission")} (<code>{permission}</code>)</div>;
   return <>{children}</>;
 }

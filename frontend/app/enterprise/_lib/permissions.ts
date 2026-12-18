@@ -1,25 +1,32 @@
-import type { Role } from "./types";
+/**
+ * UI gating from the backend's effective permissions (GET /api/companies/{id}/iam/permissions, needs iam.read).
+ * There is NO frontend role->permission mirror any more: the list the backend returns for the current company is the
+ * only source for hiding/disabling controls. It fails closed: while loading, or if the request failed or the answer
+ * is malformed, every permission check is false. The backend remains the real authority (403 problem+json on every
+ * action); this is UI-only.
+ */
+export type PermStatus = "idle" | "loading" | "ready" | "error";
+export interface PermState { status: PermStatus; companyId: number | null; permissions: ReadonlySet<string> }
+
+export const PERMS_IDLE: PermState = { status: "idle", companyId: null, permissions: new Set() };
+export const permsLoading = (companyId: number): PermState => ({ status: "loading", companyId, permissions: new Set() });
+export const permsError = (companyId: number | null): PermState => ({ status: "error", companyId, permissions: new Set() });
 
 /**
- * UI-only mirror of backend/app/iam.py ROLE_PERMISSIONS, used to hide/disable controls.
- * The backend is the only authority: every action is still enforced server-side (403 problem+json).
- * The backend does not expose a permissions endpoint for /api/v1, so this must be kept in sync by hand.
+ * Validate the response body. Returns null when it is not exactly what we expect (so the caller fails closed):
+ * an object whose company_id matches the requested company and whose permissions is an array of strings.
  */
-const ROLE_PERMISSIONS: Record<Role, readonly string[]> = {
-  owner: ["company.read", "company.manage", "members.read", "members.manage", "members.manage_admin", "security.read",
-    "security.manage", "tasks.read", "tasks.create", "tasks.update", "tasks.approve", "tasks.delete", "crm.read", "crm.write",
-    "finance.read", "finance.write", "projects.read", "projects.write", "agents.read", "agents.manage", "audit.read", "iam.read"],
-  admin: ["company.read", "members.read", "members.manage", "security.read", "tasks.read", "tasks.create", "tasks.update",
-    "tasks.approve", "tasks.delete", "crm.read", "crm.write", "finance.read", "finance.write", "projects.read",
-    "projects.write", "agents.read", "agents.manage", "audit.read", "iam.read"],
-  manager: ["company.read", "members.read", "tasks.read", "tasks.create", "tasks.update", "tasks.approve", "crm.read",
-    "crm.write", "finance.read", "projects.read", "projects.write", "agents.read", "audit.read", "iam.read"],
-  operator: ["company.read", "tasks.read", "tasks.create", "tasks.update", "crm.read", "crm.write", "projects.read",
-    "agents.read", "iam.read"],
-  viewer: ["company.read", "tasks.read", "crm.read", "projects.read", "agents.read", "iam.read"],
-};
+export function parsePermissions(body: unknown, companyId: number): ReadonlySet<string> | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as { company_id?: unknown; permissions?: unknown };
+  if (b.company_id !== companyId) return null;
+  if (!Array.isArray(b.permissions) || !b.permissions.every((p) => typeof p === "string")) return null;
+  return new Set(b.permissions as string[]);
+}
 
-export function can(role: string | undefined | null, permission: string): boolean {
-  if (!role) return false;
-  return (ROLE_PERMISSIONS[role as Role] ?? []).includes(permission);
+export const permsReady = (companyId: number, permissions: ReadonlySet<string>): PermState => ({ status: "ready", companyId, permissions });
+
+/** True only when the permissions are loaded for `companyId` and include `permission`. */
+export function hasPermission(state: PermState, companyId: number | null, permission: string): boolean {
+  return state.status === "ready" && companyId !== null && state.companyId === companyId && state.permissions.has(permission);
 }

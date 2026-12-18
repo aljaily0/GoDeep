@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { DICTS, dirOf, formatDate, formatNumber, isLang, translate } from "../i18n";
 import { NAV_GROUPS, buildCrumbs, filterNav, findItem, isActive } from "../nav";
-import { can } from "../permissions";
+import { PERMS_IDLE, hasPermission, permsReady } from "../permissions";
+import { ROLE_FIXTURE } from "./role-fixture";
 
-const ids = (r: string) => filterNav(NAV_GROUPS, (p) => can(r, p)).flatMap((g) => g.items.map((i) => i.id));
+// "" = permissions not loaded (fail closed).
+const ids = (r: string) => filterNav(NAV_GROUPS, (p) => hasPermission(r ? permsReady(1, new Set(ROLE_FIXTURE[r] ?? [])) : PERMS_IDLE, 1, p)).flatMap((g) => g.items.map((i) => i.id));
 
 describe("i18n and direction", () => {
   it("maps language to direction and validates", () => {

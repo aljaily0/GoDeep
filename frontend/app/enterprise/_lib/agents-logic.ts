@@ -52,3 +52,15 @@ export function killState(ks: { active: boolean } | null | undefined): KillState
   if (!ks) return "unknown";
   return ks.active ? "active" : "inactive";
 }
+
+export const KILL_REASON_MIN = 3, KILL_REASON_MAX = 500;
+export type ReasonCheck = "ok" | "short" | "long";
+/** Backend: reason is 3..500 chars. We validate (and send) the trimmed text, which is always accepted when it passes here. */
+export function checkKillReason(raw: string): ReasonCheck {
+  const n = raw.trim().length;
+  return n < KILL_REASON_MIN ? "short" : n > KILL_REASON_MAX ? "long" : "ok";
+}
+/** PUT /api/v1/organizations/{org}/agent-kill-switch body. */
+export function killChangeBody(active: boolean, reason: string): { active: boolean; reason: string } {
+  return { active, reason: reason.trim() };
+}

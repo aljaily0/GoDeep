@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiProblemError, buildQuery, createApiClient, fetchAllPages, newIdempotencyKey, orgPath } from "../api-client";
-import { can } from "../permissions";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -87,15 +86,4 @@ describe("helpers", () => {
     expect(capped.truncated).toBe(true);
   });
 
-  it("permission mirror matches backend roles for key permissions", () => {
-    expect(can("viewer", "tasks.create")).toBe(false);
-    expect(can("operator", "tasks.approve")).toBe(false);
-    expect(can("manager", "tasks.approve")).toBe(true);
-    expect(can("manager", "agents.manage")).toBe(false);
-    expect(can("admin", "agents.manage")).toBe(true);
-    expect(can("viewer", "audit.read")).toBe(false);
-    expect(can("manager", "audit.read")).toBe(true);
-    expect(can("unknown", "tasks.read")).toBe(false);
-    expect(can(undefined, "tasks.read")).toBe(false);
-  });
 });

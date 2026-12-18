@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge } from "../../_design-system/components/Badge";
 import { Button } from "../../_design-system/components/Button";
+import { ConfirmDialog } from "../../_design-system/components/ConfirmDialog";
 import { Drawer } from "../../_design-system/components/Drawer";
 import { FilterBar, FilterChips, FilterSearch } from "../../_design-system/components/FilterBar";
 import { Input } from "../../_design-system/components/Field";
@@ -11,7 +12,7 @@ import { EmptyState, LoadingState } from "../../_design-system/components/States
 import { TabPanel, Tabs, useTabsId } from "../../_design-system/components/Tabs";
 import { useToast } from "../../_design-system/components/Toast";
 import { orgPath } from "../_lib/api-client";
-import { buildRegistry, executionsOf, filterExecutions, killState, verificationOf } from "../_lib/agents-logic";
+import { buildRegistry, checkKillReason, executionsOf, filterExecutions, killChangeBody, killState, verificationOf } from "../_lib/agents-logic";
 import { ListFooter, Ltr, StatusTag, UserRef } from "../_lib/centre-ui";
 import { dirOf, formatDate } from "../_lib/i18n";
 import { useSession } from "../_lib/session";
@@ -55,10 +56,26 @@ function useRunForm(onDone: (e: AgentExecution) => void) {
 }
 
 function KillSwitch({ enabled }: { enabled: boolean }) {
-  const { t, client, orgId } = useSession();
+  const { t, client, orgId, can, permStatus } = useSession();
+  const toast = useToast();
+  const [dlg, setDlg] = useState<boolean | null>(null); // the target state being confirmed, or null when closed
+  const [reason, setReason] = useState(""); const [touched, setTouched] = useState(false); const [busy, setBusy] = useState(false); const [putErr, setPutErr] = useState<Error | null>(null);
   const fn = useCallback(() => client.get<KillSwitchState>(orgPath(orgId as number, "/agent-kill-switch")), [client, orgId]);
   const ks = useAsync(fn, enabled && orgId !== null);
   const st = killState(ks.data);
+  const canManage = can("agents.manage");
+  const rc = checkKillReason(reason);
+  function open(target: boolean) { setReason(""); setTouched(false); setPutErr(null); setDlg(target); }
+  async function change() {
+    if (dlg === null || busy || orgId === null) return;
+    if (rc !== "ok") { setTouched(true); return; }
+    setBusy(true); setPutErr(null);
+    try {
+      const r = await client.put<{ active: boolean; changed: boolean }>(orgPath(orgId, "/agent-kill-switch"), { body: killChangeBody(dlg, reason) });
+      toast.push(r.changed ? "success" : "info", r.changed ? t(dlg ? "ag_ksOnDone" : "ag_ksOffDone") : t("ag_ksNoChange"));
+      setDlg(null); await ks.reload();
+    } catch (e) { setPutErr(e as Error); toast.push("error", (e as Error).message || t("error")); } finally { setBusy(false); }
+  }
   const unknownLoading = !ks.data && ks.status !== "error";
   if (unknownLoading) return <div className="ag-kill is-unknown" role="status"><div className="ag-kill-icon"><span className="au-spinner" aria-hidden="true" /></div><div><h2>{t("loading")}</h2></div></div>;
   const cls = st === "active" ? "is-on" : st === "inactive" ? "is-off" : "is-unknown";
@@ -73,9 +90,24 @@ function KillSwitch({ enabled }: { enabled: boolean }) {
         <p>{body}</p>
         {ks.data && <div className="ag-kill-meta"><span>{t("ag_ksGlobal", { v: gv ?? "" })}</span><span>{t("ag_ksStorage", { v: ks.data.persistence })}</span></div>}
         <p className="au-note" style={{ marginTop: 6 }}>{t("ag_ksNote")}</p>
+        {ks.data && (canManage
+          ? <div style={{ marginTop: 10 }}><Button variant={st === "active" ? "secondary" : "danger"} icon={<Icon name={st === "active" ? "shield" : "alert"} size={14} />} onClick={() => open(st !== "active")}>{st === "active" ? t("ag_ksDeactivate") : t("ag_ksActivate")}</Button></div>
+          : permStatus === "ready" && <p className="au-note"><Icon name="lock" size={14} /> {t("ag_ksNoManage")}</p>)}
         {ks.status === "error" && <ProblemAlert error={ks.error} onRetry={() => void ks.reload()} />}
       </div>
       <Badge tone={st === "active" ? "error" : st === "inactive" ? "success" : "warning"}>{st === "active" ? t("ag_on") : st === "inactive" ? t("ag_off") : t("ui_unknown")}</Badge>
+      <ConfirmDialog open={dlg !== null} busy={busy} tone={dlg ? "danger" : "primary"} cancelLabel={t("cancel")}
+        title={dlg ? t("ag_ksConfirmOnTitle") : t("ag_ksConfirmOffTitle")} confirmLabel={dlg ? t("ag_ksConfirmOnBtn") : t("ag_ksConfirmOffBtn")}
+        onCancel={() => { if (!busy) setDlg(null); }} onConfirm={() => void change()}>
+        <div className="au-stack">
+          {dlg && <div className="au-banner au-banner--error" role="alert"><Icon name="alert" /><div><strong>{t("ag_ksConfirmOnBody")}</strong></div></div>}
+          {dlg === false && <p>{t("ag_ksConfirmOffBody")}</p>}
+          <div className="au-field"><label htmlFor="ag-ks-reason">{t("ag_ksReasonLabel")}</label>
+            <textarea id="ag-ks-reason" className="au-textarea" rows={3} maxLength={600} value={reason} onChange={(e) => setReason(e.target.value)} aria-describedby="ag-ks-reason-h" aria-invalid={(reason !== "" || touched) && rc !== "ok"} />
+            <small id="ag-ks-reason-h" className="muted">{(reason !== "" || touched) && rc === "short" ? t("ag_ksReasonShort") : rc === "long" ? t("ag_ksReasonLong") : t("ag_ksReasonHint")}</small></div>
+          <ProblemAlert error={putErr} />
+        </div>
+      </ConfirmDialog>
     </section>
   );
 }

@@ -13,7 +13,7 @@ import { BizProblem } from "../enterprise/_lib/biz-ui";
 import { CUSTOMER_STAGES } from "../enterprise/_lib/business-logic";
 import { formatNumber } from "../enterprise/_lib/i18n";
 import {
-  DEDICATED_PAGE, EMPTY_RECORD_FORM, PAGED_MODULES, PRODUCT_STATUS_OPTIONS, PROJECT_STATUS_OPTIONS, RECORD_MODULES, buildRecordBody, canCreateRecord, recordSummary,
+  DEDICATED_PAGE, EMPTY_RECORD_FORM, PAGED_MODULES, PRODUCT_STATUS_OPTIONS, PROJECT_STATUS_OPTIONS, RECORD_MODULES, buildRecordBody, canCreateRecord, recordStateText, recordSummary,
 } from "../enterprise/_lib/legacy-ops-logic";
 import type { RecordForm, RecordModule } from "../enterprise/_lib/legacy-ops-logic";
 import { useSession } from "../enterprise/_lib/session";
@@ -92,7 +92,7 @@ export function RecordsPanel() {
                       <td><span className="au-cell-label">{t("bz_id")}</span><bdi dir="ltr">{s.id}</bdi></td>
                       <td><span className="au-cell-label">{t("ops_r_colData")}</span><span dir="auto">{s.primary}</span>
                         <details className="ops-raw"><summary>{t("ops_r_raw")}</summary><pre className="au-pre" dir="ltr">{JSON.stringify(x, null, 2)}</pre></details></td>
-                      <td><span className="au-cell-label">{t("ops_r_colState")}</span><span dir="auto">{s.secondary}</span></td>
+                      <td><span className="au-cell-label">{t("ops_r_colState")}</span><span dir="auto">{recordStateText(module, x, t)}</span></td>
                     </tr>);
                 })}</tbody>
               </table>

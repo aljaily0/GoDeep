@@ -11,6 +11,8 @@ import { Breadcrumbs } from "../../_design-system/components/Breadcrumbs";
 import { CommandPalette } from "../../_design-system/components/CommandPalette";
 import { isPaletteShortcut } from "../../_design-system/components/palette-logic";
 import type { Command } from "../../_design-system/components/palette-logic";
+import { Button } from "../../_design-system/components/Button";
+import { Icon } from "../../_design-system/components/Icon";
 import { Badge } from "../../_design-system/components/Badge";
 import { ToastProvider } from "../../_design-system/components/Toast";
 import { dirOf } from "../_lib/i18n";
@@ -69,7 +71,7 @@ function Shell({ children, anonFallback }: { children: React.ReactNode; anonFall
   }, []);
 
   // Navigation is permission-aware via the existing can(); before the session is ready only permission-free items show.
-  const groups = useMemo(() => filterNav(NAV_GROUPS, (p) => ready && s.can(p)), [ready, s.role]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => filterNav(NAV_GROUPS, (p) => ready && s.can(p)), [ready, s.permStatus, s.orgId]); // eslint-disable-line react-hooks/exhaustive-deps
   const sidebarGroups: SidebarGroup[] = groups.map((g) => ({
     id: g.id, label: t(g.labelKey), icon: g.icon,
     items: g.items.map((i) => ({
@@ -119,6 +121,7 @@ function Shell({ children, anonFallback }: { children: React.ReactNode; anonFall
         <Breadcrumbs items={crumbs} label={t("breadcrumbs")} />
         {ready && <div className="au-ctx"><Badge tone="accent" title={t("org")}>{s.org?.name}</Badge><Badge tone="neutral" title={t("role")}>{s.role}</Badge></div>}
       </div>
+      {ready && s.permStatus === "error" && <div className="au-banner au-banner--warning" role="alert"><Icon name="alert" /><div><strong>{t("permErrorTitle")}</strong><small>{t("permErrorBody")}</small></div><Button size="sm" onClick={s.reloadPermissions}>{t("retry")}</Button></div>}
       {content}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands}
         labels={{ title: t("paletteTitle"), placeholder: t("searchPlaceholder"), empty: t("paletteEmpty"), hintNavigate: t("hintNavigate"), hintSelect: t("hintSelect"), hintClose: t("hintClose") }} />
