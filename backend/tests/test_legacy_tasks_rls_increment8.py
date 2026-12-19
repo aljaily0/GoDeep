@@ -446,11 +446,16 @@ def test_pg_tasks_routes_as_nosuperuser_role_and_db_enforced_isolation(sw_role):
     assert owner.execute(text("SELECT count(*) FROM agent_executions WHERE goal = 'planted' OR status = 'failed'")).scalar() == 0
     assert owner.execute(text("SELECT count(*) FROM ai_ceo_plan_approvals WHERE goal IN ('hijack','planted')")).scalar() == 0
     owner.close()
-    # an unscoped session (overdue sweep / worker / migration context) is unrestricted by design (0024 convention)
+    # an unscoped session is STRICT since 0041 (no rows); only the explicit system scope (overdue sweep / worker) sees all
+    from app.rls_system import system_scope
     db = AppSession()
     for table in NEW_TABLES:
-        assert db.execute(text(f"SELECT count(DISTINCT company_id) FROM {table}")).scalar() == 2, table
-    db.close()
+        assert db.execute(text(f"SELECT count(DISTINCT company_id) FROM {table}")).scalar() == 0, table
+    db.rollback()
+    with system_scope(db, "system_test"):
+        for table in NEW_TABLES:
+            assert db.execute(text(f"SELECT count(DISTINCT company_id) FROM {table}")).scalar() == 2, table
+    db.rollback(); db.close()
 
 
 def test_pg_migration_0033_policies_present(sw):
@@ -464,5 +469,5 @@ def test_pg_migration_0033_policies_present(sw):
         pols = {r[0]: (r[1], r[2]) for r in c.execute(text(
             "SELECT tablename, qual, with_check FROM pg_policies WHERE policyname = 'tenant_isolation' AND tablename = ANY(:t)"), {"t": list(NEW_TABLES)})}
     assert rows == {t: (True, True) for t in NEW_TABLES} and set(pols) == set(NEW_TABLES)
-    for qual, check in pols.values():           # same predicate as 0024 / 0030 (unset org = unrestricted)
+    for qual, check in pols.values():           # same predicate on every table (0041: strict, unset org = no rows)
         assert "app.current_org_id" in qual and "company_id" in qual and qual == check

@@ -621,7 +621,9 @@ def idempotency_release(db: Session, ctx: TenantContext, scope: str, key: str) -
 def purge_expired_idempotency(db: Session, older_than_days: int = 7) -> int:
     """TTL cleanup for idempotency records (call from a periodic job)."""
     cutoff = now_utc() - timedelta(days=older_than_days)
-    result = db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.created_at < cutoff))
+    from app.rls_system import system_scope
+    with system_scope(db, "idempotency_purge"):       # TTL sweep across tenants (STRICT_RLS.md)
+        result = db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.created_at < cutoff))
     db.commit()
     return result.rowcount or 0
 

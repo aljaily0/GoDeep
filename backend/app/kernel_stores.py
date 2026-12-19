@@ -15,7 +15,9 @@ Design:
   * ToolPinStore is first-writer-wins (INSERT .. ON CONFLICT DO NOTHING): a pin is never silently rewritten.
   * Tenant-scoped tables (kill switches, allow-lists) carry Row-Level-Security policies (migration 0027). Tenant
     operations set the transaction-local ``app.current_org_id`` to that tenant, so even a buggy caller cannot touch
-    another tenant's row when the app role is NOSUPERUSER NOBYPASSRLS. Manifests, grants and pins are platform-wide
+    another tenant's row when the app role is NOSUPERUSER NOBYPASSRLS. Policies are STRICT since migration 0041: an
+    unscoped session sees only the global kill-switch row (read) and writes nothing; the global row is written only
+    under the explicit system scope ``kernel_global_kill`` (app.rls_system). Manifests, grants and pins are platform-wide
     (the ports carry no tenant) and therefore have no RLS.
 Tables are declared on a private MetaData (not ``Base``) so the legacy create_all()-based migrations never create
 them; migration 0027 does.
@@ -100,10 +102,14 @@ class _Base:
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._factory = session_factory
 
-    def _tx(self, tenant_id: str | None = None):
-        """A session already inside a transaction; `tenant_id` scopes it to that tenant for RLS (PostgreSQL)."""
+    def _tx(self, tenant_id: str | None = None, system: str | None = None):
+        """A session already inside a transaction; `tenant_id` scopes it to that tenant for RLS (PostgreSQL).
+        `system` (a fixed reason from app.rls_system) is only for the platform-wide global kill-switch row."""
         s = self._factory()
         s.begin()
+        if system is not None:
+            from app.rls_system import mark_system
+            mark_system(s, system)
         if tenant_id is not None and s.get_bind().dialect.name == "postgresql":
             s.execute(text("SELECT set_config('app.current_org_id', :t, true)"), {"t": str(tenant_id)})
         return _Tx(s)
@@ -203,7 +209,8 @@ class PgKillSwitchStore(_Base):
 
     def _set(self, scope: str, tenant_id: str, scoped: str | None, on: bool) -> None:
         t = kernel_kill_switches
-        with self._tx(scoped) as s:
+        # the global row (tenant_id '') belongs to no tenant: writing it is an explicit system operation
+        with self._tx(scoped, system="kernel_global_kill" if scoped is None else None) as s:
             ins = _insert(s, t).values(scope=scope, tenant_id=tenant_id, active=bool(on), updated_at=_now())
             s.execute(ins.on_conflict_do_update(index_elements=[t.c.scope, t.c.tenant_id],
                                                 set_={"active": bool(on), "updated_at": _now()}))

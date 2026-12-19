@@ -11,6 +11,7 @@ from typing import Callable
 
 from app.enterprise_core import relay_outbox_events_once
 from app.metrics import OUTBOX_RELAY_LAST_SUCCESS, OUTBOX_RELAY_LOOP_FAILURES
+from app.rls_system import mark_system
 
 log = logging.getLogger("ai_business_os.outbox_relay")
 
@@ -30,6 +31,7 @@ def run_relay_loop(session_factory: Callable, redis_client, should_stop: Callabl
     while not should_stop():
         db = session_factory()
         try:
+            mark_system(db, "outbox_relay")     # relays every tenant's rows: explicit system scope (STRICT_RLS.md)
             sent = relay_outbox_events_once(db, redis_client, limit=batch)
             failures = 0
             OUTBOX_RELAY_LAST_SUCCESS.set_to_current_time()

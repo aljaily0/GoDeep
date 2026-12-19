@@ -28,6 +28,7 @@ from app.mfa import (MFAConfigurationError, generate_totp_secret, encrypt_totp_s
 from app.iam import authorize, effective_permissions
 from app.problem import install_problem_handling
 from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
+from app.rls_system import mark_system, set_rls_user, system_scope
 from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
@@ -57,7 +58,7 @@ _scheduler_task = None
 
 def process_overdue_notifications() -> int:
     """Create one in-app overdue notification per recipient/task (best-effort dedupe)."""
-    db = SessionLocal()
+    db = mark_system(SessionLocal(), "overdue_notifications")   # scans every tenant: explicit system scope (STRICT_RLS.md)
     created = 0
     try:
         now = datetime.now(timezone.utc)
@@ -305,6 +306,7 @@ def current_user(token: str = Depends(oauth), db: Session = Depends(get_db)):
         raise HTTPException(401, "الحساب غير نشط أو غير موجود")
     if token_version != int(user.token_version or 0):
         raise HTTPException(401, "تم إبطال الجلسة. سجّل الدخول مجددًا")
+    set_rls_user(db, user.id)   # strict RLS: the authenticated user may read ITS OWN memberships (STRICT_RLS.md)
     return user
 
 def get_membership(company_id: int, user: User, db: Session):
@@ -381,6 +383,7 @@ def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None
 
 def audit_user_security_event(db, user_id: int, action: str, details=None):
     """Write a security event to each tenant audit stream the user belongs to."""
+    set_rls_user(db, user_id)   # user_id comes from verified credentials; strict RLS lets it see only its own rows
     memberships = db.query(Membership).filter(Membership.user_id == user_id).all()
     for membership in memberships:
         audit(db, membership.company_id, user_id, action, "user", user_id, details)
@@ -808,7 +811,8 @@ def bootstrap(body: Bootstrap, db: Session = Depends(get_db)):
     try:
         owner = User(email=str(body.owner_email).lower(), full_name=body.owner_full_name, password_hash=hash_password(body.owner_password))
         company = Company(name=body.company_name); db.add_all([owner, company]); db.flush()
-        db.add(Membership(user_id=owner.id, company_id=company.id, role="owner"))
+        with system_scope(db, "bootstrap"):     # first owner membership: no tenant/user context exists yet
+            db.add(Membership(user_id=owner.id, company_id=company.id, role="owner")); db.flush()
         depts = {}
         for name, desc in [("الإدارة","الأهداف والحوكمة"),("التقنية والذكاء الاصطناعي","تطوير البرمجيات والأنظمة الذكية"),("المنتجات الرقمية","بناء المنتجات الرقمية"),("SaaS","تشغيل البرمجيات كخدمة"),("التسويق والمبيعات","اكتساب العملاء والإيرادات"),("العمليات","التنفيذ والجودة")]:
             d = Department(company_id=company.id, name=name, description=desc); db.add(d); depts[name]=d
@@ -1881,7 +1885,8 @@ def accept_invitation(body: InvitationAcceptIn, user: User = Depends(current_use
     read), the e-mail must match the authenticated user (else the same 404 as an unknown token), and only THEN the session
     is scoped (`set_rls_org`) to the invitation's company for the locked, single-use state change + membership insert."""
     token_hash = hashlib.sha256(body.token.encode("utf-8")).hexdigest()
-    probe = db.query(MembershipInvitation).filter_by(token_hash=token_hash).first()
+    with system_scope(db, "invitation_token_lookup"):     # only the secret hash selects the row; nothing else is exposed
+        probe = db.query(MembershipInvitation).filter_by(token_hash=token_hash).first()
     if probe is None or probe.email != str(user.email).lower():
         raise HTTPException(404, INVITATION_NOT_FOUND)
     company_id = probe.company_id

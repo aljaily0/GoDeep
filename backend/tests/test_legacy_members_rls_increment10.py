@@ -389,9 +389,13 @@ def test_pg_members_routes_as_nosuperuser_role_and_db_enforced_isolation(sw_role
     owner = OwnerSession()
     assert owner.execute(text("SELECT count(*) FROM memberships WHERE company_id = :o AND user_id = :u"), {"o": b, "u": uid_of(OwnerSession, "viewer_a")}).scalar() == 0
     owner.close()
-    db = AppSession()      # unscoped session (login-adjacent / worker / backup context) is unrestricted by design (0024 convention)
-    assert db.execute(text("SELECT count(DISTINCT company_id) FROM memberships")).scalar() == 2
-    db.close()
+    from app.rls_system import system_scope
+    db = AppSession()      # unscoped session is STRICT since 0041 (no rows); only the explicit system scope sees all
+    assert db.execute(text("SELECT count(DISTINCT company_id) FROM memberships")).scalar() == 0
+    db.rollback()
+    with system_scope(db, "system_test"):
+        assert db.execute(text("SELECT count(DISTINCT company_id) FROM memberships")).scalar() == 2
+    db.rollback(); db.close()
 
 
 def test_pg_migration_0035_policy_present(sw):

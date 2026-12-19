@@ -42,6 +42,8 @@ def keys(monkeypatch):
 
 def add_events(Session, org, n, actor=None):
     db = Session()
+    from app.enterprise_core import set_rls_org
+    set_rls_org(db, org)        # strict RLS (0041): a writer must be scoped to the organization it writes to
     for i in range(n):
         append_audit_event(db, org, actor, "test.event", "thing", i, {"i": i})
     db.commit()

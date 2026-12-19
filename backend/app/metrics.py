@@ -65,6 +65,8 @@ LEGACY_AGENT_RUN_CALLS = Counter("aurora_legacy_agent_run_calls_total",
                                  "Calls to the deprecated ungoverned POST /api/companies/{id}/agents/{id}/run route")
 
 # ---- RLS startup check -------------------------------------------------------------------------------------------
+RLS_SYSTEM_SCOPES = Counter("aurora_rls_system_scope_total",
+                           "Opened RLS system (cross-tenant) scopes by fixed reason", ["reason"])
 RLS_CHECK_OK = Gauge("aurora_rls_check_ok", "1 when the last RLS role/policy check found no problem, else 0")
 RLS_CHECK_LAST_RUN = Gauge("aurora_rls_check_last_run_timestamp_seconds",
                            "Unix time of the last RLS role/policy check run (any outcome); alert when stale (V6-03)")
@@ -177,7 +179,9 @@ class DbGaugesCollector:
         from app.models import OutboxEvent
         out: dict = {"ok": 1}
         db = self._factory()
+        from app.rls_system import mark_system
         try:
+            mark_system(db, "metrics_gauges")   # counts ACROSS tenants (no tenant ids exposed): explicit system scope
             self._timeout(db)
             pending = (OutboxEvent.published_at.is_(None)) & (OutboxEvent.dead_lettered_at.is_(None))
             row = db.execute(select(

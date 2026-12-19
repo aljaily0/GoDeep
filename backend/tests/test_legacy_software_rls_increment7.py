@@ -310,10 +310,14 @@ def test_pg_software_routes_as_nosuperuser_role_and_db_enforced_isolation(sw_rol
     owner = OwnerSession()
     assert owner.execute(text("SELECT count(*) FROM software_projects WHERE name IN ('hijack','planted')")).scalar() == 0
     owner.close()
-    # an unscoped session (worker/migration context) is unrestricted by design (0024 convention)
+    # an unscoped session is STRICT since 0041 (no rows); only the explicit system scope (worker) sees all
+    from app.rls_system import system_scope
     db = AppSession()
-    assert db.execute(text("SELECT count(DISTINCT company_id) FROM software_projects")).scalar() == 2
-    db.close()
+    assert db.execute(text("SELECT count(DISTINCT company_id) FROM software_projects")).scalar() == 0
+    db.rollback()
+    with system_scope(db, "system_test"):
+        assert db.execute(text("SELECT count(DISTINCT company_id) FROM software_projects")).scalar() == 2
+    db.rollback(); db.close()
 
 
 def test_pg_migration_0030_policies_present(sw):

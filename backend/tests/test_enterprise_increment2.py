@@ -358,8 +358,12 @@ def test_pg_rls_blocks_cross_tenant_rows_for_non_owner_role(rls_world):
     S = sessionmaker(bind=app_engine, autoflush=False, expire_on_commit=False)
     db = S()
     assert db.execute(text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")).one() == (False, False)
-    # unscoped (legacy) session: unchanged behaviour, all rows
-    assert db.execute(text("SELECT count(*) FROM tasks")).scalar() == 2
+    # unscoped session: STRICT since 0041 (fail closed), no rows; only the explicit system scope sees both
+    from app.rls_system import system_scope
+    assert db.execute(text("SELECT count(*) FROM tasks")).scalar() == 0
+    db.rollback()
+    with system_scope(db, "system_test"):
+        assert db.execute(text("SELECT count(*) FROM tasks")).scalar() == 2
     db.rollback()
     set_rls_org(db, a)
     assert [r[0] for r in db.execute(text("SELECT title FROM tasks"))] == ["task A"]
@@ -374,9 +378,9 @@ def test_pg_rls_blocks_cross_tenant_rows_for_non_owner_role(rls_world):
     set_rls_org(db, b)
     assert [r[0] for r in db.execute(text("SELECT title FROM tasks"))] == ["task B"]
     db.close()
-    # a fresh session on the same pooled connection starts unscoped again: nothing leaked
+    # a fresh session on the same pooled connection starts unscoped again (and strict): nothing leaked
     db2 = S()
-    assert db2.execute(text("SELECT count(*) FROM tasks")).scalar() == 2
+    assert db2.execute(text("SELECT count(*) FROM tasks")).scalar() == 0
     db2.close()
 
 
@@ -390,8 +394,12 @@ def test_pg_rls_covers_enterprise_tables_and_force_applies_to_owner(rls_world):
                           "SELECT 'ap-' || c.id, c.id, 'o.p', 't', '1', 'sha256:x', 'iam.v1', 'pending', "
                           "(SELECT min(id) FROM users), '', now() FROM companies c"))
     S = sessionmaker(bind=app_engine, autoflush=False, expire_on_commit=False)
+    from app.rls_system import system_scope
     db = S()
-    assert db.execute(text("SELECT count(*) FROM enterprise_approvals")).scalar() == 2
+    assert db.execute(text("SELECT count(*) FROM enterprise_approvals")).scalar() == 0     # strict (0041): unscoped = nothing
+    db.rollback()
+    with system_scope(db, "system_test"):
+        assert db.execute(text("SELECT count(*) FROM enterprise_approvals")).scalar() == 2
     db.rollback()
     set_rls_org(db, a)
     assert db.execute(text("SELECT count(*) FROM enterprise_approvals")).scalar() == 1
