@@ -12,3 +12,6 @@ scratch_env.sh
 backups/aurora-ha/*
 backups/wal-archive/*
 !backups/wal-archive/.gitkeep
+
+# AURORA test evidence store (local, never committed)
+.aurora-test-data/

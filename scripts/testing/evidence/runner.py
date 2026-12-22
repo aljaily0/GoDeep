@@ -1,0 +1,207 @@
+"""Execution + evidence recording.
+
+Only units the planner selected are executed, one framework invocation per profile (argv list, no shell).
+Fingerprints are captured BEFORE the run and recomputed AFTER; if inputs changed mid-run the result is
+recorded as ERROR/changed_during_run, never PASSED.  Only units that actually ran get a record.
+Recorded output is bounded (4 KB), secret-redacted, and never contains the environment.
+"""
+from __future__ import annotations
+
+import json
+import os
+import posixpath
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from . import manifest as mf
+from . import schema
+from .changes import head_sha, worktree_dirty
+from .validator import Context
+
+MAX_SUMMARY = 4096
+ENV_PATTERNS = re.compile(r"connection refused|could not connect|ECONNREFUSED|is not recognized as an internal|command not found|ENOENT|FileNotFoundError: \[WinError 2\]", re.I)
+REDACT = [
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), r"\1***:***@"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|bearer|private[_-]?key)\b(\s*[=:]\s*)\S+"), r"\1\2***"),
+    (re.compile(r"\b(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})\b"), "***"),
+    (re.compile(r"\b[A-Fa-f0-9]{40,}\b"), "***"),
+]
+
+
+def redact(text: str, limit: int = MAX_SUMMARY) -> str:
+    for rx, rep in REDACT:
+        text = rx.sub(rep, text)
+    return text[-limit:] if len(text) > limit else text
+
+
+def _match_unit(units, f: str):
+    f = f.replace("\\", "/").lstrip("./") if f else ""
+    if not f:
+        return None
+    exact = [u for u in units if f in (u["path"], u["rel"])]
+    if exact:
+        return exact[0]
+    suf = [u for u in units if u["path"].endswith("/" + f)]
+    return suf[0] if len(suf) == 1 else None
+
+
+def parse_junit(path: str, units) -> dict:
+    """{unit_id: {passed, failed, skipped, errors, ms, messages[]}}; raises on unparsable XML."""
+    res = {}
+    for tc in ET.parse(path).getroot().iter("testcase"):
+        name, cls = tc.get("name", ""), tc.get("classname", "")
+        u = _match_unit(units, tc.get("file") or "")
+        if u is None and name.endswith(".py"):
+            u = _match_unit(units, name)
+        if u is None and cls:
+            parts = cls.split(".")
+            for k in range(len(parts), 0, -1):
+                u = _match_unit(units, "/".join(parts[:k]) + ".py")
+                if u:
+                    break
+        if u is None:
+            continue
+        r = res.setdefault(u["id"], {"passed": 0, "failed": 0, "skipped": 0, "errors": 0, "ms": 0, "messages": []})
+        r["ms"] += int(float(tc.get("time") or 0) * 1000)
+        bad = tc.find("failure"), tc.find("error")
+        if bad[0] is not None:
+            r["failed"] += 1; r["messages"].append(f"{name}: {(bad[0].get('message') or '')[:300]}")
+        elif bad[1] is not None:
+            r["errors"] += 1; r["messages"].append(f"{name}: {(bad[1].get('message') or '')[:300]}")
+        elif tc.find("skipped") is not None:
+            r["skipped"] += 1
+        else:
+            r["passed"] += 1
+    return res
+
+
+def parse_vitest(path: str, units, root: Path) -> dict:
+    res = {}
+    for tr in json.loads(Path(path).read_text("utf-8")).get("testResults", []):
+        try:
+            rel = Path(tr["name"]).resolve().relative_to(Path(root).resolve()).as_posix()
+        except (ValueError, OSError):
+            continue
+        u = next((x for x in units if x["path"] == rel), None)
+        if u is None:
+            continue
+        a = tr.get("assertionResults", [])
+        r = {"passed": sum(x.get("status") == "passed" for x in a), "failed": sum(x.get("status") == "failed" for x in a),
+             "skipped": sum(x.get("status") in ("skipped", "pending", "todo") for x in a), "errors": 0,
+             "ms": max(0, int(tr.get("endTime", 0) - tr.get("startTime", 0))), "messages": [(tr.get("message") or "")[:300]]}
+        if tr.get("status") == "failed" and not r["failed"]:
+            r["errors"] = 1
+        res[u["id"]] = r
+    return res
+
+
+def _classify(r, output, timed_out):
+    if timed_out:
+        return "timeout"
+    if ENV_PATTERNS.search(output or ""):
+        return "environment"
+    return "assertion" if r["failed"] else "error"
+
+
+def _result(r):
+    if r["failed"]:
+        return "FAILED"
+    if r["errors"]:
+        return "ERROR"
+    return "PASSED" if r["passed"] else "SKIPPED_ALL"
+
+
+_STATE = {"PASSED": "VALID", "FAILED": "FAILED", "ERROR": "FAILED", "BLOCKED": "BLOCKED", "SKIPPED_ALL": "UNKNOWN"}
+
+
+def _sig(fp):
+    return [fp[k] for k in ("test_source_hash", "deps_hash", "config_hash", "env_hash", "dependency_fingerprint")]
+
+
+def make_record(ctx, unit, fp, result, counts, ms, failure_class, summary, started, sha, dirty, run_id):
+    rec = {
+        "schema_version": schema.SCHEMA_VERSION, "run_id": run_id, "repo_identity": ctx.identity, "test_id": unit["id"],
+        "profile": unit["profile"], "test_path": unit["path"], "test_name": posixpath.basename(unit["path"]),
+        "framework": ctx.profile(unit["profile"])["kind"], "command": fp["command"], "command_hash": fp["command_hash"],
+        "result": result, "state": _STATE[result], "test_source_hash": fp["test_source_hash"], "deps": fp["deps"],
+        "deps_hash": fp["deps_hash"], "deps_uncertain": fp["deps_uncertain"], "config_files": fp["config_files"],
+        "config_hash": fp["config_hash"], "env_facts": fp["env_facts"], "env_hash": fp["env_hash"],
+        "dependency_files": fp["dependency_files"], "dependency_fingerprint": fp["dependency_fingerprint"],
+        "security_scope": fp["security_scope"], "commit_sha": sha, "worktree_dirty": dirty, "started_at": started,
+        "duration_ms": int(ms), "counts": {k: int(counts[k]) for k in ("passed", "failed", "skipped", "errors")},
+        "failure_class": failure_class, "output_summary": redact(summary), "source": "local",
+    }
+    rec["record_hash"] = schema.record_hash(rec)
+    if ctx.key:
+        rec["hmac"] = schema.sign(ctx.key, rec["record_hash"])
+    errs = schema.validate(rec)
+    if errs:
+        raise RuntimeError("internal error: generated record violates schema: " + "; ".join(errs[:3]))
+    return rec
+
+
+def run_plan(ctx: Context, store, plan: dict, timeout_override=None, log=print) -> dict:
+    """Execute selected units; returns {executed:[...], records:[...]}."""
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)
+    sha, dirty = head_sha(ctx.root), worktree_dirty(ctx.root)
+    sel = [u for u in plan["units"] if u["selected"]]
+    executed, records = [], []
+    for prof in sorted({u["profile"] for u in sel}):
+        pr = ctx.profile(prof)
+        units = [{"id": u["id"], "path": u["path"], "profile": prof, "rel": mf.rel_to_cwd(pr, u["path"])} for u in sel if u["profile"] == prof]
+        fps = {u["id"]: ctx.fingerprint(u) for u in units}  # captured BEFORE execution
+        started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        t0, timed_out, out_text, rc = time.time(), False, "", None
+        with tempfile.TemporaryDirectory(prefix="aurora-test-") as tmp:
+            junit, jout = str(Path(tmp, "junit.xml")), str(Path(tmp, "out.json"))
+            argv = mf.expand_command(pr, mf.command_template(pr, [u["path"] for u in units]), junit, jout)
+            env = dict(os.environ)
+            env.update(pr["env"])
+            log(f"[run] {prof}: {len(units)} unit(s)")
+            try:
+                p = subprocess.run(argv, cwd=Path(ctx.root, pr["cwd"]), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   timeout=timeout_override or pr["timeout_s"])
+                rc, out_text = p.returncode, p.stdout.decode("utf-8", "replace")
+            except subprocess.TimeoutExpired as e:
+                timed_out, out_text = True, (e.stdout or b"").decode("utf-8", "replace")
+            except OSError as e:
+                out_text = f"cannot start command: {e} ENOENT"
+            wall_ms = (time.time() - t0) * 1000
+            parsed, parse_err = {}, None
+            try:
+                if pr["kind"] == "pytest" and Path(junit).is_file():
+                    parsed = parse_junit(junit, units)
+                elif pr["kind"] == "vitest" and Path(jout).is_file():
+                    parsed = parse_vitest(jout, units, ctx.root)
+                elif pr["kind"] == "tsc" and rc is not None:
+                    parsed = {units[0]["id"]: {"passed": int(rc == 0), "failed": int(rc != 0), "skipped": 0, "errors": 0, "ms": wall_ms,
+                                               "messages": [] if rc == 0 else [out_text[-1500:]]}}
+            except (ET.ParseError, ValueError, OSError) as e:
+                parse_err = f"unparsable result file: {type(e).__name__}"
+        post = Context(ctx.root, ctx.manifest, None, use_cache=False)  # fresh fingerprints, no cache
+        for u in units:
+            r = parsed.get(u["id"])
+            fp = fps[u["id"]]
+            if r is None:  # ran but produced no per-unit data
+                if rc in (0, 5) and not timed_out and pr["kind"] == "pytest" and not parse_err:
+                    r = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0, "ms": 0, "messages": []}  # every test deselected
+                else:
+                    r = {"passed": 0, "failed": 0, "skipped": 0, "errors": 1, "ms": wall_ms, "messages": [parse_err or f"no result for unit (exit code {rc})"]}
+            result = _result(r)
+            fclass = "" if result in ("PASSED", "SKIPPED_ALL") else _classify(r, out_text, timed_out)
+            if timed_out and result == "PASSED":
+                result, fclass = "ERROR", "timeout"
+            summary = "; ".join(m for m in r["messages"] if m) or (out_text[-1500:] if result not in ("PASSED", "SKIPPED_ALL") else "")
+            if result == "PASSED" and _sig(post.fingerprint(u)) != _sig(fp):
+                result, fclass, summary = "ERROR", "changed_during_run", "inputs changed while the test was running; result not trusted"
+            rec = make_record(ctx, u, fp, result, r, r["ms"], fclass, summary, started, sha, dirty, run_id)
+            store.add_record(rec)
+            records.append(rec)
+            executed.append({"id": u["id"], "result": result, "failure_class": fclass, "counts": rec["counts"], "duration_ms": rec["duration_ms"]})
+    store.write_run(run_id, {"run_id": run_id, "executed": executed, "commit_sha": sha, "plan_counts": plan["counts"]})
+    return {"run_id": run_id, "executed": executed, "records": records}
