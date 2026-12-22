@@ -1,4 +1,4 @@
-"""Explicit, narrow, audited system bypass for PostgreSQL Row-Level Security (migration 0041, see STRICT_RLS.md).
+"""Explicit, narrow, audited system bypass for PostgreSQL Row-Level Security (migration 0041, see docs/01-architecture/data-architecture/STRICT_RLS.md).
 
 Tenant tables are STRICT: with `app.current_org_id` unset they return no rows and accept no writes. The only
 cross-tenant access is the transaction-local flag `app.rls_system = 'on'` which the policies honour. This module is

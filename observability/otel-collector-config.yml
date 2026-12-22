@@ -1,7 +1,7 @@
-# OpenTelemetry Collector (contrib distribution) for AURORA. See docs/enterprise/adr/ADR-0010-observability-opentelemetry.md.
+# OpenTelemetry Collector (contrib distribution) for AURORA. See docs/00-governance/decision-records/ADR-0010-observability-opentelemetry.md.
 #
 # STATUS: the backend does NOT emit OTLP yet (no opentelemetry-* dependency). This collector is ready for when the
-# backend owner applies docs/operations/required-instrumentation.md section "OpenTelemetry". Not deployed by any compose file.
+# backend owner applies docs/04-operations/observability/required-instrumentation.md section "OpenTelemetry". Not deployed by any compose file.
 #
 # Pipelines
 #   traces  : otlp -> memory_limiter -> attributes(redact) -> tail_sampling -> batch -> Tempo (OTLP/gRPC)

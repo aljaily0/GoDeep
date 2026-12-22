@@ -435,7 +435,7 @@ class EnterpriseAuditEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    # migration 0029: NULL/NULL = legacy unkeyed SHA-256; 'hmac-sha256' + key id = keyed (AUDIT_INTEGRITY_INCREMENT_6.md)
+    # migration 0029: NULL/NULL = legacy unkeyed SHA-256; 'hmac-sha256' + key id = keyed (docs/02-roadmap/increments/backend/AUDIT_INTEGRITY_INCREMENT_6.md)
     hash_alg: Mapped[str | None] = mapped_column(String(20), nullable=True)
     hash_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
@@ -545,7 +545,7 @@ class KernelAgentExecution(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-# --- Task journey persistence (migration 0042, Phase 1; see backend/TASK_LIFECYCLE_PERSISTENCE.md) -------------------
+# --- Task journey persistence (migration 0042, Phase 1; see docs/01-architecture/data-architecture/TASK_LIFECYCLE_PERSISTENCE.md) -------------------
 # Every table carries organization_id and a tenant-aware composite FK, so a row can never point at another tenant's task.
 class TaskEvent(Base):
     """Immutable transition history of a task (append-only; the database rejects UPDATE/DELETE)."""
@@ -676,7 +676,7 @@ class VerificationRecord(Base):
 
 class KernelConsumedDecision(Base):
     """Single-use trust decisions (aurora DecisionLedgerStore). Platform-wide like kernel_manifests: the port carries no
-    tenant and the ids are unguessable digests, so the table has no RLS (documented in TASK_LIFECYCLE_PERSISTENCE.md)."""
+    tenant and the ids are unguessable digests, so the table has no RLS (documented in docs/01-architecture/data-architecture/TASK_LIFECYCLE_PERSISTENCE.md)."""
     __tablename__ = "kernel_consumed_decisions"
     decision_id: Mapped[str] = mapped_column(String(200), primary_key=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -706,7 +706,7 @@ class WorkflowActivityResult(Base):
     result: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-# --- AI Gateway persistence (migration 0044, Phase 2; see backend/AI_GATEWAY_INTEGRATION.md) -------------------------------
+# --- AI Gateway persistence (migration 0044, Phase 2; see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md) -------------------------------
 class AITenantPolicy(Base):
     """Per-organization AI policy (JSON of aurora TenantAIPolicy). No row = no external dispatch (default deny)."""
     __tablename__ = "ai_tenant_policies"
@@ -796,7 +796,7 @@ class AIPromptVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 
-# --- Engineering Intelligence (migration 0045, Phase 3; see backend/ENGINEERING_INTELLIGENCE.md) ------------------------
+# --- Engineering Intelligence (migration 0045, Phase 3; see docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md) ------------------------
 class EngineeringRepository(Base):
     """A repository an organization may inspect, registered by an authorized admin. It stores only the ROOT KEY (an
     operator-configured AURORA_REPO_ROOTS entry) and a path RELATIVE to that root: absolute paths live in server

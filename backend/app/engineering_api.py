@@ -1,4 +1,4 @@
-"""REST /api/v1 Engineering Intelligence (AURORA Phase 3; see backend/ENGINEERING_INTELLIGENCE.md).
+"""REST /api/v1 Engineering Intelligence (AURORA Phase 3; see docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md).
 
 natural-language request -> AI interpretation (AI Gateway) -> authorized READ-ONLY repository inspection -> AI plan ->
 deterministic validation -> independent verification -> human approval bound to plan VERSION + DIGEST -> governed

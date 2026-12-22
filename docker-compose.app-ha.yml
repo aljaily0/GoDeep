@@ -1,4 +1,4 @@
-# TLS to the HA data plane (docs/operations/HA_TLS.md): PostgreSQL clients use sslmode=verify-full and Redis/Sentinel clients
+# TLS to the HA data plane (docs/04-operations/high-availability/HA_TLS.md): PostgreSQL clients use sslmode=verify-full and Redis/Sentinel clients
 # REDIS_TLS=1 (verified against REDIS_TLS_CA_FILE), both with the HA CA mounted at /etc/aurora-tls/ca.crt.
 name: ai-business-os-ha
 services:
@@ -62,7 +62,7 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
-      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      # Redis/Sentinel are TLS only (docs/04-operations/high-availability/HA_TLS.md); backend/app/distributed_runtime.py reads these
       REDIS_TLS: '1'
       REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     ports:
@@ -104,7 +104,7 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
-      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      # Redis/Sentinel are TLS only (docs/04-operations/high-availability/HA_TLS.md); backend/app/distributed_runtime.py reads these
       REDIS_TLS: '1'
       REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     command:
@@ -136,7 +136,7 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
-      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      # Redis/Sentinel are TLS only (docs/04-operations/high-availability/HA_TLS.md); backend/app/distributed_runtime.py reads these
       REDIS_TLS: '1'
       REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
       # Relay counters (app/metrics.py) are exposed on this port inside the compose network only (never published); scraped by job aurora-relay.
@@ -146,7 +146,7 @@ services:
       # AuroraAuditChain* and AuroraRlsCheckNotOk alerts. The alert thresholds assume 900 s for the audit sweep.
       AUDIT_VERIFY_INTERVAL_SECONDS: ${AUDIT_VERIFY_INTERVAL_SECONDS:-900}
       RLS_RECHECK_INTERVAL_SECONDS: ${RLS_RECHECK_INTERVAL_SECONDS:-300}
-      # External anchoring of audit heads (backend/AUDIT_ANCHORING_V6_13.md); required in production, the worker refuses
+      # External anchoring of audit heads (docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md); required in production, the worker refuses
       # to start without it. The key must be >= 32 chars and differ from AUDIT_HMAC_KEY / JWT_SECRET / BOOTSTRAP_TOKEN.
       # audit_anchors should be a separate, retention-protected volume the database host cannot modify.
       AUDIT_ANCHOR_INTERVAL_SECONDS: ${AUDIT_ANCHOR_INTERVAL_SECONDS:-900}
@@ -242,7 +242,7 @@ services:
       REDIS_SENTINEL_MASTER: aurora-redis
       REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
-      # Redis/Sentinel are TLS only (docs/operations/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      # Redis/Sentinel are TLS only (docs/04-operations/high-availability/HA_TLS.md); backend/app/distributed_runtime.py reads these
       REDIS_TLS: '1'
       REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
     command:

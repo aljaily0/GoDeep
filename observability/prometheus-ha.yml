@@ -30,7 +30,7 @@ scrape_configs:
 
   # --- Data-plane jobs (targets live in docker-compose.ha.yml on the aurora-ha network; Prometheus joins it) ---
   # Patroni's own REST API exposes /metrics (patroni_primary, patroni_replica, patroni_xlog_*, patroni_postgres_*).
-  # The REST API is TLS only (docs/operations/HA_TLS.md): HTTPS, verified against the HA CA mounted at /etc/prometheus/tls/ca.crt.
+  # The REST API is TLS only (docs/04-operations/high-availability/HA_TLS.md): HTTPS, verified against the HA CA mounted at /etc/prometheus/tls/ca.crt.
   - job_name: patroni
     metrics_path: /metrics
     scheme: https

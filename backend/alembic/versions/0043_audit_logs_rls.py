@@ -1,4 +1,4 @@
-"""Tenant isolation for the legacy `audit_logs` table (AURORA Phase 1; see backend/TASK_LIFECYCLE_PERSISTENCE.md).
+"""Tenant isolation for the legacy `audit_logs` table (AURORA Phase 1; see docs/01-architecture/data-architecture/TASK_LIFECYCLE_PERSISTENCE.md).
 
 `audit_logs` (legacy audit stream, still read by execution-history / lifecycle-summary and the /audit route) was the one
 tenant-keyed legacy table without Row-Level Security. This migration gives it the strict 0041 pattern:

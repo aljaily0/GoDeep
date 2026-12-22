@@ -1,4 +1,4 @@
-"""AI Gateway persistence (AURORA Phase 2, see backend/AI_GATEWAY_INTEGRATION.md).
+"""AI Gateway persistence (AURORA Phase 2, see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md).
 
 Adds, creating only what is missing (migrations 0001-0003 call Base.metadata.create_all(), so a fresh database already
 has the current models; an upgraded 0043 database gets them here):

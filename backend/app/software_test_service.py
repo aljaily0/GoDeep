@@ -18,7 +18,7 @@ from app.software_test_runner import run_tests
 
 def record_test_result(run_id: int, workspace: Path, *, image: str, timeout: int) -> dict:
     root = workspace.expanduser().resolve(strict=True)
-    db = mark_system(SessionLocal(), "software_test_service")     # CLI addressed by run id only (STRICT_RLS.md)
+    db = mark_system(SessionLocal(), "software_test_service")     # CLI addressed by run id only (docs/01-architecture/data-architecture/STRICT_RLS.md)
     try:
         run = db.query(SoftwareTaskRun).filter_by(id=run_id).with_for_update().first()
         if run is None:

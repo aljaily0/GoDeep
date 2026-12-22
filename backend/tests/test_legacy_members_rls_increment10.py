@@ -2,7 +2,7 @@
 permission engine and the RLS-scoped session, plus RLS (migration 0035) on `memberships`.
 
 Behaviour is intentionally UNCHANGED (status codes, Arabic details, global effects of status/transfer); the known threats of
-the design (LEGACY_MEMBERS_DESIGN_INCREMENT_10.md) are still open and are NOT asserted away here.
+the design (docs/02-roadmap/increments/backend/LEGACY_MEMBERS_DESIGN_INCREMENT_10.md) are still open and are NOT asserted away here.
 Every test runs on in-memory SQLite and, with TEST_DATABASE_URL, on PostgreSQL (`env` fixture of test_enterprise_core).
 """
 from datetime import timedelta

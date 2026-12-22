@@ -1,4 +1,4 @@
-"""REST /api/v1 administration of the AI Gateway (Phase 2; see backend/AI_GATEWAY_INTEGRATION.md).
+"""REST /api/v1 administration of the AI Gateway (Phase 2; see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md).
 
   GET /api/v1/organizations/{org}/ai-policy     security.read    the organization's AI policy (default = deny external)
   PUT /api/v1/organizations/{org}/ai-policy     security.manage  validated, optimistic-locked, chained audit `ai.policy.updated`

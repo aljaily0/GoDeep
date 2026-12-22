@@ -130,7 +130,7 @@ independence)`, `VerifierKind`, `VerifierLineage`, `VerificationRequest.producer
 
 ---
 
-# Addendum - fixes for the Increment 2 verifier review (`docs/verification/INCREMENT_2_REVIEW.md`)
+# Addendum - fixes for the Increment 2 verifier review (`docs/03-validation/increment-reviews/INCREMENT_2_REVIEW.md`)
 
 Reproduction on current code before fixing (verifier probes `a_probe1/2`): I2A-1 (`Agent:x`,
 ` agent:x`, `AGENT:x` accepted by kill switch / allow-list), I2A-5 (SUSPENDED agent ran
@@ -166,7 +166,7 @@ Not addressed (Low, out of the listed scope): I2A-9 (Mn/Lo normalisation - Integ
 
 ---
 
-# Addendum 2 - fixes for the Increment 3 verifier review (`docs/verification/INCREMENT_3_REVIEW.md`)
+# Addendum 2 - fixes for the Increment 3 verifier review (`docs/03-validation/increment-reviews/INCREMENT_3_REVIEW.md`)
 
 Tests: `tests/test_agent_platform_inc4.py` (36 tests). Not demonstrated failing against the pre-fix
 code (the verifier's probes were not re-run); they are regression guards for the behaviours below.

@@ -13,10 +13,10 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = ""
     openai_timeout_seconds: int = 25
-    # AI Gateway (Phase 2, backend/AI_GATEWAY_INTEGRATION.md). Providers are registered ONLY when listed here AND their
+    # AI Gateway (Phase 2, docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md). Providers are registered ONLY when listed here AND their
     # models are configured; an API key alone (OPENAI_API_KEY) never enables anything. OPENAI_MODEL is legacy/ignored.
     aurora_ai_providers: str = ""               # comma separated provider ids; "openai" is the only adapter today
-    aurora_openai_models: str = ""              # JSON list of model descriptors (see AI_GATEWAY_INTEGRATION.md)
+    aurora_openai_models: str = ""              # JSON list of model descriptors (see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md)
     aurora_openai_base_url: str = ""            # optional OpenAI-compatible endpoint (https, or loopback http)
     aurora_openai_organization: str = ""
     # Provider secrets: Vault KV v2 when vault_url is set (token from VAULT_TOKEN / vault_token). The environment
@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     aurora_vault_mount: str = "secret"
     aurora_vault_namespace: str = ""
     aurora_ai_env_secrets: bool = False
-    # Engineering Intelligence (Phase 3, backend/ENGINEERING_INTELLIGENCE.md). Repository roots are ONLY registered by the
+    # Engineering Intelligence (Phase 3, docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md). Repository roots are ONLY registered by the
     # operator here: JSON {"<root_key>": {"path": "<absolute dir>", "organizations": [<organization ids>]}}. A tenant can
     # use a root only when its id is listed; a user-supplied path is never trusted. Read-only access.
     aurora_repo_roots: str = "{}"
@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # V6-13: when true every keyed key id in a chain must have a signed rotation boundary row. None = strict envs.
     audit_require_key_boundaries: bool | None = None
     rls_recheck_interval_seconds: int = 0
-    # Generic OpenID Connect single sign-on (see backend/OIDC_SSO.md). Disabled unless issuer + client id + redirect URI are set.
+    # Generic OpenID Connect single sign-on (see docs/01-architecture/platform-architecture/OIDC_SSO.md). Disabled unless issuer + client id + redirect URI are set.
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""                # confidential client; empty = public client (PKCE S256 is always used)

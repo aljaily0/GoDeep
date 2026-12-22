@@ -1,4 +1,4 @@
-"""Regression tests for verifier findings A1-A9 (docs/verification/INCREMENT_1_REVIEW.md)."""
+"""Regression tests for verifier findings A1-A9 (docs/03-validation/increment-reviews/INCREMENT_1_REVIEW.md)."""
 import math
 
 import pytest

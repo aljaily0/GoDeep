@@ -7,7 +7,7 @@ and USING admitted scope='global') or UPDATE it to scope='tenant' (WITH CHECK pa
     may only touch scope='tenant' rows of ITS tenant, and cannot change scope/tenant_id.
 kernel_tenant_allowlists: strict variant (V6-07): unset org => no rows (fail closed). Safe because every access in
 app.kernel_stores is already scoped to the tenant. Other tables keep the "unset = unrestricted" convention (legacy
-routes and workers still rely on it; see REVIEW_4_6_FIXES_BACKEND.md for the staged plan). PostgreSQL only. Reversible.
+routes and workers still rely on it; see docs/03-validation/increment-reviews/REVIEW_4_6_FIXES_BACKEND.md for the staged plan). PostgreSQL only. Reversible.
 """
 import sqlalchemy as sa
 from alembic import op

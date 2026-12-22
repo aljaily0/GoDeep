@@ -65,7 +65,7 @@ _scheduler_task = None
 
 def process_overdue_notifications() -> int:
     """Create one in-app overdue notification per recipient/task (best-effort dedupe)."""
-    db = mark_system(SessionLocal(), "overdue_notifications")   # scans every tenant: explicit system scope (STRICT_RLS.md)
+    db = mark_system(SessionLocal(), "overdue_notifications")   # scans every tenant: explicit system scope (docs/01-architecture/data-architecture/STRICT_RLS.md)
     created = 0
     try:
         now = datetime.now(timezone.utc)
@@ -313,7 +313,7 @@ def current_user(token: str = Depends(oauth), db: Session = Depends(get_db)):
         raise HTTPException(401, "الحساب غير نشط أو غير موجود")
     if token_version != int(user.token_version or 0):
         raise HTTPException(401, "تم إبطال الجلسة. سجّل الدخول مجددًا")
-    set_rls_user(db, user.id)   # strict RLS: the authenticated user may read ITS OWN memberships (STRICT_RLS.md)
+    set_rls_user(db, user.id)   # strict RLS: the authenticated user may read ITS OWN memberships (docs/01-architecture/data-architecture/STRICT_RLS.md)
     return user
 
 def get_membership(company_id: int, user: User, db: Session):

@@ -116,7 +116,7 @@ AUDIT_CHAIN_EVENTS_TOTAL = Gauge(
 AUDIT_CHAIN_ORGS_WITH_EVENTS = Gauge("aurora_audit_chain_orgs_with_events",
                                      "Organizations with a non-empty audit chain in the last sweep")
 
-# ---- external anchoring of audit heads (V6-13 follow-up; AUDIT_ANCHORING_V6_13.md) ----------------------------------
+# ---- external anchoring of audit heads (V6-13 follow-up; docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md) ----------------------------------
 AUDIT_ANCHOR_LAST_SUCCESS = Gauge(
     "aurora_audit_anchor_last_success_timestamp_seconds",
     "Unix time the last anchoring sweep finished with no failure (every organization with a newer head anchored)")

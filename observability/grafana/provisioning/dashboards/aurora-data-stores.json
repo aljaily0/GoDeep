@@ -106,7 +106,7 @@
       "targets": [],
       "options": {
         "mode": "markdown",
-        "content": "There is **no** PostgreSQL exporter, no Patroni `/metrics` scrape and no HAProxy exporter in any compose file, so replication lag, connections, locks, WAL, leader changes and pool saturation are **not observable**. See `docs/operations/required-instrumentation.md`."
+        "content": "There is **no** PostgreSQL exporter, no Patroni `/metrics` scrape and no HAProxy exporter in any compose file, so replication lag, connections, locks, WAL, leader changes and pool saturation are **not observable**. See `docs/04-operations/observability/required-instrumentation.md`."
       }
     },
     {

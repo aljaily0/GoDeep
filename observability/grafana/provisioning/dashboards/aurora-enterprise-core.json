@@ -603,7 +603,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Approvals/audit by code (401/403/409/422/428/5xx)",
-      "description": "403 = permission denied (audited), 409 = approval consume denied/idempotency conflicts. Code detail is NOT a label; see telemetry-inventory.md.",
+      "description": "403 = permission denied (audited), 409 = approval consume denied/idempotency conflicts. Code detail is NOT a label; see docs/04-operations/observability/telemetry-inventory.md.",
       "gridPos": {
         "x": 0,
         "y": 28,
@@ -718,7 +718,7 @@
       "targets": [],
       "options": {
         "mode": "markdown",
-        "content": "* `route` is the FastAPI route **template**, so organization ids never become label values.\n* Problem codes (RFC 9457 `code`), tenants, permission names and approval reasons are **not** metric labels; they only exist in response bodies and the audit table.\n* Audit-chain validity, idempotency conflicts, approval denial reasons: no metric today (see `docs/operations/required-instrumentation.md`)."
+        "content": "* `route` is the FastAPI route **template**, so organization ids never become label values.\n* Problem codes (RFC 9457 `code`), tenants, permission names and approval reasons are **not** metric labels; they only exist in response bodies and the audit table.\n* Audit-chain validity, idempotency conflicts, approval denial reasons: no metric today (see `docs/04-operations/observability/required-instrumentation.md`)."
       }
     }
   ],

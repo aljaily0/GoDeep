@@ -119,7 +119,7 @@ def recover_stale_runs(db, *, stale_after_minutes: int = 30) -> int:
 
 
 def process_one(root: Path, *, run_isolated_tests: bool = True, test_image: str = DEFAULT_IMAGE, test_timeout: int = 60, stale_after_minutes: int = 30) -> bool:
-    db = mark_system(SessionLocal(), "software_worker")    # claims runs of any tenant (STRICT_RLS.md)
+    db = mark_system(SessionLocal(), "software_worker")    # claims runs of any tenant (docs/01-architecture/data-architecture/STRICT_RLS.md)
     run_id = None
     try:
         recover_stale_runs(db, stale_after_minutes=stale_after_minutes)

@@ -730,7 +730,7 @@
       "targets": [],
       "options": {
         "mode": "markdown",
-        "content": "**Read this:** the backlog, oldest-age, dead-letter and DB-scrape gauges come from the API (`/metrics`, read from the database at scrape time). The published / failure / last-success panels come from the distributed worker through the `aurora-relay` scrape job and show **No data** until that job is up (`AURORA_WORKER_METRICS_PORT`). Per-event `attempts`/`last_error` are still not exported: use the SQL in `docs/operations/runbook-outbox-relay-stuck.md`. Not verified against a live Prometheus."
+        "content": "**Read this:** the backlog, oldest-age, dead-letter and DB-scrape gauges come from the API (`/metrics`, read from the database at scrape time). The published / failure / last-success panels come from the distributed worker through the `aurora-relay` scrape job and show **No data** until that job is up (`AURORA_WORKER_METRICS_PORT`). Per-event `attempts`/`last_error` are still not exported: use the SQL in `docs/04-operations/runbooks/runbook-outbox-relay-stuck.md`. Not verified against a live Prometheus."
       }
     }
   ],

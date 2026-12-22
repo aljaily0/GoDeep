@@ -1,4 +1,4 @@
-"""Engineering Intelligence service layer (AURORA Phase 3; see backend/ENGINEERING_INTELLIGENCE.md).
+"""Engineering Intelligence service layer (AURORA Phase 3; see docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md).
 
 One analysis run = one `KernelAgentExecution` (agent `engineering-intelligence`) driven by the durable aurora workflow
 `engineering_analysis/1` (`InProcessWorkflowEngine` + `PgWorkflowHistoryStore`). This module supplies:

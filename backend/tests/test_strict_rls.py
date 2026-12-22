@@ -1,4 +1,4 @@
-"""Strict (fail-closed) RLS, migration 0041 (backend/STRICT_RLS.md).
+"""Strict (fail-closed) RLS, migration 0041 (docs/01-architecture/data-architecture/STRICT_RLS.md).
 
 PostgreSQL tests run as a real NOSUPERUSER NOBYPASSRLS role (fixture `role_env`); the SQLite tests cover the helper API.
 """

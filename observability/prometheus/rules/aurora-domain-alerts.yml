@@ -1,5 +1,5 @@
 # Domain alerts for the metrics added in backend increment 5 (backend/app/metrics.py). Every name and label below
-# exists there; see backend/OPERATIONS_INSTRUMENTATION_INCREMENT_5.md section 3. Audit-chain verification and the
+# exists there; see docs/02-roadmap/increments/backend/OPERATIONS_INSTRUMENTATION_INCREMENT_5.md section 3. Audit-chain verification and the
 # periodic RLS re-check (increment 6 metrics) are alerted in groups aurora_domain_integrity / aurora_domain_safety.
 # Not alerted (no such metric): tool denials, DB pool, backup freshness, and "the RLS re-check job stopped running"
 # (aurora_rls_check_ok has no timestamp companion).
@@ -24,7 +24,7 @@ groups:
         annotations:
           summary: "API cannot read the DB-derived gauges (outbox backlog, kill switch)"
           description: "aurora_db_gauges_scrape_ok is 0: the outbox and kill-switch alerts below are blind while this fires. Check database reachability and statement timeouts (2 s)."
-          runbook_url: docs/operations/runbook-api-outage.md
+          runbook_url: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraOutboxBacklogGrowing
         expr: |
           max(aurora_outbox_unpublished_events) > 100
@@ -34,7 +34,7 @@ groups:
         annotations:
           summary: "Outbox backlog is above 100 events and still growing"
           description: "{{ $value }} unpublished outbox events (growth over 15m is positive). The relay is not keeping up or is stuck."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxOldestUnpublishedTooOld
         expr: max(aurora_outbox_oldest_unpublished_age_seconds) > 300
         for: 5m
@@ -42,7 +42,7 @@ groups:
         annotations:
           summary: "Oldest unpublished outbox event is older than 5 minutes"
           description: "Oldest unpublished event age is {{ $value | humanizeDuration }}. Downstream consumers of aurora:events are receiving stale data."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxOldestUnpublishedCritical
         expr: max(aurora_outbox_oldest_unpublished_age_seconds) > 1800
         for: 5m
@@ -50,7 +50,7 @@ groups:
         annotations:
           summary: "Oldest unpublished outbox event is older than 30 minutes"
           description: "Oldest unpublished event age is {{ $value | humanizeDuration }}. The relay has effectively stopped."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxDeadLettered
         expr: max(aurora_outbox_dead_lettered_events) > 0
         for: 5m
@@ -58,7 +58,7 @@ groups:
         annotations:
           summary: "Dead-lettered outbox events exist"
           description: "{{ $value }} outbox events were dead-lettered (poison events that exceeded the publish attempt limit). They are not retried automatically."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxPoisonPublishFailures
         expr: sum(increase(aurora_outbox_publish_failures_total{kind="poison"}[10m])) > 0
         for: 5m
@@ -66,7 +66,7 @@ groups:
         annotations:
           summary: "Outbox events fail to publish as poison"
           description: "{{ $value }} poison publish failures in 10m; events are counted against their attempt limit and dead-lettered at the limit."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxTransientPublishFailures
         expr: sum(increase(aurora_outbox_publish_failures_total{kind="transient"}[10m])) > 0
         for: 10m
@@ -74,7 +74,7 @@ groups:
         annotations:
           summary: "Outbox relay keeps failing to publish (transient, e.g. Redis outage)"
           description: "Transient publish failures persisted for 10m ({{ $value }} in the last 10m). Events are retained, not lost, but delivery is delayed."
-          runbook_url: docs/operations/runbook-redis-failover.md
+          runbook_url: docs/04-operations/runbooks/runbook-redis-failover.md
       - alert: AuroraOutboxRelayLoopFailing
         expr: sum(increase(aurora_outbox_relay_loop_failures_total[10m])) > 0
         for: 10m
@@ -82,7 +82,7 @@ groups:
         annotations:
           summary: "Outbox relay loop iterations are raising"
           description: "{{ $value }} relay loop failures in 10m (the loop backs off and retries). Check worker logs for 'Outbox relay failed'."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxRelayStale
         expr: time() - max(aurora_outbox_relay_last_success_timestamp_seconds) > 300
         for: 5m
@@ -90,7 +90,7 @@ groups:
         annotations:
           summary: "No outbox relay loop iteration has succeeded for 5 minutes"
           description: "Last successful relay iteration was {{ $value | humanizeDuration }} ago (max over all scraped workers)."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraOutboxRelayMetricsAbsent
         expr: absent(aurora_outbox_relay_last_success_timestamp_seconds)
         for: 10m
@@ -98,7 +98,7 @@ groups:
         annotations:
           summary: "Outbox relay metrics are not being scraped"
           description: "No worker exposes aurora_outbox_relay_last_success_timestamp_seconds: AURORA_WORKER_METRICS_PORT is not set, the aurora-relay scrape job is down, or no distributed worker runs. The relay-staleness alert is blind."
-          runbook_url: docs/operations/runbook-outbox-relay-stuck.md
+          runbook_url: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
 
   - name: aurora_domain_safety
     rules:
@@ -109,7 +109,7 @@ groups:
         annotations:
           summary: "At least one tenant kill switch is active"
           description: "{{ $value }} tenant(s) have an active agent kill switch; their agents are blocked at the next governed tool call. Expected during an incident; make sure it is lifted afterwards."
-          runbook_url: docs/operations/runbook-kill-switch.md
+          runbook_url: docs/04-operations/runbooks/runbook-kill-switch.md
       - alert: AuroraTenantKillSwitchActiveLong
         expr: max(aurora_kill_switch_active{scope="tenant"}) > 0
         for: 24h
@@ -117,7 +117,7 @@ groups:
         annotations:
           summary: "A tenant kill switch has been active for 24 hours"
           description: "{{ $value }} tenant(s) still have an active kill switch after 24h (the count is a number of tenants, never tenant ids). Confirm it is intentional."
-          runbook_url: docs/operations/runbook-kill-switch.md
+          runbook_url: docs/04-operations/runbooks/runbook-kill-switch.md
       - alert: AuroraGlobalKillSwitchActive
         expr: max(aurora_kill_switch_active{scope="global"}) > 0
         for: 1m
@@ -125,7 +125,7 @@ groups:
         annotations:
           summary: "The GLOBAL agent kill switch is active"
           description: "All agents of all tenants are blocked. The global switch is break-glass only (no HTTP endpoint); confirm it is intentional."
-          runbook_url: docs/operations/runbook-kill-switch.md
+          runbook_url: docs/04-operations/runbooks/runbook-kill-switch.md
       - alert: AuroraRlsCheckNotOk
         expr: aurora_rls_check_ok == 0
         for: 1m
@@ -133,7 +133,7 @@ groups:
         annotations:
           summary: "RLS check reported problems on {{ $labels.instance }}"
           description: "aurora_rls_check_ok is 0 (startup check in the API, periodic re-check in the worker; a worker whose RLS_RECHECK_INTERVAL_SECONDS is 0 never sets it and also reads 0): the DB role is superuser/BYPASSRLS or RLS is not forced / policies or tables are missing (see aurora_rls_check_problems{problem}). Tenant isolation may not be enforced. In strict environments the process refuses to start instead; that case is covered by AuroraApiTargetDown."
-          runbook_url: docs/operations/runbook-rls-role-misconfiguration.md
+          runbook_url: docs/04-operations/runbooks/runbook-rls-role-misconfiguration.md
 
   - name: aurora_domain_agents_and_problems
     rules:
@@ -148,7 +148,7 @@ groups:
         annotations:
           summary: "More than 20% of agent executions fail"
           description: "Agent execution failure ratio is {{ $value | humanizePercentage }} over 15m (at least 10 executions). Break down by code with aurora_agent_executions_total{status=\"failed\"}; consider a kill switch if a runaway agent is suspected."
-          runbook_url: docs/operations/runbook-kill-switch.md
+          runbook_url: docs/04-operations/runbooks/runbook-kill-switch.md
       - alert: AuroraProblemResponseSpike
         # Client-error noise codes are excluded; 5xx-class and everything else is watched.
         expr: sum by (code) (rate(aurora_problem_responses_total{code!~"validation_error|http_400|http_401|http_404|http_405|http_422|http_429"}[5m])) > 1
@@ -157,7 +157,7 @@ groups:
         annotations:
           summary: "Problem responses with code {{ $labels.code }} exceed 1/s"
           description: "Code {{ $labels.code }} is being returned at {{ $value | humanize }} responses/s for 10m."
-          runbook_url: docs/operations/runbook-api-outage.md
+          runbook_url: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraServerErrorProblemResponses
         expr: sum(rate(aurora_problem_responses_total{code=~"http_500|http_503"}[5m])) > 0.1
         for: 10m
@@ -165,7 +165,7 @@ groups:
         annotations:
           summary: "API returns 500/503 problem responses"
           description: "{{ $value | humanize }} 500/503 problem responses/s for 10m."
-          runbook_url: docs/operations/runbook-api-outage.md
+          runbook_url: docs/04-operations/runbooks/runbook-api-outage.md
 
   - name: aurora_domain_integrity
     # Audit-chain tamper detection (increment 6). Thresholds assume AUDIT_VERIFY_INTERVAL_SECONDS=900 (compose
@@ -178,7 +178,7 @@ groups:
         annotations:
           summary: "Audit chain proven invalid for {{ $value }} organization(s)"
           description: "The last verification sweep found {{ $value }} organization(s) whose audit chain does not verify (edited, reordered or deleted rows, head mismatch). Treat as a potential security incident; the worker log line 'audit chain INVALID' carries organization_id, reason and first_invalid_seq."
-          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+          runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md
       - alert: AuroraAuditChainUnverifiable
         expr: max(aurora_audit_chain_unverifiable_orgs) > 0
         for: 15m
@@ -186,7 +186,7 @@ groups:
         annotations:
           summary: "Audit chain could not be verified for {{ $value }} organization(s)"
           description: "The last sweep could not verify {{ $value }} organization(s) (missing/unknown audit key id, unknown algorithm, DB error). Unverifiable is never reported as valid: fix the key configuration or the database error, then the next sweep clears it."
-          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+          runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md
       - alert: AuroraAuditChainVerificationStale
         # last_verified only advances when a sweep finished with NO error, so this also fires while unverifiable
         # organizations persist, and when the job is disabled (gauge stays 0 -> huge age) or the worker is gone.
@@ -198,7 +198,7 @@ groups:
         annotations:
           summary: "No complete audit-chain verification sweep in over an hour"
           description: "aurora_audit_chain_last_verified_timestamp_seconds is older than 1h (or missing). Check that the distributed worker runs with AUDIT_VERIFY_INTERVAL_SECONDS > 0 and that job aurora-relay is up; tampering is undetected while this fires."
-          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+          runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md
       # External anchoring of audit heads (V6-13 follow-up). Thresholds assume AUDIT_ANCHOR_INTERVAL_SECONDS=900.
       - alert: AuroraAuditAnchorFailing
         expr: sum(increase(aurora_audit_anchor_failures_total[30m])) > 0
@@ -207,7 +207,7 @@ groups:
         annotations:
           summary: "Audit head anchoring is failing"
           description: "aurora_audit_anchor_failures_total increased in the last 30m (labels: sink_error, chain_invalid, anchor_conflict, db_error, config). Heads are not anchored while this fires; chain_invalid and anchor_conflict can mean tampering."
-          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+          runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md
       - alert: AuroraAuditAnchorStale
         expr: |
           (time() - max(aurora_audit_anchor_last_success_timestamp_seconds) > 7200)
@@ -217,4 +217,4 @@ groups:
         annotations:
           summary: "No successful audit anchoring sweep in over 2 hours"
           description: "aurora_audit_anchor_last_success_timestamp_seconds is older than 2h (or missing). Check that the worker runs with AUDIT_ANCHOR_INTERVAL_SECONDS > 0, that the anchor sink is writable and that job aurora-relay is up; truncation of the audit tail is undetectable beyond the last anchor while this fires."
-          runbook_url: docs/operations/runbook-audit-chain-verification-failure.md
+          runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md

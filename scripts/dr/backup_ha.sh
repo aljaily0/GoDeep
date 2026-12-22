@@ -15,7 +15,7 @@ command -v sha256sum >/dev/null || { echo 'sha256sum is required' >&2; exit 2; }
 if [[ "${SKIP_ROLE_CHECK:-NO}" != YES ]] && command -v psql >/dev/null; then
   role_ok="$(psql "$DATABASE_URL" -X -A -t -c "select rolsuper or rolbypassrls from pg_roles where rolname = current_user" 2>/dev/null || true)"
   if [[ "$role_ok" != t ]]; then
-    echo 'Refusing to back up: could not confirm that the connecting role is a superuser or has BYPASSRLS (use the aurora_backup role; see docs/operations/runbook-database-restore.md)' >&2
+    echo 'Refusing to back up: could not confirm that the connecting role is a superuser or has BYPASSRLS (use the aurora_backup role; see docs/04-operations/runbooks/runbook-database-restore.md)' >&2
     exit 3
   fi
 fi

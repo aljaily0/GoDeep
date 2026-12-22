@@ -1,4 +1,4 @@
-"""Engineering Intelligence persistence (AURORA Phase 3, see backend/ENGINEERING_INTELLIGENCE.md).
+"""Engineering Intelligence persistence (AURORA Phase 3, see docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md).
 
 Adds, creating only what is missing (migrations 0001-0003 call Base.metadata.create_all(), so a fresh database already
 has the current models; an upgraded 0044 database gets them here):

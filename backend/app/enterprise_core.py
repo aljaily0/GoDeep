@@ -332,7 +332,7 @@ def verify_audit_chain(db: Session, organization_id: int, *, require_sealed: boo
     Detects edits, reordering, middle deletions and, once the head is sealed, tail truncation + head rewrite and
     downgrade of the whole chain to legacy rows by an attacker WITHOUT the key. NOT detectable without an external
     anchor: deleting every event AND the head of an org, or restoring an older (event, head) pair together (rollback).
-    See AUDIT_INTEGRITY_INCREMENT_6.md and REVIEW_4_6_FIXES_BACKEND.md.
+    See docs/02-roadmap/increments/backend/AUDIT_INTEGRITY_INCREMENT_6.md and docs/03-validation/increment-reviews/REVIEW_4_6_FIXES_BACKEND.md.
     """
     if require_sealed is None:
         require_sealed = audit_sealing_required()
@@ -622,7 +622,7 @@ def purge_expired_idempotency(db: Session, older_than_days: int = 7) -> int:
     """TTL cleanup for idempotency records (call from a periodic job)."""
     cutoff = now_utc() - timedelta(days=older_than_days)
     from app.rls_system import system_scope
-    with system_scope(db, "idempotency_purge"):       # TTL sweep across tenants (STRICT_RLS.md)
+    with system_scope(db, "idempotency_purge"):       # TTL sweep across tenants (docs/01-architecture/data-architecture/STRICT_RLS.md)
         result = db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.created_at < cutoff))
     db.commit()
     return result.rowcount or 0

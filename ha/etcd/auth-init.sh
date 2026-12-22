@@ -7,7 +7,7 @@
 #   ETCD_URLS                  comma separated client URLs (default https://etcd1:2379,https://etcd2:2379,https://etcd3:2379)
 #   ETCD_CACERT                CA bundle that signed the etcd server certificates (required: etcd serves TLS only)
 #   ETCD_CERT / ETCD_KEY       client certificate + key (etcd runs with --client-cert-auth, so they are required)
-# Re-running syncs passwords (rotation) and permissions. Transport is TLS (client + peer, docs/operations/HA_TLS.md);
+# Re-running syncs passwords (rotation) and permissions. Transport is TLS (client + peer, docs/04-operations/high-availability/HA_TLS.md);
 # password auth on top limits which etcd account may touch which keys. There is NO plaintext fallback: if the TLS
 # material is missing or wrong the job fails.
 set -eu

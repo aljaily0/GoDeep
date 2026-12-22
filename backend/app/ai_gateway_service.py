@@ -1,4 +1,4 @@
-"""Backend wiring of the AURORA AI Gateway (Phase 2; see backend/AI_GATEWAY_INTEGRATION.md).
+"""Backend wiring of the AURORA AI Gateway (Phase 2; see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md).
 
 `aurora.ai_gateway.AIGateway` is the ONLY path to a model. This module supplies its production ports on top of the
 existing backend infrastructure (nothing is re-implemented):

@@ -1,4 +1,4 @@
-"""Task journey persistence (AURORA Phase 1, see backend/TASK_LIFECYCLE_PERSISTENCE.md).
+"""Task journey persistence (AURORA Phase 1, see docs/01-architecture/data-architecture/TASK_LIFECYCLE_PERSISTENCE.md).
 
 Adds, creating only what is missing (migrations 0001-0003 call Base.metadata.create_all(), so a fresh database already
 has the current models; an upgraded 0041 database gets them here):

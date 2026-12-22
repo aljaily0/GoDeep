@@ -1,6 +1,6 @@
 # Software Engineering Center - Increment 1
 
-Design: `docs/enterprise/adr/ADR-0009-software-engineering-center-architecture.md`. No LLM, no network,
+Design: `docs/00-governance/decision-records/ADR-0009-software-engineering-center-architecture.md`. No LLM, no network,
 no new dependencies, no git binary. `aurora` imports nothing from `backend`. All changes additive.
 Tests: `aurora/tests/test_swe_center.py` (49 tests, throwaway repo in a temp dir).
 

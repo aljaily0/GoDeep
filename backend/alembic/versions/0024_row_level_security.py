@@ -4,7 +4,7 @@ Policy: rows are visible/writable only for the organization in the transaction-l
 `app.current_org_id` (set by the /api/v1 tenant dependency). When the setting is UNSET (legacy routes that still
 enforce tenancy in application code, workers, the outbox relay, migrations) the policy does not restrict, so
 existing behaviour is unchanged. FORCE ROW LEVEL SECURITY makes the policy apply to the table owner too; only
-superusers and roles with BYPASSRLS skip it. See ENTERPRISE_CORE_INCREMENT_2.md.
+superusers and roles with BYPASSRLS skip it. See docs/02-roadmap/increments/backend/ENTERPRISE_CORE_INCREMENT_2.md.
 """
 from alembic import op
 

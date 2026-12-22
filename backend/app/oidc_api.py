@@ -1,4 +1,4 @@
-"""REST routes for OIDC single sign-on (see backend/OIDC_SSO.md).
+"""REST routes for OIDC single sign-on (see docs/01-architecture/platform-architecture/OIDC_SSO.md).
 
 GET  /api/auth/oidc/config    public, non-secret: {enabled, display_name}
 GET  /api/auth/oidc/login     302 to the provider (state + nonce + PKCE S256)

@@ -1,4 +1,4 @@
-"""V6-13 (retired key re-signs the tail) + external anchoring of audit heads (AUDIT_ANCHORING_V6_13.md).
+"""V6-13 (retired key re-signs the tail) + external anchoring of audit heads (docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md).
 
 Tests using `env` run on in-memory SQLite and, when TEST_DATABASE_URL is set, on real PostgreSQL (migrated schema,
 append-only trigger, RLS). Attacks run inside a transaction that is ALWAYS rolled back (as the attacker: DB write access,
