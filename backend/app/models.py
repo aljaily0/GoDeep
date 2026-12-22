@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import text, String, Text, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, UniqueConstraint, CheckConstraint, Index, BigInteger, Integer, FetchedValue
+from sqlalchemy import text, String, Text, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, UniqueConstraint, CheckConstraint, Index, BigInteger, Integer, FetchedValue, Float
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
@@ -702,3 +702,93 @@ class WorkflowActivityResult(Base):
     tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     key: Mapped[str] = mapped_column(String(400), primary_key=True)
     result: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+# --- AI Gateway persistence (migration 0044, Phase 2; see backend/AI_GATEWAY_INTEGRATION.md) -------------------------------
+class AITenantPolicy(Base):
+    """Per-organization AI policy (JSON of aurora TenantAIPolicy). No row = no external dispatch (default deny)."""
+    __tablename__ = "ai_tenant_policies"
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    policy_json: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIUsageRecord(Base):
+    """One row per gateway request (allowed, denied or failed). Metadata only: never prompt or response text.
+    Append-only (the database rejects UPDATE/DELETE)."""
+    __tablename__ = "ai_usage_records"
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_ai_usage_records_task", ondelete="RESTRICT"),
+        Index("ix_ai_usage_records_org_created", "organization_id", "created_at"))
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    execution_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    principal: Mapped[str] = mapped_column(String(250), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(60), nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    classification_declared: Mapped[str] = mapped_column(String(20), nullable=False)
+    classification_effective: Mapped[str] = mapped_column(String(20), nullable=False)
+    decision: Mapped[str] = mapped_column(String(10), nullable=False)        # allowed | denied
+    outcome: Mapped[str] = mapped_column(String(10), nullable=False)         # success | denied | failed
+    error_category: Mapped[str | None] = mapped_column(String(60), nullable=True)   # gateway code when not success
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cached_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    usage_source: Mapped[str] = mapped_column(String(10), nullable=False)    # provider | estimate | none
+    cost_estimated: Mapped[float | None] = mapped_column(Float(53), nullable=True)
+    cost_reported: Mapped[float | None] = mapped_column(Float(53), nullable=True)
+    currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float(53), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    trace_id: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIBudgetCounter(Base):
+    """Tenant (per UTC month) and task token/cost counters. `reserved_*` = in-flight reservations, `used_*` = settled.
+    Updated only by the gateway ledger under SELECT ... FOR UPDATE. scope='tenant': scope_key='' and period='YYYY-MM';
+    scope='task': scope_key='task:<id>' and period=''."""
+    __tablename__ = "ai_budget_counters"
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(10), primary_key=True)
+    scope_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    period: Mapped[str] = mapped_column(String(10), primary_key=True)
+    reserved_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+    used_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
+    reserved_cost: Mapped[float] = mapped_column(Float(53), default=0.0, server_default="0", nullable=False)
+    used_cost: Mapped[float] = mapped_column(Float(53), default=0.0, server_default="0", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIPromptVersion(Base):
+    """Governed prompt versions (aurora PromptStore). PLATFORM-WIDE, no tenant column and no RLS, like kernel_manifests:
+    prompts are platform assets bound to agents/purposes, not tenant data, and the PromptStore port carries no tenant.
+    APPROVED rows are immutable in the database (only approved -> retired, nothing else); retired rows are frozen."""
+    __tablename__ = "ai_prompt_versions"
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    owner: Mapped[str] = mapped_column(String(200), nullable=False)
+    digest: Mapped[str] = mapped_column(String(100), nullable=False)
+    registered_by: Mapped[str] = mapped_column(String(200), nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    model_requirements_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]", nullable=False)
+    input_schema_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    output_schema_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    classification_floor: Mapped[str] = mapped_column(String(20), default="public", server_default="public", nullable=False)
+    injection_notes: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="draft", server_default="draft", nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    approved_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    eval_score: Mapped[float | None] = mapped_column(Float(53), nullable=True)
+    eval_dataset_digest: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)

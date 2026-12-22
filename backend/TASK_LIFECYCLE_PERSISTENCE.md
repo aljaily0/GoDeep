@@ -143,10 +143,12 @@ outbox); the existing `audit_logs` rows (read by execution-history / lifecycle-s
 | POST /tasks/{id}/approve, /reject | `can_review` + `transition` (legacy 403/409 bodies kept) |
 | POST /tasks/{id}/start, /complete, /status, /complete-after-review | `transition` (`started` / `completed` / `completed_after_review`); `/status` to the current state stays the legacy audited no-op |
 | POST /tasks/start-bulk, run-internal-actions, run-internal-reports | `transition` to EXECUTING (`started`, details.source) |
-| POST /tasks/execute-bulk | external AI contained, see below |
+| POST /tasks/execute-bulk | external AI only through the AI Gateway (Phase 2); Phase 1 containment below is superseded |
 | GET /workflow/overview | `transitions` derived from `TRANSITIONS` (adds `journey_transitions`, `governed_operations`) |
 
 ### External AI containment in api.py
+> SUPERSEDED in Phase 2: `app/ai_containment.py` was removed; every model call goes through the AI Gateway (default posture: denied). See `backend/AI_GATEWAY_INTEGRATION.md`. The text below describes the Phase 1 state.
+
 `make_plan` (used by planning/generate, ai-ceo plans preview, agents/run) consults `external_ai_permitted("planning")` before
 importing `openai`; it returns the deterministic plan with source `local_fallback` (never `openai`). `execute-bulk` checks
 `external_ai_permitted("task_output")` first and answers problem 503 `external_ai_disabled` before any lookup, transition or

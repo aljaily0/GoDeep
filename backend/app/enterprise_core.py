@@ -843,7 +843,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         "task_events", "task_plans", "task_steps", "execution_artifacts", "verification_records",
                         "workflow_history_events", "workflow_activity_results",
                         # legacy audit stream (migration 0043, Phase 1)
-                        "audit_logs")
+                        "audit_logs",
+                        # AI gateway (migration 0044, Phase 2)
+                        "ai_tenant_policies", "ai_usage_records", "ai_budget_counters")
 
 
 def is_strict_environment(environment: str | None) -> bool:

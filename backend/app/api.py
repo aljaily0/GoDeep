@@ -28,7 +28,10 @@ from app.mfa import (MFAConfigurationError, generate_totp_secret, encrypt_totp_s
 from app.iam import authorize, effective_permissions
 from app.problem import ProblemError, install_problem_handling
 from app import task_lifecycle as lifecycle
-from app.ai_containment import external_ai_permitted, log_blocked
+from app.ai_gateway_service import build_gateway, gateway_http_error, provenance_summary
+from app.ai_api import create_ai_router
+from aurora.ai_gateway.contracts import AIRequest, GatewayDenied, Message, Principal
+from aurora.retrieval import Classification
 from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
 from app.rls_system import mark_system, set_rls_user, system_scope
 from app.enterprise_api import create_router as create_enterprise_router
@@ -418,23 +421,46 @@ def task_json(x):
             "created_at":x.created_at.isoformat() if x.created_at else None,
             "updated_at":x.updated_at.isoformat() if x.updated_at else None}
 
-def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = None):
-    """Create a purpose-specific plan, constrained by the agent tool allowlist."""
+def _gateway_kernel():
+    """The agent kernel the gateway reads its emergency-stop state from (honours test dependency overrides)."""
+    return app.dependency_overrides.get(get_agent_kernel, get_agent_kernel)()
+
+
+def _gateway(db):
+    return build_gateway(db, kernel_provider=_gateway_kernel)
+
+
+PLAN_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["tasks"], "properties": {
+    "tasks": {"type": "array", "minItems": 1, "maxItems": 10, "items": {
+        "type": "object", "additionalProperties": False, "required": ["title", "description", "priority"],
+        "properties": {"title": {"type": "string", "minLength": 2, "maxLength": 400},
+                       "description": {"type": "string", "maxLength": 10000},
+                       "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]}}}}}}
+
+
+def make_plan_ex(goal: str, purpose: str = "", allowed_tools: list[str] | None = None, *, db=None,
+                 company_id: int | None = None, user_id: int | None = None):
+    """Create a purpose-specific plan, constrained by the agent tool allowlist.
+
+    Returns (tasks, source, info). The model is reached ONLY through the AI Gateway (tenant policy, classification,
+    PII redaction, injection screening, emergency stop and budgets apply). Any refusal or provider failure keeps the
+    deterministic local plan: source "local_fallback" and info["reason"] = the gateway code. Without a tenant context
+    (company_id/user_id) the gateway is never called."""
     allowed_tools = allowed_tools or []
     role_context = purpose.strip() or "General business operations"
     tool_context = ", ".join(allowed_tools) if allowed_tools else "no tools"
-    if external_ai_permitted("planning") and settings.openai_api_key and settings.openai_model:
+    info: dict = {"reason": "no_tenant_context", "request_id": None, "provenance": None}
+    if company_id is not None and user_id is not None:
         try:
-            # Import lazily so local fallback and API startup work without the optional SDK.
-            from openai import OpenAI
-            client = OpenAI(api_key=settings.openai_api_key, timeout=25.0, max_retries=1)
-            response = client.chat.completions.create(model=settings.openai_model, temperature=0.2,
-                response_format={"type":"json_object"},
-                messages=[{"role":"system","content":f"You are a specialized business agent. Purpose: {role_context}. Allowed tools: {tool_context}. Return JSON only: {{\"tasks\":[{{\"title\":\"...\",\"description\":\"...\",\"priority\":\"low|medium|high|urgent\"}}]}}. Create 3-7 specific actionable tasks directly tied to the goal and the agent purpose. Do not claim to execute external tools; only propose tasks."},
-                          {"role":"user","content":goal}])
-            raw = response.choices[0].message.content or "{}"
-            data = json.loads(raw)
-            rows = data.get("tasks")
+            gw = _gateway(db)
+            result = gw.infer(AIRequest(
+                principal=Principal("user", str(user_id), str(company_id)), tenant_id=str(company_id), purpose="planning",
+                messages=(Message("system", f"You are a specialized business agent. Purpose: {role_context}. Allowed tools: {tool_context}. Return JSON only: {{\"tasks\":[{{\"title\":\"...\",\"description\":\"...\",\"priority\":\"low|medium|high|urgent\"}}]}}. Create 3-7 specific actionable tasks directly tied to the goal and the agent purpose. Do not claim to execute external tools; only propose tasks.", True),
+                          Message("user", goal, False)),
+                declared_classification=Classification.INTERNAL, output_schema=PLAN_SCHEMA,
+                output_schema_name="aurora_plan", max_output_tokens=2048, temperature=0.2,
+                timeout_seconds=25.0, required_capabilities=frozenset({"text", "structured_output"})))
+            rows = (result.structured or {}).get("tasks")
             if not isinstance(rows, list) or not 1 <= len(rows) <= 10:
                 raise ValueError("The model response must contain a tasks list with 1-10 items")
             valid = []
@@ -444,18 +470,27 @@ def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = No
                 priority = row.get("priority", "medium")
                 if priority not in PRIORITIES: priority = "medium"
                 valid.append({"title":row["title"].strip()[:240],"description":str(row.get("description", ""))[:10000],"priority":priority})
-            return valid, "openai"
+            prov = provenance_summary(result.provenance)
+            return valid, prov.get("provider") or "ai_gateway", {"reason": None, "request_id": result.request_id, "provenance": prov}
+        except GatewayDenied as exc:
+            info = {"reason": exc.code, "request_id": exc.request_id, "provenance": None}
+            log.info("AI planning refused by the gateway (%s); using goal-aware local fallback", exc.code)
         except Exception as exc:
+            info = {"reason": "plan_invalid", "request_id": None, "provenance": None}
             log.warning("AI planning failed; using goal-aware local fallback (%s)", type(exc).__name__)
-    else:
-        # Phase 1 containment: external model execution is disabled whatever the settings say; the deterministic local
-        # plan below is returned with the accurate source label "local_fallback" (never "openai").
-        log_blocked("planning")
-    return [
+    tasks = [
         {"title":f"[{role_context[:60]}] تحديد معايير نجاح: {goal[:120]}","description":f"حوّل الهدف إلى نتيجة قابلة للقياس وفق تخصص الوكيل ({role_context})، مع الالتزام بالأدوات المتاحة: {tool_context}. الهدف: {goal}","priority":"high"},
         {"title":"تقسيم الهدف إلى مخرجات قابلة للتسليم","description":f"تخصص الوكيل: {role_context}. حدّد المخرجات الأساسية اللازمة لتحقيق: {goal}","priority":"high"},
         {"title":"تنفيذ أصغر تجربة قابلة للتحقق","description":f"تخصص الوكيل: {role_context}. نفّذ تجربة أولية مرتبطة مباشرة بالهدف: {goal}","priority":"medium"},
-        {"title":"قياس النتائج وتحسين الخطة","description":f"تخصص الوكيل: {role_context}. قارن النتائج بمعايير النجاح الخاصة بالهدف: {goal}","priority":"medium"}], "local_fallback"
+        {"title":"قياس النتائج وتحسين الخطة","description":f"تخصص الوكيل: {role_context}. قارن النتائج بمعايير النجاح الخاصة بالهدف: {goal}","priority":"medium"}]
+    return tasks, "local_fallback", info
+
+
+def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = None, *, db=None,
+              company_id: int | None = None, user_id: int | None = None):
+    """(tasks, source) view of make_plan_ex."""
+    tasks, source, _ = make_plan_ex(goal, purpose, allowed_tools, db=db, company_id=company_id, user_id=user_id)
+    return tasks, source
 
 @app.get("/api/companies/{company_id}/software-projects")
 def list_software_projects(company_id: int, ctx: TenantContext = Depends(software_read)):
@@ -1149,10 +1184,13 @@ def dashboard(company_id: int, ctx: TenantContext = Depends(tasks_read)):
 def ai_ceo_plan_preview(company_id: int, body: GoalIn, ctx: TenantContext = Depends(tasks_create)):
     """Prepare a proposed work plan without writing tasks or executing business actions."""
     user, db = ctx.user, ctx.db
-    tasks, source = make_plan(body.goal, "AI CEO company operations", ["task.read", "plan.generate"])
+    tasks, source, info = make_plan_ex(body.goal, "AI CEO company operations", ["task.read", "plan.generate"],
+                                       db=db, company_id=company_id, user_id=user.id)
     return {
         "goal": body.goal,
         "source": source,
+        "fallback_reason": info["reason"],
+        "ai_request_id": info["request_id"],
         "requires_approval": True,
         "tasks": tasks,
         "safety": {"read_only": True, "tasks_created": 0, "actions_executed": 0},
@@ -1698,10 +1736,12 @@ def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = D
     try: allowed=json.loads(agent.allowed_tools_json or "[]")
     except json.JSONDecodeError: raise HTTPException(500,"إعداد أدوات الوكيل غير صالح")
     if "plan.generate" not in allowed or "task.create" not in allowed: raise HTTPException(403,"الوكيل لا يملك صلاحية التخطيط وإنشاء المهام")
+    # The plan is made BEFORE this request writes anything: the gateway records its evidence in its own transactions
+    # (a pending write here would make those wait for this request). make_plan never raises: it falls back locally.
+    tasks,source=make_plan(body.goal, agent.purpose, allowed, db=db, company_id=company_id, user_id=user.id)
     execution=AgentExecution(company_id=company_id,agent_id=agent.id,requested_by=user.id,goal=body.goal,status="running")
     db.add(execution); db.flush()
     try:
-        tasks,source=make_plan(body.goal, agent.purpose, allowed)
         created=[]
         for item in tasks:
             task=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id)
@@ -1951,11 +1991,11 @@ def accept_invitation(body: InvitationAcceptIn, user: User = Depends(current_use
 @app.post("/api/companies/{company_id}/planning/generate")
 def plan(company_id:int,body:GoalIn,ctx: TenantContext = Depends(tasks_manage)):
     user, db = ctx.user, ctx.db
-    tasks,source=make_plan(body.goal, "General planning", ["plan.generate"]); created=[]
+    tasks,source,info=make_plan_ex(body.goal, "General planning", ["plan.generate"], db=db, company_id=company_id, user_id=user.id); created=[]
     for item in tasks:
         x=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id); db.add(x); db.flush(); lifecycle.record_created(db,x,actor_user_id=user.id,source="legacy_planning", announce=True); created.append(task_json(x))
-    audit(db,company_id,user.id,"plan.generated","plan","new",{"source":source,"task_count":len(created)}); db.commit()
-    return {"tasks":created,"source":source,"message":"تم إنشاء المهام؛ راجعها قبل التنفيذ"}
+    audit(db,company_id,user.id,"plan.generated","plan","new",{"source":source,"task_count":len(created),"fallback_reason":info["reason"],"ai_request_id":info["request_id"]}); db.commit()
+    return {"tasks":created,"source":source,"fallback_reason":info["reason"],"message":"تم إنشاء المهام؛ راجعها قبل التنفيذ"}
 
 
 # ---- v0.3 business modules: CRM, projects, products, finance, knowledge, automation ----
@@ -2273,18 +2313,22 @@ class TaskLifecycleIn(BaseModel):
     task_ids: list[int] = Field(min_length=1, max_length=50)
 
 
+TASK_OUTPUT_SYSTEM = "أنت مساعد تنفيذ مهام أعمال. أنشئ مخرجًا عمليًا قابلًا للمراجعة بناءً على عنوان المهمة ووصفها. لا تدّع تنفيذ إجراءات خارجية أو الوصول إلى أنظمة غير موصولة. إذا كانت المهمة تتطلب إجراءً خارجيًا، اكتب مسودة خطة وخطوات تحقق بدل ادعاء إنجاز الإجراء. اكتب بالعربية، وميّز الافتراضات والمعلومات الناقصة."
+# Codes that are a refusal of the REQUEST (policy, emergency stop, budget, screening): no task is touched. Provider-level
+# failures (provider_error, malformed_model_output, ...) stay per-task results as before.
+_BULK_FAILURE_CODES = frozenset({"provider_error", "malformed_model_output", "response_too_large", "internal_error"})
+
+
 @app.post("/api/companies/{company_id}/tasks/execute-bulk")
 def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantContext = Depends(tasks_update)):
-    """Generate reviewable AI work products for selected tasks; does not perform external actions."""
+    """Generate reviewable AI work products for selected tasks through the AI Gateway; does not perform external actions."""
     user, db = ctx.user, ctx.db
-    if not external_ai_permitted("task_output"):
-        # Phase 1 containment: fail closed BEFORE any lookup, task transition, comment write or client construction.
-        # (The Phase 2 AI Gateway replaces this gate; the code below stays unreachable until then.)
-        log_blocked("task_output")
-        raise HTTPException(503, {"code": "external_ai_disabled", "message": "External AI model execution is disabled; generating task outputs is unavailable"})
-    if not settings.openai_api_key or not settings.openai_model:
-        raise HTTPException(503, "يلزم ضبط OPENAI_API_KEY و OPENAI_MODEL لتوليد مخرجات المهام.")
     ids = list(dict.fromkeys(body.task_ids))
+    gw = _gateway(db)
+    # Cheap pre-check with no side effects: with no provider registered nothing below can ever succeed.
+    if not gw.describe_providers():
+        raise HTTPException(503, {"code": "external_ai_disabled", "gateway_code": "no_authorized_provider", "request_id": None,
+                                  "message": "External AI model execution is disabled; no AI provider is configured"})
     rows = db.query(Task).filter(Task.company_id == company_id, Task.id.in_(ids)).all()
     by_id = {row.id: row for row in rows}
     missing = [task_id for task_id in ids if task_id not in by_id]
@@ -2293,36 +2337,63 @@ def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantCont
     blocked = [task_id for task_id in ids if by_id[task_id].status not in ("approved", "in_progress")]
     if blocked:
         raise HTTPException(409, {"message": "اعتمد المهام أولًا قبل توليد مخرجاتها", "task_ids": blocked})
+    snapshot = {tid: (by_id[tid].title, by_id[tid].description, by_id[tid].priority) for tid in ids}
 
-    from openai import OpenAI
-    client = OpenAI(api_key=settings.openai_api_key, timeout=settings.openai_timeout_seconds, max_retries=1)
+    # Phase A: model calls. The gateway commits its own evidence transactions, so this request has written nothing yet.
+    outcomes: dict[int, tuple] = {}
+    first_denial: GatewayDenied | None = None
+    for task_id in ids:
+        title, description, priority = snapshot[task_id]
+        try:
+            result = gw.infer(AIRequest(
+                principal=Principal("user", str(user.id), str(company_id)), tenant_id=str(company_id),
+                purpose="task_output", task_id=task_id, declared_classification=Classification.INTERNAL,
+                messages=(Message("system", TASK_OUTPUT_SYSTEM, True),
+                          Message("user", f"عنوان المهمة: {title}\nالوصف: {description or 'لا يوجد وصف'}\nالأولوية: {priority}\nأنشئ المخرج المطلوب لهذه المهمة.", False)),
+                max_output_tokens=2048, temperature=0.2, timeout_seconds=float(max(5, min(int(settings.openai_timeout_seconds), 120)))))
+            content = (result.text or "").strip()
+            if not content:
+                raise RuntimeError("عاد النموذج بمخرج فارغ")
+            outcomes[task_id] = ("ok", content, provenance_summary(result.provenance))
+        except GatewayDenied as d:
+            if d.code in _BULK_FAILURE_CODES:
+                outcomes[task_id] = ("failed", d.code, d.request_id)
+            else:
+                outcomes[task_id] = ("denied", d.code, d.request_id)
+                first_denial = first_denial or d
+        except Exception as exc:
+            log.exception("AI task output generation failed for task_id=%s", task_id)
+            outcomes[task_id] = ("failed", type(exc).__name__, None)
+    if first_denial is not None and not any(v[0] == "ok" for v in outcomes.values()) \
+            and all(v[0] == "denied" for v in outcomes.values()):
+        # Nothing was produced and every task was refused by policy: controlled refusal BEFORE any task/comment write.
+        status, detail = gateway_http_error(first_denial, gw)
+        raise HTTPException(status, detail)
+
+    # Phase B: persist the successful outputs (comment + governed transition + legacy audit + chained audit with provenance).
     results = []
     for task_id in ids:
         task = by_id[task_id]
-        try:
-            response = client.chat.completions.create(
-                model=settings.openai_model,
-                messages=[
-                    {"role": "system", "content": "أنت مساعد تنفيذ مهام أعمال. أنشئ مخرجًا عمليًا قابلًا للمراجعة بناءً على عنوان المهمة ووصفها. لا تدّع تنفيذ إجراءات خارجية أو الوصول إلى أنظمة غير موصولة. إذا كانت المهمة تتطلب إجراءً خارجيًا، اكتب مسودة خطة وخطوات تحقق بدل ادعاء إنجاز الإجراء. اكتب بالعربية، وميّز الافتراضات والمعلومات الناقصة."},
-                    {"role": "user", "content": f"عنوان المهمة: {task.title}\nالوصف: {task.description or 'لا يوجد وصف'}\nالأولوية: {task.priority}\nأنشئ المخرج المطلوب لهذه المهمة."},
-                ],
-                temperature=0.2,
-            )
-            content = (response.choices[0].message.content or "").strip()
-            if not content:
-                raise RuntimeError("عاد النموذج بمخرج فارغ")
+        kind, a, b = outcomes[task_id]
+        if kind == "ok":
+            prov = b
+            footer = (f"\n\n— مصدر التوليد: {prov.get('provider')}/{prov.get('model')} · الطلب {prov.get('request_id')}"
+                      f" · التصنيف {prov.get('classification')}")
             db.add(TaskComment(company_id=company_id, task_id=task.id, user_id=user.id,
-                               body="مخرج مولّد بالذكاء الاصطناعي — يحتاج مراجعة بشرية قبل اعتماده:\n\n" + content))
+                               body="مخرج مولّد بالذكاء الاصطناعي — يحتاج مراجعة بشرية قبل اعتماده:\n\n" + a + footer))
             if task.status == "approved":
-                lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started", details={"source": "ai_output"})
-            audit(db, company_id, user.id, "task.ai_output_generated", "task", task.id,
-                  {"model": settings.openai_model, "output_chars": len(content), "status": "review_required"})
-            results.append({"task_id": task.id, "ok": True, "output": content, "status": "review_required"})
-        except Exception as exc:
-            log.exception("AI task output generation failed for task_id=%s", task.id)
-            audit(db, company_id, user.id, "task.ai_output_failed", "task", task.id,
-                  {"error_type": type(exc).__name__})
-            results.append({"task_id": task.id, "ok": False, "error": "تعذر توليد المخرج لهذه المهمة"})
+                lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started",
+                                     details={"source": "ai_output", "ai_request_id": prov.get("request_id")})
+            details = {"model": prov.get("model"), "provider": prov.get("provider"), "ai_request_id": prov.get("request_id"),
+                       "prompt": prov.get("prompt"), "usage": prov.get("usage"), "classification": prov.get("classification"),
+                       "output_chars": len(a), "status": "review_required"}
+            audit(db, company_id, user.id, "task.ai_output_generated", "task", task.id, details)
+            append_audit_event(db, company_id, user.id, "task.ai_output_generated", "task", task.id, {**details, "provenance": prov})
+            results.append({"task_id": task.id, "ok": True, "output": a, "status": "review_required",
+                            "ai_request_id": prov.get("request_id")})
+        else:
+            audit(db, company_id, user.id, "task.ai_output_failed", "task", task.id, {"error_type": a, "ai_request_id": b})
+            results.append({"task_id": task.id, "ok": False, "error": "تعذر توليد المخرج لهذه المهمة", "code": a, "ai_request_id": b})
     db.commit()
     return {"results": results, "count": len(results), "succeeded": sum(1 for r in results if r["ok"]),
             "failed": sum(1 for r in results if not r["ok"]),
@@ -2809,4 +2880,5 @@ app.include_router(create_tasks_router(current_user))
 app.include_router(create_agent_executions_router(current_user))
 app.include_router(create_task_records_router(current_user))
 app.include_router(create_kill_switch_router(current_user))
+app.include_router(create_ai_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

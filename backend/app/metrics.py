@@ -60,6 +60,15 @@ def record_agent_execution(status: str, code: str | None, duration_seconds: floa
 KILL_SWITCH_CHANGES = Counter("aurora_kill_switch_changes_total",
                               "Kill-switch state changes made through the admin API", ("scope", "state"))
 
+# ---- AI gateway (Phase 2; telemetry only, never a substitute for the usage/audit records) ----------------------------
+AI_REQUESTS = Counter("aurora_ai_requests_total", "AI gateway requests by outcome",
+                      ("provider", "model", "purpose", "outcome", "classification"))
+AI_REQUEST_SECONDS = Histogram("aurora_ai_request_duration_seconds", "AI gateway request latency (allowed requests)",
+                               ("provider", "purpose"),
+                               buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120))
+AI_TOKENS = Counter("aurora_ai_tokens_total", "Tokens accounted by the AI gateway", ("direction",))
+AI_DENIALS = Counter("aurora_ai_denials_total", "AI gateway refusals by denial/failure code", ("code",))
+
 # ---- deprecated legacy routes ------------------------------------------------------------------------------------
 LEGACY_AGENT_RUN_CALLS = Counter("aurora_legacy_agent_run_calls_total",
                                  "Calls to the deprecated ungoverned POST /api/companies/{id}/agents/{id}/run route")

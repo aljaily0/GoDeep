@@ -1,5 +1,5 @@
 """Phase 1: every legacy task endpoint is governed by app.task_lifecycle (events + chained audit + outbox), legacy
-audit_logs rows keep being written, DELETE is refused, edits never reopen a closed task, external AI is contained, and
+audit_logs rows keep being written, DELETE is refused, edits never reopen a closed task, external AI is reachable only through the AI Gateway (nothing configured => denied), and
 audit_logs is tenant-isolated by the database (PostgreSQL, NOSUPERUSER NOBYPASSRLS role).
 """
 import sys
@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from app import ai_containment
 from app.config import settings
 from app.enterprise_core import RLS_PROTECTED_TABLES, rls_policy_problems, rls_role_problems
 from app.models import AuditLog, EnterpriseAuditEvent, OutboxEvent, Task, TaskComment, TaskEvent
@@ -213,7 +212,7 @@ def test_execute_bulk_fails_closed_before_any_write(sw, armed_openai, caplog):
     assert client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [t]}, headers=h["viewer_a"]).status_code == 403
 
 
-def test_make_plan_uses_local_fallback_and_never_constructs_openai(sw, armed_openai):
+def test_make_plan_uses_local_fallback_without_a_configured_provider(sw, armed_openai):
     client, ids, h, Session = sw
     base = C.format(c=ids["a"])
     r = client.post(f"{base}/ai-ceo/plans/preview", json={"goal": "grow the revenue"}, headers=h["operator_a"])
@@ -223,7 +222,9 @@ def test_make_plan_uses_local_fallback_and_never_constructs_openai(sw, armed_ope
     assert armed_openai == []
     from app import api
     assert api.make_plan("goal of the day", "ops", [])[1] == "local_fallback"
-    assert ai_containment.external_ai_permitted("planning") is False
+    # a key alone never enables anything: the gateway has no provider, so the refusal is recorded and the plan is local
+    r = client.post(f"{base}/ai-ceo/plans/preview", json={"goal": "grow the revenue"}, headers=h["operator_a"])
+    assert r.json()["fallback_reason"] == "no_authorized_provider" and r.json()["ai_request_id"]
 
 
 # ----------------------------------------------------------------------------------- audit_logs isolation (PostgreSQL)

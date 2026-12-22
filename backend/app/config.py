@@ -13,6 +13,20 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = ""
     openai_timeout_seconds: int = 25
+    # AI Gateway (Phase 2, backend/AI_GATEWAY_INTEGRATION.md). Providers are registered ONLY when listed here AND their
+    # models are configured; an API key alone (OPENAI_API_KEY) never enables anything. OPENAI_MODEL is legacy/ignored.
+    aurora_ai_providers: str = ""               # comma separated provider ids; "openai" is the only adapter today
+    aurora_openai_models: str = ""              # JSON list of model descriptors (see AI_GATEWAY_INTEGRATION.md)
+    aurora_openai_base_url: str = ""            # optional OpenAI-compatible endpoint (https, or loopback http)
+    aurora_openai_organization: str = ""
+    # Provider secrets: Vault KV v2 when vault_url is set (token from VAULT_TOKEN / vault_token). The environment
+    # secret store (OPENAI_API_KEY) is a development convenience only: it needs aurora_ai_env_secrets=true and is
+    # REJECTED by validate_production_settings.
+    aurora_vault_url: str = ""
+    aurora_vault_token: str = ""
+    aurora_vault_mount: str = "secret"
+    aurora_vault_namespace: str = ""
+    aurora_ai_env_secrets: bool = False
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
@@ -114,6 +128,38 @@ def audit_anchor_problems(config: Settings = settings) -> list[str]:
     return out
 
 
+def ai_gateway_config_problems(config: Settings = settings) -> list[str]:
+    """AI gateway configuration check (all environments). Messages never contain keys or tokens."""
+    out: list[str] = []
+    ids = [p.strip().lower() for p in config.aurora_ai_providers.split(",") if p.strip()]
+    known = {"openai"}
+    for pid in ids:
+        if pid not in known:
+            out.append(f"AURORA_AI_PROVIDERS: unknown provider {pid!r}")
+    if "openai" in ids:
+        raw = config.aurora_openai_models.strip()
+        if not raw:
+            out.append("AURORA_OPENAI_MODELS is required when the openai provider is enabled")
+        else:
+            from app.ai_gateway_service import parse_model_descriptors, ModelConfigError
+            try:
+                parse_model_descriptors("openai", raw)
+            except ModelConfigError as exc:
+                out.append(f"AURORA_OPENAI_MODELS: {exc}")
+        url = config.aurora_openai_base_url.strip().lower()
+        if url:
+            from urllib.parse import urlsplit
+            parts = urlsplit(url)
+            loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+            if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and loopback)):
+                out.append("AURORA_OPENAI_BASE_URL must use https (plain http is allowed only for a loopback host)")
+    if config.aurora_ai_env_secrets and config.environment.lower() in {"production", "prod"}:
+        out.append("AURORA_AI_ENV_SECRETS (environment secret store) is not allowed in production; use Vault")
+    if ids and config.environment.lower() in {"production", "prod"} and not config.aurora_vault_url.strip():
+        out.append("Production requires AURORA_VAULT_URL to read provider API keys when a provider is enabled")
+    return out
+
+
 def oidc_enabled(config: Settings = settings) -> bool:
     return bool(config.oidc_issuer.strip() and config.oidc_client_id.strip() and config.oidc_redirect_uri.strip())
 
@@ -153,6 +199,9 @@ def validate_production_settings(config: Settings = settings) -> None:
     oidc_problems = oidc_config_problems(config)
     if oidc_problems:
         raise RuntimeError("Invalid OIDC configuration: " + "; ".join(oidc_problems))
+    ai_problems = ai_gateway_config_problems(config)
+    if ai_problems:
+        raise RuntimeError("Invalid AI gateway configuration: " + "; ".join(ai_problems))
     if config.environment.lower() not in {"production", "prod"}:
         return
     defaults = {"unsafe-development-secret-change-me", "unsafe-bootstrap-token-change-me", "replace-with-a-long-random-secret", "replace-with-a-separate-random-token-at-least-32-chars"}

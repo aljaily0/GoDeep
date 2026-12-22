@@ -16,7 +16,7 @@ from sqlalchemy import update
 from app.db import SessionLocal
 from app.rls_system import mark_system
 from app.models import AuditLog, SoftwareProject, SoftwareTask, SoftwareTaskRun
-from app.software_codegen import generate_source
+from app.software_codegen import generate_source_ex
 from app.software_test_runner import run_tests, DEFAULT_IMAGE
 from app.software_run_lifecycle import transition_run, record_run_event
 from app.software_acceptance import evaluate_acceptance
@@ -55,7 +55,7 @@ def _write_bundle(root: Path, run: SoftwareTaskRun, project: SoftwareProject, ta
 
     # Model-assisted generation is optional; all generated content remains untrusted.
     # It is only written and parsed, never imported or executed by this worker.
-    source_code, test_code, generation_mode = generate_source(project, task)
+    source_code, test_code, generation_mode, ai_provenance = generate_source_ex(project, task)
     source_dir = target / "generated" / "src"
     tests_dir = target / "generated" / "tests"
     source_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +77,7 @@ def _write_bundle(root: Path, run: SoftwareTaskRun, project: SoftwareProject, ta
         "execution": "bundle_created_no_code_executed",
         "static_syntax_validation": "passed",
         "generation_mode": generation_mode,
+        "ai_provenance": ai_provenance,
         "tests_run": False,
         "application_implementation_complete": False,
     }
