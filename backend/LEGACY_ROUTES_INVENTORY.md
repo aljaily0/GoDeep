@@ -146,3 +146,9 @@ Routes under `/api/v1` (enterprise, tasks, kill switch, agent executions) are no
   routes set no RLS context, and most of the tables they use (everything except `tasks`, the six software tables, the three tasks-family tables, the four finance/CRM tables and `memberships`) have no policy at all.
 * Not verified: behaviour of the un-migrated routes under the NOSUPERUSER NOBYPASSRLS role was reasoned from grants and the policy text,
   not executed.
+
+## Phase 1 update (task lifecycle governance)
+Legacy task routes keep their paths, permissions and response shapes, but all state changes run through
+`app/task_lifecycle.py`. Behaviour changes by design: `DELETE /api/companies/{id}/tasks/{task_id}` always answers 409
+`task_has_history`; `PATCH` of a rejected/closed task's content answers 409 `task_reopen_required` (v1 `reopen` is the only
+way back); `POST /tasks/execute-bulk` answers 503 `external_ai_disabled`. See TASK_LIFECYCLE_PERSISTENCE.md.

@@ -107,7 +107,8 @@ def test_task_lifecycle_events(env):
     base = ORG.format(ids["a"]) + f"/tasks/{tid}"
     r = client.post(base + "/start", headers=h["admin_a"])  # still pending
     assert r.status_code == 409 and r.json()["code"] == "invalid_task_transition"
-    db = Session(); db.get(Task, tid).status = "approved"; db.commit(); db.close()
+    from tests.task_state_helpers import force_task_state
+    db = Session(); force_task_state(db, tid, "approved"); db.commit(); db.close()
     assert client.post(base + "/start", headers=h["viewer_a"]).status_code == 403
     assert client.post(base + "/start", headers=h["admin_a"]).json()["status"] == "in_progress"
     assert client.post(base + "/start", headers=h["admin_a"]).status_code == 409

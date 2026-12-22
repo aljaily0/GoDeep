@@ -8,6 +8,7 @@ import ast
 import json
 from typing import Any
 
+from app.ai_containment import external_ai_permitted, log_blocked
 from app.config import settings
 
 MAX_SOURCE_CHARS = 24_000
@@ -37,6 +38,11 @@ def deterministic_scaffold(task_id: int, title: str, role: str) -> tuple[str, st
 
 def generate_source(project: Any, task: Any) -> tuple[str, str, str]:
     """Return (source, tests, generation_mode); model failure safely falls back."""
+    # Phase 1 containment: checked before any openai import/construction.
+    if not external_ai_permitted("software_codegen"):
+        log_blocked("software_codegen")
+        source, tests = deterministic_scaffold(task.id, task.title, task.role)
+        return source, tests, "deterministic_scaffold_external_ai_disabled"
     if not settings.openai_api_key or not settings.openai_model:
         source, tests = deterministic_scaffold(task.id, task.title, task.role)
         return source, tests, "deterministic_fallback_no_model_configured"

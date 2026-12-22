@@ -26,12 +26,15 @@ from app.observability import configure_logging, PrometheusMiddleware, metrics_r
 from app.security_headers import SecurityHeadersMiddleware
 from app.mfa import (MFAConfigurationError, generate_totp_secret, encrypt_totp_secret, decrypt_totp_secret, provisioning_uri, verify_totp)
 from app.iam import authorize, effective_permissions
-from app.problem import install_problem_handling
+from app.problem import ProblemError, install_problem_handling
+from app import task_lifecycle as lifecycle
+from app.ai_containment import external_ai_permitted, log_blocked
 from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
 from app.rls_system import mark_system, set_rls_user, system_scope
 from app.enterprise_api import create_router as create_enterprise_router
 from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
+from app.task_records_api import create_task_records_router
 from app.kill_switch_api import create_kill_switch_router
 from app.oidc_api import create_oidc_router
 from app.metrics import register_db_gauges
@@ -375,7 +378,24 @@ def refuse_legacy_run_if_killed(db, kernel, company_id, actor_id, agent_id, rout
                               "message": "A kill switch is active; agent runs are stopped"})
 
 
+def _scope_audit_org(db, company_id):
+    """audit_logs is FORCE-RLS (migration 0043): the row must be inserted under ITS OWN company's scope, also for the
+    require_company()-style handlers that never opened a tenant context. Pending rows belong to the previous scope, so
+    they are flushed before the scope changes. System sessions (workers) carry their own explicit scope."""
+    if db.info.get("rls_system") or db.info.get("rls_org_id") == str(company_id):
+        return
+    db.flush()
+    set_rls_org(db, company_id)
+
+
+def _clear_rls_org(db):
+    db.info.pop("rls_org_id", None)
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT set_config('app.current_org_id', '', true)"))
+
+
 def audit(db, company_id, actor_id, action, entity_type, entity_id, details=None):
+    _scope_audit_org(db, company_id)
     db.add(AuditLog(company_id=company_id, actor_user_id=actor_id, action=action,
                     entity_type=entity_type, entity_id=str(entity_id),
                     details=json.dumps(details or {}, ensure_ascii=False, default=str)))
@@ -387,6 +407,9 @@ def audit_user_security_event(db, user_id: int, action: str, details=None):
     memberships = db.query(Membership).filter(Membership.user_id == user_id).all()
     for membership in memberships:
         audit(db, membership.company_id, user_id, action, "user", user_id, details)
+    if memberships:
+        db.flush()              # each row is written under its own company's scope, then the scope is dropped again
+        _clear_rls_org(db)
 
 def task_json(x):
     return {"id":x.id,"title":x.title,"description":x.description,"action_directive":x.action_directive,"status":x.status,
@@ -400,7 +423,7 @@ def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = No
     allowed_tools = allowed_tools or []
     role_context = purpose.strip() or "General business operations"
     tool_context = ", ".join(allowed_tools) if allowed_tools else "no tools"
-    if settings.openai_api_key and settings.openai_model:
+    if external_ai_permitted("planning") and settings.openai_api_key and settings.openai_model:
         try:
             # Import lazily so local fallback and API startup work without the optional SDK.
             from openai import OpenAI
@@ -425,7 +448,9 @@ def make_plan(goal: str, purpose: str = "", allowed_tools: list[str] | None = No
         except Exception as exc:
             log.warning("AI planning failed; using goal-aware local fallback (%s)", type(exc).__name__)
     else:
-        log.info("AI planning uses local fallback: OPENAI_API_KEY or OPENAI_MODEL not configured")
+        # Phase 1 containment: external model execution is disabled whatever the settings say; the deterministic local
+        # plan below is returned with the accurate source label "local_fallback" (never "openai").
+        log_blocked("planning")
     return [
         {"title":f"[{role_context[:60]}] تحديد معايير نجاح: {goal[:120]}","description":f"حوّل الهدف إلى نتيجة قابلة للقياس وفق تخصص الوكيل ({role_context})، مع الالتزام بالأدوات المتاحة: {tool_context}. الهدف: {goal}","priority":"high"},
         {"title":"تقسيم الهدف إلى مخرجات قابلة للتسليم","description":f"تخصص الوكيل: {role_context}. حدّد المخرجات الأساسية اللازمة لتحقيق: {goal}","priority":"high"},
@@ -1158,6 +1183,7 @@ def ai_ceo_plan_approve(company_id: int, body: PlanApproveIn, ctx: TenantContext
                         priority=row.priority, status="pending", created_by=user.id)
             db.add(task)
             db.flush()
+            lifecycle.record_created(db, task, actor_user_id=user.id, source="legacy_ai_ceo_plan", announce=True)
             created.append(task)
         result = {"goal": body.goal, "request_id": body.request_id, "request_fingerprint": request_fingerprint,
                   "created_count": len(created), "tasks": [task_json(task) for task in created],
@@ -1264,7 +1290,7 @@ def create_task(company_id: int, body: TaskIn, ctx: TenantContext = Depends(task
     user, db = ctx.user, ctx.db
     if body.assigned_to and not db.query(Membership).filter_by(company_id=company_id,user_id=body.assigned_to).first(): raise HTTPException(422,"المستخدم المسند إليه ليس عضوًا في الشركة")
     task=Task(company_id=company_id,title=body.title.strip(),description=body.description,action_directive=body.action_directive,priority=body.priority,created_by=user.id,assigned_to=body.assigned_to,due_at=body.due_at)
-    db.add(task); db.flush(); audit(db,company_id,user.id,"task.created","task",task.id,{"title":task.title})
+    db.add(task); db.flush(); lifecycle.record_created(db,task,actor_user_id=user.id,source="legacy_api", announce=True); audit(db,company_id,user.id,"task.created","task",task.id,{"title":task.title})
     rules=db.query(AutomationRule).filter_by(company_id=company_id,trigger_event="task.created",is_enabled=True).all()
     admins=db.query(Membership).filter(Membership.company_id==company_id,Membership.role.in_(["owner","admin"])).all()
     for rule in rules:
@@ -1276,22 +1302,25 @@ def create_task(company_id: int, body: TaskIn, ctx: TenantContext = Depends(task
             followup_title=config.get("followup_title")
             if followup_title:
                 follow=Task(company_id=company_id,title=str(followup_title)[:240],description=str(config.get("followup_description", ""))[:10000],priority="medium",created_by=user.id)
-                db.add(follow); db.flush(); audit(db,company_id,user.id,"automation.followup_created","task",follow.id,{"rule_id":rule.id,"source_task_id":task.id})
+                db.add(follow); db.flush(); lifecycle.record_created(db,follow,actor_user_id=user.id,source="legacy_automation_followup", announce=True); audit(db,company_id,user.id,"automation.followup_created","task",follow.id,{"rule_id":rule.id,"source_task_id":task.id})
     db.commit(); db.refresh(task); return task_json(task)
 
 @app.patch("/api/companies/{company_id}/tasks/{task_id}")
 def update_task(company_id: int, task_id: int, body: TaskPatch, ctx: TenantContext = Depends(tasks_update)):
     user, db = ctx.user, ctx.db
-    task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
+    task=lifecycle.load_task_for_update(db,company_id,task_id)
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     changes=body.model_dump(exclude_unset=True)
     if "assigned_to" in changes and changes["assigned_to"] is not None and not db.query(Membership).filter_by(company_id=company_id,user_id=changes["assigned_to"]).first(): raise HTTPException(422,"المستخدم المسند إليه ليس عضوًا في الشركة")
     before={k:getattr(task,k) for k in changes}
     content_fields = {"title", "description", "action_directive", "priority", "assigned_to", "due_at"}
     changed_content = any(k in content_fields and getattr(task, k) != v for k, v in changes.items())
+    if changed_content and task.journey_state in lifecycle.REOPENABLE:
+        # Phase 1: an ordinary edit never silently returns a closed (rejected/failed/cancelled/expired) task to pending.
+        raise HTTPException(409, {"code": "task_reopen_required", "message": f"Task is {task.journey_state}; reopen it explicitly (POST /api/v1/organizations/{{org}}/tasks/{{id}}/reopen) before editing"})
     for k,v in changes.items(): setattr(task,k,v)
-    if changed_content and task.status in ("approved", "rejected"):
-        task.status = "pending"
+    if changed_content and task.journey_state == lifecycle.APPROVED:
+        lifecycle.transition(db, task, lifecycle.AWAITING_APPROVAL, actor_user_id=user.id, operation="content_changed", reason="content edited after approval; re-review required")
     audit(db,company_id,user.id,"task.updated","task",task.id,{"before":before,"after":changes,"status_after":task.status}); db.commit(); db.refresh(task); return task_json(task)
 
 @app.delete("/api/companies/{company_id}/tasks/{task_id}")
@@ -1299,22 +1328,33 @@ def delete_task(company_id: int, task_id: int, ctx: TenantContext = Depends(task
     user, db = ctx.user, ctx.db
     task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
     if not task: raise HTTPException(404,"المهمة غير موجودة")
-    audit(db,company_id,user.id,"task.deleted","task",task.id,{"title":task.title}); db.delete(task); db.commit(); return {"ok":True}
+    # Phase 1: every task owns an append-only journey (task_events); a task with history is never hard-deleted. Close it
+    # with POST /api/v1/organizations/{org}/tasks/{id}/cancel instead. (No frontend caller of this route exists.)
+    raise HTTPException(409, {"code": "task_has_history", "message": "Tasks are never deleted: they own an immutable journey history. Cancel the task instead."})
 
 def review_task(company_id, task_id, target, ctx: TenantContext):
     user, db = ctx.user, ctx.db
-    task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
+    task=lifecycle.load_task_for_update(db,company_id,task_id)
     if not task: raise HTTPException(404,"المهمة غير موجودة")
-    if task.created_by==user.id:
-        member_count = db.query(Membership).filter_by(company_id=company_id).count()
-        if ctx.role != "owner" or member_count != 1:
-            raise HTTPException(403,"لا يمكنك اعتماد أو رفض مهمة أنشأتها بنفسك إلا إذا كنت المالك الوحيد للشركة")
+    if not lifecycle.can_review(db, ctx, task):
+        raise HTTPException(403,lifecycle.SELF_REVIEW_DETAIL)
     if task.status!="pending": raise HTTPException(409,"لا يمكن مراجعة إلا المهام المنتظرة")
-    task.status=target; audit(db,company_id,user.id,f"task.{target}","task",task.id); db.commit(); db.refresh(task); return task_json(task)
+    lifecycle.transition(db, task, lifecycle.APPROVED if target=="approved" else lifecycle.REJECTED, actor_user_id=user.id, operation=target)
+    audit(db,company_id,user.id,f"task.{target}","task",task.id); db.commit(); db.refresh(task); return task_json(task)
 @app.post("/api/companies/{company_id}/tasks/{task_id}/approve")
 def approve(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_approve)): return review_task(company_id,task_id,"approved",ctx)
 @app.post("/api/companies/{company_id}/tasks/{task_id}/reject")
 def reject(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_approve)): return review_task(company_id,task_id,"rejected",ctx)
+
+def _status_transitions() -> dict[str, list[str]]:
+    """The legacy five-status view, DERIVED from the single journey transition table (app/task_lifecycle.py)."""
+    out: dict[str, set[str]] = {status: set() for status in ["pending", "approved", "in_progress", "completed", "rejected"]}
+    for state, targets in lifecycle.TRANSITIONS.items():
+        for target in targets:
+            if lifecycle.derive_status(state) != lifecycle.derive_status(target):
+                out[lifecycle.derive_status(state)].add(lifecycle.derive_status(target))
+    order = ["pending", "approved", "in_progress", "completed", "rejected"]
+    return {status: [t for t in order if t in out[status]] for status in order}
 
 # Lightweight task workflow: approval -> execution -> completion.
 @app.get("/api/companies/{company_id}/workflow/overview")
@@ -1333,13 +1373,9 @@ def workflow_overview(company_id: int, ctx: TenantContext = Depends(tasks_read))
         "workflow": "task_lifecycle",
         "states": ["pending", "approved", "in_progress", "completed", "rejected"],
         "overdue_count": len(overdue),
-        "transitions": {
-            "pending": ["approved", "rejected"],
-            "approved": ["in_progress"],
-            "in_progress": ["completed"],
-            "completed": [],
-            "rejected": [],
-        },
+        "transitions": _status_transitions(),
+        "journey_transitions": {state: sorted(targets) for state, targets in lifecycle.TRANSITIONS.items()},
+        "governed_operations": {"reopen": {"from": sorted(lifecycle.REOPENABLE), "to": lifecycle.CREATED, "permission": "tasks.manage"}},
         "counts": {state: counts.get(state, 0) for state in ["pending", "approved", "in_progress", "completed", "rejected"]},
         "note": "This is a task lifecycle workflow, not yet a general-purpose workflow designer or background scheduler."
     }
@@ -1361,7 +1397,7 @@ def workflow_overdue(company_id: int, ctx: TenantContext = Depends(tasks_read)):
 
 def transition_task(company_id: int, task_id: int, target: str, ctx: TenantContext):
     user, db = ctx.user, ctx.db
-    task = db.query(Task).filter_by(company_id=company_id, id=task_id).first()
+    task = lifecycle.load_task_for_update(db, company_id, task_id)
     if not task:
         raise HTTPException(404, "المهمة غير موجودة")
     allowed = {"approved": "in_progress", "in_progress": "completed"}
@@ -1373,7 +1409,8 @@ def transition_task(company_id: int, task_id: int, target: str, ctx: TenantConte
         raise HTTPException(403, "لا يمكنك تنفيذ مهمة مسندة إلى عضو آخر")
     if ctx.role == "operator" and task.assigned_to not in (None, user.id):
         raise HTTPException(403, "المهمة مسندة إلى عضو آخر")
-    task.status = target
+    lifecycle.transition(db, task, lifecycle.EXECUTING if target == "in_progress" else lifecycle.COMPLETED,
+                         actor_user_id=user.id, operation="started" if target == "in_progress" else "completed")
     audit(db, company_id, user.id, f"task.workflow.{target}", "task", task.id, {"from": expected, "to": target})
     db.commit(); db.refresh(task)
     return task_json(task)
@@ -1389,6 +1426,7 @@ def complete_task(company_id: int, task_id: int, ctx: TenantContext = Depends(ta
 @app.get("/api/companies/{company_id}/audit")
 def audit_logs(company_id: int, limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0), user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_company(company_id,("owner","admin","manager"),user,db)
+    set_rls_org(db, company_id)     # audit_logs is FORCE-RLS (0043): read under this company's scope only
     q=db.query(AuditLog).filter_by(company_id=company_id); total=q.count(); rows=q.order_by(AuditLog.id.desc()).offset(offset).limit(limit).all()
     return {"items":[{"id":x.id,"actor_user_id":x.actor_user_id,"action":x.action,"entity_type":x.entity_type,"entity_id":x.entity_id,"details":json.loads(x.details or "{}"),"created_at":x.created_at.isoformat() if x.created_at else None} for x in rows],"total":total,"limit":limit,"offset":offset}
 
@@ -1667,7 +1705,7 @@ def run_agent(company_id:int,agent_id:int,body:AgentRunIn,ctx: TenantContext = D
         created=[]
         for item in tasks:
             task=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id)
-            db.add(task); db.flush(); created.append(task_json(task))
+            db.add(task); db.flush(); lifecycle.record_created(db,task,actor_user_id=user.id,source="legacy_agent_run", announce=True); created.append(task_json(task))
         execution.status="completed"; execution.result_json=json.dumps({"source":source,"created_tasks":created},ensure_ascii=False)
         execution.finished_at=datetime.now().astimezone()
         audit(db,company_id,user.id,"agent.run","agent",agent.id,{"goal":body.goal,"source":source,"created_tasks":len(created),"execution_id":execution.id})
@@ -1915,7 +1953,7 @@ def plan(company_id:int,body:GoalIn,ctx: TenantContext = Depends(tasks_manage)):
     user, db = ctx.user, ctx.db
     tasks,source=make_plan(body.goal, "General planning", ["plan.generate"]); created=[]
     for item in tasks:
-        x=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id); db.add(x); db.flush(); created.append(task_json(x))
+        x=Task(company_id=company_id,title=item["title"],description=item["description"],priority=item["priority"],created_by=user.id); db.add(x); db.flush(); lifecycle.record_created(db,x,actor_user_id=user.id,source="legacy_planning", announce=True); created.append(task_json(x))
     audit(db,company_id,user.id,"plan.generated","plan","new",{"source":source,"task_count":len(created)}); db.commit()
     return {"tasks":created,"source":source,"message":"تم إنشاء المهام؛ راجعها قبل التنفيذ"}
 
@@ -2184,11 +2222,14 @@ def mark_notification_read(company_id:int,notification_id:int,user:User=Depends(
 
 @app.post("/api/companies/{company_id}/tasks/{task_id}/status")
 def change_task_status(company_id:int,task_id:int,body:TaskStatusIn,ctx: TenantContext = Depends(tasks_update)):
-    user, db = ctx.user, ctx.db; task=db.query(Task).filter_by(company_id=company_id,id=task_id).first()
+    user, db = ctx.user, ctx.db; task=lifecycle.load_task_for_update(db,company_id,task_id)
     if not task: raise HTTPException(404,"المهمة غير موجودة")
     if task.status not in ("approved","in_progress"): raise HTTPException(409,"يجب اعتماد المهمة أولًا قبل بدء التنفيذ")
     if body.status=="completed" and task.status!="in_progress": raise HTTPException(409,"يجب أن تكون المهمة قيد التنفيذ قبل إكمالها")
-    before=task.status; task.status=body.status; audit(db,company_id,user.id,"task.status_changed","task",task.id,{"from":before,"to":body.status}); db.commit(); db.refresh(task)
+    before=task.status
+    if before!=body.status:     # in_progress -> in_progress is the legacy no-op: audited, no state change
+        lifecycle.transition(db, task, lifecycle.EXECUTING if body.status=="in_progress" else lifecycle.COMPLETED, actor_user_id=user.id, operation="started" if body.status=="in_progress" else "completed")
+    audit(db,company_id,user.id,"task.status_changed","task",task.id,{"from":before,"to":body.status}); db.commit(); db.refresh(task)
     return task_json(task)
 
 
@@ -2196,7 +2237,7 @@ def change_task_status(company_id:int,task_id:int,body:TaskStatusIn,ctx: TenantC
 def complete_task_after_review(company_id: int, task_id: int, ctx: TenantContext = Depends(tasks_update)):
     """Complete a task only after a human confirms that an AI-generated work product was reviewed."""
     user, db = ctx.user, ctx.db
-    task = db.query(Task).filter_by(company_id=company_id, id=task_id).first()
+    task = lifecycle.load_task_for_update(db, company_id, task_id)
     if not task:
         raise HTTPException(404, "المهمة غير موجودة")
     if task.status != "in_progress":
@@ -2210,7 +2251,8 @@ def complete_task_after_review(company_id: int, task_id: int, ctx: TenantContext
     if not reviewed_output:
         raise HTTPException(409, "لا يوجد مخرج مولّد محفوظ لهذه المهمة. ولّد المخرج وراجعه أولًا.")
     previous = task.status
-    task.status = "completed"
+    lifecycle.transition(db, task, lifecycle.COMPLETED, actor_user_id=user.id, operation="completed_after_review",
+                         details={"reviewed_output_comment_id": reviewed_output.id, "confirmation": "human_review_confirmed"})
     audit(db, company_id, user.id, "task.completed_after_review", "task", task.id,
           {"from": previous, "to": "completed", "reviewed_output_comment_id": reviewed_output.id,
            "confirmation": "human_review_confirmed"})
@@ -2235,6 +2277,11 @@ class TaskLifecycleIn(BaseModel):
 def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantContext = Depends(tasks_update)):
     """Generate reviewable AI work products for selected tasks; does not perform external actions."""
     user, db = ctx.user, ctx.db
+    if not external_ai_permitted("task_output"):
+        # Phase 1 containment: fail closed BEFORE any lookup, task transition, comment write or client construction.
+        # (The Phase 2 AI Gateway replaces this gate; the code below stays unreachable until then.)
+        log_blocked("task_output")
+        raise HTTPException(503, {"code": "external_ai_disabled", "message": "External AI model execution is disabled; generating task outputs is unavailable"})
     if not settings.openai_api_key or not settings.openai_model:
         raise HTTPException(503, "يلزم ضبط OPENAI_API_KEY و OPENAI_MODEL لتوليد مخرجات المهام.")
     ids = list(dict.fromkeys(body.task_ids))
@@ -2267,7 +2314,7 @@ def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantCont
             db.add(TaskComment(company_id=company_id, task_id=task.id, user_id=user.id,
                                body="مخرج مولّد بالذكاء الاصطناعي — يحتاج مراجعة بشرية قبل اعتماده:\n\n" + content))
             if task.status == "approved":
-                task.status = "in_progress"
+                lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started", details={"source": "ai_output"})
             audit(db, company_id, user.id, "task.ai_output_generated", "task", task.id,
                   {"model": settings.openai_model, "output_chars": len(content), "status": "review_required"})
             results.append({"task_id": task.id, "ok": True, "output": content, "status": "review_required"})
@@ -2460,7 +2507,7 @@ def run_internal_actions(company_id: int, body: InternalActionRunIn, ctx: Tenant
             verb = "تحديث" if is_update else "إنشاء"
             output = f"تم {verb} {entity_type} داخليًا. المعرف: {entity_id}. نتيجة إعادة القراءة: {'نجحت' if verified else 'تحتاج إلى مراجعة'}\n\nالقيم المحفوظة:\n" + "\n".join(f"{key}: {value}" for key, value in verified_fields.items())
             db.add(TaskComment(company_id=company_id, task_id=task.id, user_id=user.id, body="نتيجة إجراء داخلي — لا تُعد المهمة مكتملة تلقائيًا:\n\n" + output))
-            if task.status == "approved": task.status = "in_progress"
+            if task.status == "approved": lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started", details={"source": "internal_action"})
             result_status = "verified_review_required" if verified else "verification_mismatch_review_required"
             audit(db, company_id, user.id, "task.internal_action_executed", "task", task.id, {"action": action, "entity_type": entity_type, "entity_id": entity_id, "status": result_status, "verified": verified, "operation": "update" if is_update else "create"})
             results.append({"task_id": task.id, "ok": True, "verified": verified, "status": result_status, "action": action, "entity_type": entity_type, "entity_id": entity_id, "saved_values": verified_fields})
@@ -2569,7 +2616,7 @@ def run_internal_reports(company_id: int, body: InternalReportRunIn, ctx: Tenant
         content = "مخرج تقرير داخلي مولّد من بيانات النظام — يحتاج مراجعة بشرية:\n\n" + "\n".join(lines)
         db.add(TaskComment(company_id=company_id, task_id=task.id, user_id=user.id, body=content))
         if task.status == "approved":
-            task.status = "in_progress"
+            lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started", details={"source": "internal_report"})
         audit(db, company_id, user.id, "task.internal_report_generated", "task", task.id,
               {"report_type": "company_snapshot", "status": "review_required", "customer_count": customer_count, "task_count": sum(task_counts.values())})
         results.append({"task_id": task.id, "ok": True, "status": "review_required", "report_type": "company_snapshot"})
@@ -2714,7 +2761,7 @@ def start_tasks_bulk(company_id: int, body: BulkTaskStartIn, ctx: TenantContext 
     for task_id in ids:
         task = by_id[task_id]
         if task.status == "approved":
-            task.status = "in_progress"
+            lifecycle.transition(db, task, lifecycle.EXECUTING, actor_user_id=user.id, operation="started", details={"source": "bulk_start"})
             audit(db, company_id, user.id, "task.status_changed", "task", task.id, {"from": "approved", "to": "in_progress", "source": "bulk_start"})
         started.append(task_json(task))
     db.commit()
@@ -2760,5 +2807,6 @@ def delete_product(company_id:int,product_id:int, ctx: TenantContext = Depends(p
 app.include_router(create_enterprise_router(current_user))
 app.include_router(create_tasks_router(current_user))
 app.include_router(create_agent_executions_router(current_user))
+app.include_router(create_task_records_router(current_user))
 app.include_router(create_kill_switch_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

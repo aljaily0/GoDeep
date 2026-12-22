@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from app.ai_containment import external_ai_permitted, log_blocked
 from app.config import settings
 
 MAX_CONTEXT_FILES = 30
@@ -54,10 +55,15 @@ def _workspace_context(workspace: Path) -> list[dict[str, str]]:
 def create_openai_repair_provider(*, model: str | None = None):
     """Return a callback compatible with ``run_bounded_repair_cycle``.
 
-    Requires OPENAI_API_KEY and OPENAI_MODEL (or an explicit model). The callback
+    Phase 1: always returns ``None`` (external AI contained; see app.ai_containment).
+    Otherwise requires OPENAI_API_KEY and OPENAI_MODEL (or an explicit model). The callback
     returns ``{"changes": [{"path": ..., "content": ...}]}`` or ``None`` when
     there is no safe, usable response. Provider errors are deliberately not exposed.
     """
+    # Phase 1 containment: no provider, and openai is never imported or constructed.
+    if not external_ai_permitted("software_repair"):
+        log_blocked("software_repair")
+        return None
     selected_model = (model or settings.openai_model or "").strip()
     if not settings.openai_api_key or not selected_model:
         raise RuntimeError("AI repair provider is not configured")

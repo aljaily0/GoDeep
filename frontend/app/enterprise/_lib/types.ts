@@ -58,6 +58,12 @@ export interface AgentExecution {
   trace_id: string | null; requested_by: string; approved_by_user_id: number | null; approval_id: string | null;
   approved_at: string | null; created_at: string; completed_at: string | null;
 }
+export interface ExecutionArtifact {
+  id: string; ref: string; organization_id: number; task_id: number; execution_id: number | null; kind: string;
+  media_type: string; size_bytes: number; sha256: string; classification: string; producer: string;
+  provenance: Record<string, unknown>; created_at: string; content: string | null; json: unknown;
+  content_withheld?: boolean;
+}
 export interface ExecutionCreateIn {
   task_id: number; agent_id: string; permissions: string[]; payload: Record<string, unknown>;
 }

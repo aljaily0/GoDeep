@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import text, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index, BigInteger, Integer, FetchedValue
+from sqlalchemy import text, String, Text, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, UniqueConstraint, CheckConstraint, Index, BigInteger, Integer, FetchedValue
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
@@ -96,7 +96,19 @@ class Agent(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
-    __table_args__ = (Index("ix_tasks_company_status", "company_id", "status"),)
+    # Task journey (migration 0042, app/task_lifecycle.py): `journey_state` is the precise lifecycle state; `status` keeps the
+    # five legacy values and is DERIVED from it. The CHECK pins the mapping so the two can never disagree.
+    __table_args__ = (Index("ix_tasks_company_status", "company_id", "status"),
+                      UniqueConstraint("company_id", "id", name="uq_tasks_company_id_id"),   # target of tenant-aware FKs
+                      CheckConstraint(
+                          "journey_state IN ('CREATED','ANALYZING','PLANNING','AWAITING_APPROVAL','APPROVED','EXECUTING',"
+                          "'VERIFYING','COMPLETED','REJECTED','FAILED','CANCELLED','EXPIRED') AND "
+                          "((journey_state IN ('CREATED','ANALYZING','PLANNING','AWAITING_APPROVAL') AND status = 'pending') "
+                          "OR (journey_state = 'APPROVED' AND status = 'approved') "
+                          "OR (journey_state IN ('EXECUTING','VERIFYING') AND status = 'in_progress') "
+                          "OR (journey_state = 'COMPLETED' AND status = 'completed') "
+                          "OR (journey_state IN ('REJECTED','FAILED','CANCELLED','EXPIRED') AND status = 'rejected'))",
+                          name="ck_tasks_journey_status"))
     id: Mapped[int] = mapped_column(primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(240))
@@ -104,6 +116,7 @@ class Task(Base):
     # Machine-action directives are stored separately from user/AI prose.
     action_directive: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending")
+    journey_state: Mapped[str] = mapped_column(String(30), default="CREATED", server_default="CREATED", nullable=False)
     priority: Mapped[str] = mapped_column(String(20), default="medium")
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     assigned_to: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
@@ -511,7 +524,8 @@ class IdempotencyRecord(Base):
 class KernelAgentExecution(Base):
     """One governed run of an aurora kernel agent on a task (written in the same transaction as its audit/outbox)."""
     __tablename__ = "kernel_agent_executions"
-    __table_args__ = (Index("ix_kernel_exec_org_id", "organization_id", "id"),)
+    __table_args__ = (Index("ix_kernel_exec_org_id", "organization_id", "id"),
+                      UniqueConstraint("organization_id", "id", name="uq_kernel_exec_org_id"))   # tenant-aware FK target
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
     task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="RESTRICT"), nullable=False)
@@ -529,3 +543,162 @@ class KernelAgentExecution(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# --- Task journey persistence (migration 0042, Phase 1; see backend/TASK_LIFECYCLE_PERSISTENCE.md) -------------------
+# Every table carries organization_id and a tenant-aware composite FK, so a row can never point at another tenant's task.
+class TaskEvent(Base):
+    """Immutable transition history of a task (append-only; the database rejects UPDATE/DELETE)."""
+    __tablename__ = "task_events"
+    __table_args__ = (
+        UniqueConstraint("task_id", "seq", name="uq_task_events_task_seq"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_task_events_task", ondelete="RESTRICT"),
+        Index("ix_task_events_org_occurred", "organization_id", "occurred_at"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    operation: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_state: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    to_state: Mapped[str] = mapped_column(String(30), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    actor_kind: Mapped[str] = mapped_column(String(20), default="user", server_default="user", nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    details: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class TaskPlan(Base):
+    """A versioned plan for a task (no producer until Phase 3)."""
+    __tablename__ = "task_plans"
+    __table_args__ = (
+        UniqueConstraint("task_id", "version", name="uq_task_plans_task_version"),
+        UniqueConstraint("organization_id", "id", name="uq_task_plans_org_id"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_task_plans_task", ondelete="RESTRICT"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="proposed", server_default="proposed", nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    model_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    prompt_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class TaskStep(Base):
+    __tablename__ = "task_steps"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "position", name="uq_task_steps_plan_position"),
+        ForeignKeyConstraint(["organization_id", "plan_id"], ["task_plans.organization_id", "task_plans.id"],
+                             name="fk_task_steps_plan", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_task_steps_task", ondelete="RESTRICT"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    plan_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    role: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", nullable=False)
+    depends_on: Mapped[str] = mapped_column(Text, default="[]", server_default="[]", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class ExecutionArtifact(Base):
+    """Immutable output of an agent execution (append-only). classification: public|internal|confidential|restricted."""
+    __tablename__ = "execution_artifacts"
+    __table_args__ = (
+        UniqueConstraint("execution_id", "kind", name="uq_execution_artifacts_exec_kind"),
+        UniqueConstraint("organization_id", "id", name="uq_execution_artifacts_org_id"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_execution_artifacts_task", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "execution_id"],
+                             ["kernel_agent_executions.organization_id", "kernel_agent_executions.id"],
+                             name="fk_execution_artifacts_execution", ondelete="RESTRICT"),
+        Index("ix_execution_artifacts_org_task", "organization_id", "task_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    execution_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(60), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(100), default="text/plain", server_default="text/plain", nullable=False)
+    content: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    classification: Mapped[str] = mapped_column(String(20), default="internal", server_default="internal", nullable=False)
+    producer: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    provenance: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class VerificationRecord(Base):
+    """Immutable verdict about an artifact / execution (append-only; no producer until Phase 3)."""
+    __tablename__ = "verification_records"
+    __table_args__ = (
+        CheckConstraint("verdict IN ('pass','fail','error')", name="ck_verification_records_verdict"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_verification_records_task", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "execution_id"],
+                             ["kernel_agent_executions.organization_id", "kernel_agent_executions.id"],
+                             name="fk_verification_records_execution", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "artifact_id"],
+                             ["execution_artifacts.organization_id", "execution_artifacts.id"],
+                             name="fk_verification_records_artifact", ondelete="RESTRICT"),
+        Index("ix_verification_records_org_task", "organization_id", "task_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    task_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    execution_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    artifact_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    verifier: Mapped[str] = mapped_column(String(200), nullable=False)
+    verifier_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    subject_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(10), nullable=False)
+    findings: Mapped[str] = mapped_column(Text, default="[]", server_default="[]", nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class KernelConsumedDecision(Base):
+    """Single-use trust decisions (aurora DecisionLedgerStore). Platform-wide like kernel_manifests: the port carries no
+    tenant and the ids are unguessable digests, so the table has no RLS (documented in TASK_LIFECYCLE_PERSISTENCE.md)."""
+    __tablename__ = "kernel_consumed_decisions"
+    decision_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class WorkflowHistoryEvent(Base):
+    """Append-only, hash-chained workflow event log (aurora WorkflowHistoryStore). tenant_id is the aurora tenant id
+    (a string, = str(organization id)); RLS compares it with app.current_org_id as text."""
+    __tablename__ = "workflow_history_events"
+    # PK leads with tenant_id: two tenants may use the same instance id and can never collide with (or probe) each other.
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    type: Mapped[str] = mapped_column(String(80), nullable=False)
+    data: Mapped[str] = mapped_column(Text, nullable=False)
+    ts: Mapped[str] = mapped_column(String(64), nullable=False)
+    prev_hash: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class WorkflowActivityResult(Base):
+    """Activity-result memo, insert-only first-write-wins (aurora WorkflowHistoryStore.put_activity_result)."""
+    __tablename__ = "workflow_activity_results"
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    key: Mapped[str] = mapped_column(String(400), primary_key=True)
+    result: Mapped[str] = mapped_column(Text, nullable=False)

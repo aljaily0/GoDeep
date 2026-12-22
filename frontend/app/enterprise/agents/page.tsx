@@ -17,7 +17,7 @@ import { ListFooter, Ltr, StatusTag, UserRef } from "../_lib/centre-ui";
 import { dirOf, formatDate } from "../_lib/i18n";
 import { useSession } from "../_lib/session";
 import { stamp } from "../_lib/time";
-import type { AgentExecution, ExecutionCreateIn, KillSwitchState, Page } from "../_lib/types";
+import type { AgentExecution, ExecutionArtifact, ExecutionCreateIn, KillSwitchState, Page } from "../_lib/types";
 import { PageHeader, ProblemAlert, RequirePermission } from "../_lib/ui";
 import { useAsync } from "../_lib/use-async";
 import { useAutoLoad } from "../_lib/use-autoload";
@@ -119,6 +119,13 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
   const [tab, setTab] = useState("overview");
   const [ex, setEx] = useState<AgentExecution | null>(null); const [err, setErr] = useState<Error | null>(null);
   const [approvalId, setApprovalId] = useState(""); const [busy, setBusy] = useState(false);
+  const [arts, setArts] = useState<ExecutionArtifact[] | null>(null); const [artErr, setArtErr] = useState<Error | null>(null);
+  useEffect(() => {
+    let live = true;
+    setArts(null); setArtErr(null);
+    client.get<{ items: ExecutionArtifact[] }>(orgPath(orgId as number, `/agent-executions/${id}/artifacts`)).then((r) => { if (live) setArts(r.items); }, (e) => { if (live) setArtErr(e); });
+    return () => { live = false; };
+  }, [client, orgId, id]);
   useEffect(() => {
     let live = true;
     setEx(null); setErr(null);
@@ -144,7 +151,7 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
       {ex && <>
         {ex.error && <div className="au-banner au-banner--error" role="alert"><Icon name="alert" /><div><strong>{t("error")}</strong><small style={{ color: "var(--au-text-1)" }}>{ex.error}</small></div></div>}
         <Tabs idBase={tabsId} dir={dirOf(lang)} label={t("ui_tabsLabel")} value={tab} onChange={setTab}
-          tabs={[{ id: "overview", label: t("ag_tabOverview") }, { id: "result", label: t("ag_tabResult") }, { id: "output", label: t("ag_tabOutput"), count: ex.output_refs.length }]} />
+          tabs={[{ id: "overview", label: t("ag_tabOverview") }, { id: "result", label: t("ag_tabResult") }, { id: "output", label: t("ag_tabOutput"), count: arts ? arts.length : ex.output_refs.length }]} />
         <TabPanel idBase={tabsId} id="overview" active={tab === "overview"}>
           <dl className="au-kv">
             <Row label={t("status")}><StatusTag status={ex.status} /></Row>
@@ -180,7 +187,17 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
           </section>
         </TabPanel>
         <TabPanel idBase={tabsId} id="output" active={tab === "output"}>
-          {ex.output_refs.length === 0 ? <p className="au-note">{t("empty")}</p> : <pre className="au-pre" dir="ltr">{JSON.stringify(ex.output_refs, null, 2)}</pre>}
+          <ProblemAlert error={artErr} />
+          {!arts && !artErr && <LoadingState label={t("loading")} />}
+          {arts && arts.length === 0 && (ex.output_refs.length === 0 ? <p className="au-note">{t("empty")}</p> : <pre className="au-pre" dir="ltr">{JSON.stringify(ex.output_refs, null, 2)}</pre>)}
+          {arts && arts.map((a) => (
+            <section className="au-block" key={a.id} aria-label={a.kind}>
+              <dl className="au-kv">
+                <Row label={t("agentId")}><Ltr mono>{a.producer}</Ltr> <Badge>{a.classification}</Badge></Row>
+                <Row label={t("resultDigest")}><Ltr mono>sha256:{a.sha256}</Ltr></Row>
+              </dl>
+              {a.content_withheld ? <p className="au-note">{t("ag_outputWithheld")}</p> : <pre className="au-pre" dir="ltr">{a.json !== null && a.json !== undefined ? JSON.stringify(a.json, null, 2) : a.content}</pre>}
+            </section>))}
           <p className="au-note">{t("ui_copyNote")}</p>
         </TabPanel>
       </>}

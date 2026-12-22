@@ -20,4 +20,17 @@ def test_generator_uses_local_fallback_without_credentials(monkeypatch):
     source, tests, mode = software_codegen.generate_source(project, task)
     ast.parse(source)
     ast.parse(tests)
-    assert mode == "deterministic_fallback_no_model_configured"
+    # Phase 1: containment is checked first, so the label is the containment one even
+    # without credentials (was deterministic_fallback_no_model_configured).
+    assert mode == "deterministic_scaffold_external_ai_disabled"
+
+
+def test_generator_is_contained_even_with_credentials(monkeypatch):
+    # Phase 1: external AI is contained, so configured credentials no longer enable the
+    # model path; the result is an honestly labelled deterministic scaffold.
+    monkeypatch.setattr(software_codegen.settings, "openai_api_key", "dummy-key")
+    monkeypatch.setattr(software_codegen.settings, "openai_model", "dummy-model")
+    project = SimpleNamespace(name="Demo", objective="Make a demo")
+    task = SimpleNamespace(id=9, title="Implement a helper", role="backend", priority="medium", description="Add helper")
+    _, _, mode = software_codegen.generate_source(project, task)
+    assert mode == "deterministic_scaffold_external_ai_disabled"

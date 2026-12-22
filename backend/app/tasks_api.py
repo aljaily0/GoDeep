@@ -1,10 +1,13 @@
 """REST /api/v1 tasks over the existing `tasks` table (tenant-scoped, cursor-paginated, idempotent create).
 
-Lifecycle matches the legacy workflow: pending -> approved -> in_progress -> completed (rejected is terminal).
-Events: aurora.task.created.v1 / aurora.task.started.v1 / aurora.task.completed.v1 via the transactional outbox.
+Canonical Task API (AURORA Phase 1). Every state change goes through `app.task_lifecycle` (the single transition table,
+durable task_events, chained audit, outbox); this module carries NO transition rules of its own. `tasks.status` keeps its
+five values and is derived from the persisted `journey_state` (additive field in the responses).
+Events (transactional outbox): aurora.task.created/started/completed/approved/rejected/cancelled/reopened.v1.
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from typing import Callable, Literal
@@ -19,7 +22,8 @@ from app.enterprise_core import (
     TenantContext, append_audit_event, build_tenant_dependencies, decode_cursor, enqueue_outbox_event, encode_cursor,
     idempotency_lookup, idempotency_store, request_fingerprint,
 )
-from app.models import Membership, Task, now_utc
+from app import task_lifecycle as lifecycle
+from app.models import Membership, Task
 from app.problem import ProblemError
 
 STATUSES = ("pending", "approved", "rejected", "in_progress", "completed")
@@ -38,9 +42,13 @@ class TaskCreateIn(BaseModel):
         return v.strip() if isinstance(v, str) else v      # I2B-10: validate length AFTER stripping
 
 
+class TaskReviewIn(BaseModel):
+    reason: str = Field(default="", max_length=2000)
+
+
 def task_v1_json(t: Task) -> dict:
     return {"id": t.id, "organization_id": t.company_id, "title": t.title, "description": t.description,
-            "status": t.status, "priority": t.priority, "created_by": t.created_by, "assigned_to": t.assigned_to,
+            "status": t.status, "journey_state": t.journey_state, "priority": t.priority, "created_by": t.created_by, "assigned_to": t.assigned_to,
             "due_at": t.due_at.isoformat() if t.due_at else None,
             "created_at": t.created_at.isoformat() if t.created_at else None,
             "updated_at": t.updated_at.isoformat() if t.updated_at else None}
@@ -68,6 +76,7 @@ def create_tasks_router(current_user: Callable) -> APIRouter:
                     priority=body.priority, created_by=ctx.user.id, assigned_to=body.assigned_to, due_at=body.due_at)
         ctx.db.add(task)
         ctx.db.flush()
+        lifecycle.record_created(ctx.db, task, actor_user_id=ctx.user.id, source="api_v1")
         out = task_v1_json(task)
         append_audit_event(ctx.db, ctx.organization_id, ctx.user.id, "task.created", "task", task.id,
                            {"title": task.title})
@@ -107,27 +116,101 @@ def create_tasks_router(current_user: Callable) -> APIRouter:
     def get_task(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.read"))):
         return task_v1_json(_load(ctx, task_id))
 
-    def _transition(task_id: int, ctx: TenantContext, source: str, target: str, event_type: str):
-        task = _load(ctx, task_id, lock=True)
+    def _transition(task_id: int, ctx: TenantContext, source: str, target_state: str, operation: str, audit_action: str):
+        task = lifecycle.load_task_for_update(ctx.db, ctx.organization_id, task_id)
+        if task is None:
+            raise ProblemError(404, "task_not_found", "Task not found")
         if task.status != source:
             raise ProblemError(409, "invalid_task_transition", f"Task is {task.status}; expected {source}")
         # Parity with legacy transition_task (I2B-2): operators only advance tasks assigned to them (or unassigned).
         if ctx.role == "operator" and task.assigned_to not in (None, ctx.user.id):
             raise ProblemError(403, "task_assigned_to_other", "Task is assigned to another member")
-        task.status, task.updated_at = target, now_utc()
+        # audit_action keeps the pre-Phase-1 audit names (task.in_progress / task.completed) for existing consumers.
+        lifecycle.transition(ctx.db, task, target_state, actor_user_id=ctx.user.id, operation=operation,
+                             audit_action=audit_action)
         out = task_v1_json(task)
-        append_audit_event(ctx.db, ctx.organization_id, ctx.user.id, f"task.{target}", "task", task.id,
-                           {"from": source, "to": target})
-        enqueue_outbox_event(ctx.db, ctx.organization_id, event_type, "task", task.id, out)
         ctx.db.commit()
         return out
 
     @router.post("/{task_id}/start")
     def start_task(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.update"))):
-        return _transition(task_id, ctx, "approved", "in_progress", "aurora.task.started.v1")
+        return _transition(task_id, ctx, "approved", lifecycle.EXECUTING, "started", "task.in_progress")
 
     @router.post("/{task_id}/complete")
     def complete_task(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.update"))):
-        return _transition(task_id, ctx, "in_progress", "completed", "aurora.task.completed.v1")
+        return _transition(task_id, ctx, "in_progress", lifecycle.COMPLETED, "completed", "task.completed")
+
+    # --- governed operations: approve / reject (tasks.approve), cancel / reopen (tasks.manage) -------------------------
+    def _governed(task_id: int, ctx: TenantContext, body: TaskReviewIn | None, idempotency_key: str | None, *,
+                  scope: str, operation: str, to_state: str | None, reason_required: bool, review: bool):
+        """Shared flow: optional Idempotency-Key replay, row lock, server-side rules, ONE service call, commit."""
+        reason = (body.reason if body else "").strip()
+        if reason_required and not reason:
+            raise ProblemError(422, "reason_required", f"A reason is required for this operation ({operation})")
+        fp = None
+        if idempotency_key:
+            if not re.match(r"^[A-Za-z0-9._:-]{8,200}$", idempotency_key):
+                raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
+            fp = request_fingerprint({"task_id": task_id, "operation": operation, "reason": reason})
+            stored = idempotency_lookup(ctx.db, ctx, scope, idempotency_key, fp)
+            if stored:
+                return JSONResponse(stored[1], status_code=stored[0], headers={"Idempotent-Replay": "true"})
+        task = lifecycle.load_task_for_update(ctx.db, ctx.organization_id, task_id)
+        if task is None:
+            raise ProblemError(404, "task_not_found", "Task not found")
+        if review and not lifecycle.can_review(ctx.db, ctx, task):
+            raise ProblemError(403, "self_review_forbidden", lifecycle.SELF_REVIEW_DETAIL)
+        if to_state is None:
+            lifecycle.reopen(ctx.db, task, actor_user_id=ctx.user.id, reason=reason)
+        else:
+            lifecycle.transition(ctx.db, task, to_state, actor_user_id=ctx.user.id, operation=operation, reason=reason)
+        out = task_v1_json(task)
+        if fp:
+            idempotency_store(ctx.db, ctx, scope, idempotency_key, fp, 200, out)
+        try:
+            ctx.db.commit()
+        except IntegrityError:
+            ctx.db.rollback()
+            raise ProblemError(409, "idempotency_conflict", "A request with this Idempotency-Key is in progress")
+        return JSONResponse(out, status_code=200)
+
+    @router.post("/{task_id}/approve")
+    def approve_task(task_id: int, body: TaskReviewIn | None = None,
+                     ctx: TenantContext = Depends(require_permission("tasks.approve")),
+                     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
+        return _governed(task_id, ctx, body, idempotency_key, scope="tasks.approve", operation="approved",
+                         to_state=lifecycle.APPROVED, reason_required=False, review=True)
+
+    @router.post("/{task_id}/reject")
+    def reject_task(task_id: int, body: TaskReviewIn | None = None,
+                    ctx: TenantContext = Depends(require_permission("tasks.approve")),
+                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
+        return _governed(task_id, ctx, body, idempotency_key, scope="tasks.reject", operation="rejected",
+                         to_state=lifecycle.REJECTED, reason_required=True, review=True)
+
+    @router.post("/{task_id}/cancel")
+    def cancel_task(task_id: int, body: TaskReviewIn | None = None,
+                    ctx: TenantContext = Depends(require_permission("tasks.manage")),
+                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
+        return _governed(task_id, ctx, body, idempotency_key, scope="tasks.cancel", operation="cancelled",
+                         to_state=lifecycle.CANCELLED, reason_required=True, review=False)
+
+    @router.post("/{task_id}/reopen")
+    def reopen_task(task_id: int, body: TaskReviewIn | None = None,
+                    ctx: TenantContext = Depends(require_permission("tasks.manage")),
+                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
+        return _governed(task_id, ctx, body, idempotency_key, scope="tasks.reopen", operation="reopened",
+                         to_state=None, reason_required=True, review=False)
+
+    @router.get("/{task_id}/events")
+    def task_events(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.read"))):
+        _load(ctx, task_id)
+        return {"items": [{"seq": e.seq, "event_type": e.event_type, "operation": e.operation,
+                           "from_state": e.from_state, "to_state": e.to_state, "from_status": e.from_status,
+                           "to_status": e.to_status, "actor_user_id": e.actor_user_id, "actor_kind": e.actor_kind,
+                           "reason": e.reason, "details": json.loads(e.details or "{}"),
+                           "correlation_id": e.correlation_id,
+                           "occurred_at": e.occurred_at.isoformat() if e.occurred_at else None}
+                          for e in lifecycle.list_events(ctx.db, ctx.organization_id, task_id)]}
 
     return router

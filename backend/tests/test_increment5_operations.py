@@ -174,8 +174,9 @@ def test_agent_execution_metrics_status_code_and_duration(kk):
     from app.models import Membership, Task
     db = Session()
     uid = db.query(Membership).filter_by(company_id=ids["a"], role="owner").first().user_id
-    t = Task(company_id=ids["a"], title="t", status="approved", created_by=uid)
-    db.add(t); db.commit(); task = t.id; db.close()
+    from tests.task_state_helpers import make_task
+    t = make_task(db, company_id=ids["a"], title="t", status="approved", created_by=uid)
+    db.commit(); task = t.id; db.close()
 
     def n(status, code):
         return val("aurora_agent_executions_total", {"status": status, "code": code})

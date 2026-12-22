@@ -19,14 +19,17 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aurora.agent import Agent
+from aurora.agent_output import OutputInvalid, ValidatedOutput, seal_payload
 from aurora.agent_contract import AgentExecutionEvent, AgentState, EventType, ExecutionLimits, IllegalTransitionError
 from aurora.contracts import TaskSpec, TaskStatus
 from aurora.execution_guard import ExecutionGuard, StaticRequesterPolicy
@@ -35,6 +38,7 @@ from aurora.platform_registry import ManifestRegistry, RegistryError, load_catal
 from aurora.principals import Principal
 from aurora.registry import AgentRegistry
 from aurora.task_manager import InMemoryTaskManager
+from aurora.swe_scan import scan_line
 from aurora.tool_gateway import Tool, ToolGateway
 from aurora.trust import TrustGate, VerificationRequest, Verdict, VerifierKind, VerifierResult
 
@@ -44,7 +48,7 @@ from app.enterprise_core import (
 )
 from app.kernel_stores import KernelStores, StoreConflictError, read_global_kill, read_tenant_kill
 from app.metrics import record_tool_denial
-from app.models import KernelAgentExecution, Task, now_utc
+from app.models import ExecutionArtifact, KernelAgentExecution, Task, VerificationRecord, now_utc
 from app.problem import ProblemError, get_correlation_id
 
 log = logging.getLogger("ai_business_os.agent_kernel")
@@ -67,6 +71,94 @@ def mint_user_principal(ctx: TenantContext) -> Principal:
 def mint_service_principal(name: str, organization_id: int | None = None) -> Principal:
     """A backend worker/system identity; `name` must come from code/config, never from a request."""
     return Principal("service", name, None if organization_id is None else str(organization_id))
+
+
+# --- durable agent output: ExecutionArtifact written in the run's own transaction ----------------------------
+AGENT_REPORT_KIND = "agent_report"
+ARTIFACT_REF_PREFIX = "artifact:"
+REDACTED = "[REDACTED: secret-like content]"
+_REDACTION_LIMITS = ("pattern and entropy based (aurora.swe_scan.scan_line): known token formats, private keys, URL "
+                     "credentials, bearer tokens and high-entropy key=value assignments are detected; low-entropy "
+                     "passwords, personal data and free-form sensitive text are NOT detected")
+
+
+def _redact_text(text: str, rules: dict[str, int]) -> str:
+    out, changed = [], False
+    for line in text.split("\n"):
+        hits = scan_line(line)
+        if hits:
+            changed = True
+            for h in set(hits):
+                rules[h] = rules.get(h, 0) + 1
+            out.append(REDACTED)
+        else:
+            out.append(line)
+    return "\n".join(out) if changed else text
+
+
+def redact_payload(value, rules: dict[str, int], key: str | None = None):
+    """Deep copy of a JSON-native value with secret-like strings replaced. A string is also probed together with its
+    object key (``"api_key": "<value>"``), because the scanner is assignment-aware."""
+    if isinstance(value, str):
+        if key:
+            hits = scan_line(f'{key} = "{value}"') if "\n" not in value else []
+            if hits:
+                for h in set(hits):
+                    rules[h] = rules.get(h, 0) + 1
+                return REDACTED
+        return _redact_text(value, rules)
+    if isinstance(value, list):
+        return [redact_payload(v, rules) for v in value]
+    if isinstance(value, dict):
+        return {k: redact_payload(v, rules, k) for k, v in value.items()}
+    return value
+
+
+class DbArtifactSink:
+    """aurora OutputSink: stores the validated agent output as an append-only ExecutionArtifact on the caller's session,
+    bound to tenant, task and execution. It never commits: the artifact shares the transaction of the execution row,
+    audit events and outbox events. The insert runs in a SAVEPOINT so a failure raises (the orchestrator then fails the
+    task closed) without poisoning the surrounding transaction."""
+
+    def __init__(self, db: Session, kernel: "AgentKernel", organization_id: int, task_id: int, execution_id: int,
+                 correlation_id: str = "") -> None:
+        self.db, self.kernel = db, kernel
+        self.organization_id, self.task_id, self.execution_id = organization_id, task_id, execution_id
+        self.correlation_id = correlation_id
+        self.refs: list[str] = []
+        self.artifact_ids: list[str] = []
+
+    def _classification(self, agent_id: str, version: str) -> str:
+        try:
+            return self.kernel.manifests.get(agent_id, version).security_policy.data_classification
+        except Exception:   # unknown manifest cannot normally reach here; never default to a weaker class
+            return "restricted"
+
+    def persist(self, spec, agent_id: str, version: str, trace_id: str, output: ValidatedOutput) -> list[str]:
+        rules: dict[str, int] = {}
+        redacted = redact_payload(output.payload, rules)
+        try:
+            sealed = seal_payload(redacted)
+        except (OutputInvalid, TypeError, ValueError) as exc:  # pragma: no cover - redaction only shortens
+            raise RuntimeError("artifact content not storable") from exc
+        provenance = {"agent_id": agent_id, "version": version, "trace_id": trace_id,
+                      "execution_id": self.execution_id, "task_id": self.task_id,
+                      "correlation_id": self.correlation_id or get_correlation_id(),
+                      "redaction": {"scanner": "aurora.swe_scan.scan_line", "redacted_values": sum(rules.values()),
+                                    "rules": dict(sorted(rules.items())), "limits": _REDACTION_LIMITS,
+                                    "source_sha256": output.sha256}}
+        art = ExecutionArtifact(
+            id=str(uuid.uuid4()), organization_id=self.organization_id, task_id=self.task_id,
+            execution_id=self.execution_id, kind=AGENT_REPORT_KIND, media_type="application/json",
+            content=sealed.canonical, size_bytes=sealed.size_bytes, sha256=sealed.sha256,
+            classification=self._classification(agent_id, version), producer=f"agent:{agent_id}@{version}",
+            provenance=json.dumps(provenance, sort_keys=True, separators=(",", ":")))
+        with self.db.begin_nested():
+            self.db.add(art)
+            self.db.flush()
+        self.artifact_ids.append(art.id)
+        self.refs.append(ARTIFACT_REF_PREFIX + art.id)
+        return [ARTIFACT_REF_PREFIX + art.id]
 
 
 # --- event sink -----------------------------------------------------------------------------------------
@@ -309,14 +401,14 @@ class AgentKernel:
             self._guards[tenant] = g
         return g
 
-    def _orchestrator(self, principal: Principal, sink: CollectingSink) -> Orchestrator:
+    def _orchestrator(self, principal: Principal, sink: CollectingSink, output_sink=None) -> Orchestrator:
         tenant = principal.tenant_id
         # the requester policy asserts exactly the authenticated principal for exactly this tenant;
         # require_requester_policy makes the guard refuse every root request if a policy were ever missing
         guard = self._guard(tenant)
         gov = GovernanceConfig(guard=guard, tenant_id=tenant, project_id=f"org-{tenant}",
                                requested_by=str(principal))
-        orch = Orchestrator(self.agents, InMemoryTaskManager(), governance=gov)
+        orch = Orchestrator(self.agents, InMemoryTaskManager(), governance=gov, output_sink=output_sink)
         if orch.governance is None or self.agents.manifests is not self.manifests:  # pragma: no cover
             raise RuntimeError("ungoverned orchestrator refused")
         return orch
@@ -332,9 +424,9 @@ class AgentKernel:
                     f"(manifests: {', '.join(versions)}). {VERSION_MISMATCH_NOTE}")
         return None
 
-    async def run(self, principal: Principal, spec: TaskSpec) -> RunOutcome:
+    async def run(self, principal: Principal, spec: TaskSpec, output_sink=None) -> RunOutcome:
         sink = CollectingSink()
-        orch = self._orchestrator(principal, sink)
+        orch = self._orchestrator(principal, sink, output_sink)
         tok_s, tok_p = _current_sink.set(sink), _current_principal.set(principal)
         try:
             record = await orch.execute(spec)
@@ -453,6 +545,7 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
     problem = kernel.precheck(agent_id)
     principal = mint_user_principal(ctx)
     pre = None
+    art_sink = None
     if problem is not None and problem[0] == "agent_not_found":
         raise ProblemError(404, problem[0], problem[1])
     if problem is None:
@@ -469,11 +562,14 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
     else:
         spec = TaskSpec(task_id=kernel_task_id(ctx.organization_id, task.id), name=task.title[:160], assigned_agent=agent_id, input_refs=[f"task:{task.id}"],
                         permissions=list(permissions), constraints={"payload": payload})
+        art_sink = DbArtifactSink(db, kernel, ctx.organization_id, task.id, row.id)
         try:
-            pre = asyncio.run(kernel.run(principal, spec))
+            pre = asyncio.run(kernel.run(principal, spec, art_sink))
         except (Exception, asyncio.CancelledError, SystemExit) as exc:  # infra failure/agent abort: record, no leak
             pre = RunOutcome("failed", "kernel_error", type(exc).__name__, [], "", "", [])
     out = pre
+    if art_sink is not None and art_sink.refs and not out.output_refs:   # artifact stored, but a later step failed
+        out.output_refs = list(art_sink.refs)
     out.error = _public_error(out)
     row.status, row.error = out.status, out.error
     row.output_refs = json.dumps(out.output_refs)
@@ -503,6 +599,24 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
     return row
 
 
+def record_verification(db: Session, execution: KernelAgentExecution, verdict: str, findings: list[str],
+                        evidence: dict) -> VerificationRecord:
+    """Append the TrustGate verdict for an execution result (append-only verification_records; no commit here: the
+    caller's transaction owns it). subject_digest is the 64-hex part of the execution result digest."""
+    artifact_id = db.execute(select(ExecutionArtifact.id).where(
+        ExecutionArtifact.organization_id == execution.organization_id,
+        ExecutionArtifact.execution_id == execution.id,
+        ExecutionArtifact.kind == AGENT_REPORT_KIND)).scalar_one_or_none()
+    rec = VerificationRecord(
+        id=str(uuid.uuid4()), organization_id=execution.organization_id, task_id=execution.task_id,
+        execution_id=execution.id, artifact_id=artifact_id, verifier=HUMAN_APPROVAL, verifier_kind="trust_gate",
+        subject_digest=(execution.result_digest or "").removeprefix("sha256:"), verdict=verdict,
+        findings=json.dumps(findings), evidence=json.dumps(evidence, sort_keys=True, default=str))
+    db.add(rec)
+    db.flush()
+    return rec
+
+
 def approve_execution_result(db: Session, kernel: AgentKernel, ctx: TenantContext, execution: KernelAgentExecution,
                              approval_id: str, approver: Principal | None = None) -> KernelAgentExecution:
     """Consume an enterprise approval (exact binding) as human evidence and let the TrustGate decide.
@@ -511,6 +625,8 @@ def approve_execution_result(db: Session, kernel: AgentKernel, ctx: TenantContex
     if approver.kind == "agent":
         append_audit_event(db, ctx.organization_id, ctx.user.id, "agent.result_approval_denied", "agent_execution",
                            execution.id, {"reasons": ["approver must be a non-agent principal"]})
+        record_verification(db, execution, "fail", ["approver must be a non-agent principal"],
+                            {"approver": str(approver), "approval_id": approval_id})
         db.commit()
         raise ProblemError(403, "self_approval_forbidden", "Agents cannot approve agent output")
     if execution.status != "succeeded" or execution.approved_at is not None:
@@ -528,9 +644,13 @@ def approve_execution_result(db: Session, kernel: AgentKernel, ctx: TenantContex
         db.rollback()  # the approval is NOT burned by a denied attempt
         append_audit_event(db, ctx.organization_id, ctx.user.id, "agent.result_approval_denied", "agent_execution",
                            execution.id, {"reasons": list(decision.reasons), "approval_id": approval_id})
+        record_verification(db, execution, "fail", list(decision.reasons),
+                            {"approver": str(approver), "approval_id": approval_id, "producers": list(producers)})
         db.commit()
         raise ProblemError(403, "trust_gate_denied", "Trust gate denied approval: " + "; ".join(decision.reasons))
     execution.approved_by_user_id, execution.approval_id, execution.approved_at = ctx.user.id, approval.id, now_utc()
+    record_verification(db, execution, "pass", [], {"approver": str(approver), "approval_id": approval.id,
+                                                    "producers": list(producers)})
     append_audit_event(db, ctx.organization_id, ctx.user.id, "agent.execution.result_approved", "agent_execution",
                        execution.id, {"approval_id": approval.id, "result_digest": execution.result_digest})
     enqueue_outbox_event(db, ctx.organization_id, "aurora.agent.execution.approved.v1", "agent_execution",

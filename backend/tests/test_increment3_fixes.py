@@ -66,10 +66,11 @@ def test_i2b2_operator_cannot_advance_task_assigned_to_other(env):
     sid = jwt.decode(tok, settings.jwt_secret, algorithms=[settings.jwt_algorithm])["sid"]
     db.add(AuthSession(session_id=sid, user_id=op_user.id, expires_at=now_utc() + timedelta(hours=1)))
     admin = db.query(User).filter_by(email="admin_a@t.local").one()
-    other = Task(company_id=ids["a"], title="theirs", status="approved", created_by=admin.id, assigned_to=admin.id)
-    mine = Task(company_id=ids["a"], title="mine", status="approved", created_by=admin.id, assigned_to=op_user.id)
-    free = Task(company_id=ids["a"], title="free", status="approved", created_by=admin.id)
-    db.add_all([other, mine, free]); db.commit()
+    from tests.task_state_helpers import make_task     # Phase 1: state is set through the fixture helper, not the guard
+    other = make_task(db, company_id=ids["a"], title="theirs", status="approved", created_by=admin.id, assigned_to=admin.id)
+    mine = make_task(db, company_id=ids["a"], title="mine", status="approved", created_by=admin.id, assigned_to=op_user.id)
+    free = make_task(db, company_id=ids["a"], title="free", status="approved", created_by=admin.id)
+    db.commit()
     hdr = {"Authorization": f"Bearer {tok}"}
     base = ORG.format(ids["a"]) + "/tasks/"
     r = client.post(base + f"{other.id}/start", headers=hdr)

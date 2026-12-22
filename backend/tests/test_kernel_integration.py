@@ -103,9 +103,8 @@ def kenv(env):
     tasks = {}
     for name, org in (("a", ids["a"]), ("b", ids["b"])):
         uid = db.query(Membership).filter_by(company_id=org, role="owner").first().user_id
-        t = Task(company_id=org, title=f"task {name}", status="approved", created_by=uid)
-        db.add(t)
-        db.flush()
+        from tests.task_state_helpers import make_task
+        t = make_task(db, company_id=org, title=f"task {name}", status="approved", created_by=uid)
         tasks[name] = t.id
     db.commit()
     db.close()
@@ -132,7 +131,8 @@ def test_governed_run_records_audit_and_outbox_and_is_idempotent(kenv):
     r = run(client, ids["a"], h["admin_a"], tasks["a"])
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["status"] == "succeeded" and body["output_refs"] == ["ref:echo"] and RAN == ["echo_agent"]
+    assert body["status"] == "succeeded" and body["output_refs"][0] == "ref:echo" and len(body["output_refs"]) == 2 \
+        and body["output_refs"][1].startswith("artifact:") and RAN == ["echo_agent"]
     assert body["result_digest"].startswith("sha256:") and body["agent_version"] == "0.1.0"
     replay = run(client, ids["a"], h["admin_a"], tasks["a"])
     assert replay.json() == body and replay.headers["idempotent-replay"] == "true" and RAN == ["echo_agent"]
@@ -214,7 +214,8 @@ def test_task_must_be_runnable_and_in_org(kenv):
     client, ids, h, Session, _, tasks = kenv
     assert run(client, ids["b"], h["owner_b"], tasks["a"], key="key-xtask-001").status_code == 404  # other org's task
     db = Session()
-    db.query(Task).filter_by(id=tasks["a"]).update({"status": "pending"})
+    from tests.task_state_helpers import force_task_state
+    force_task_state(db, tasks["a"], "pending")      # Phase 1: both status and journey_state, through the fixture helper
     db.commit(); db.close()
     r = run(client, ids["a"], h["admin_a"], tasks["a"], key="key-pend-0001")
     assert r.status_code == 409 and r.json()["code"] == "task_not_runnable"

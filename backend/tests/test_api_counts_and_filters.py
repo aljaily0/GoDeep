@@ -38,7 +38,9 @@ def test_dashboard_in_progress_and_completed_counts(env):
                                                   "completed", "completed", "rejected"]),
                                  (ids["b"], ub, ["in_progress", "completed"])):
         set_rls_org(db, org)
-        db.add_all([Task(company_id=org, title=f"t{i}", status=s, created_by=owner) for i, s in enumerate(statuses)])
+        from tests.task_state_helpers import make_task
+        for i, s in enumerate(statuses):
+            make_task(db, company_id=org, title=f"t{i}", status=s, created_by=owner)
         db.commit()
     db.close()
     d = client.get(f"/api/companies/{ids['a']}/dashboard", headers=h["owner_a"]).json()

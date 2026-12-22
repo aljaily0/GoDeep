@@ -20,9 +20,8 @@ def _tasks(Session, ids):
         for name in ("a", "b"):
             org = ids[name]
             uid = db.query(Membership).filter_by(company_id=org, role="owner").first().user_id
-            t = Task(company_id=org, title=f"task {name}", status="approved", created_by=uid)
-            db.add(t)
-            db.flush()
+            from tests.task_state_helpers import make_task
+            t = make_task(db, company_id=org, title=f"task {name}", status="approved", created_by=uid)
             out[name] = t.id
         db.commit()
         return out

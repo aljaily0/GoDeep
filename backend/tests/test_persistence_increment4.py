@@ -314,8 +314,8 @@ def test_pg_http_requests_as_nosuperuser_role_and_db_enforced_isolation(role_env
     tasks = {}
     for name, org in (("a", a), ("b", b)):
         uid = ods.query(Membership).filter_by(company_id=org, role="owner").first().user_id
-        t = Task(company_id=org, title=f"seed {name}", status="approved", created_by=uid)
-        ods.add(t); ods.flush(); tasks[name] = t.id
+        from tests.task_state_helpers import make_task
+        t = make_task(ods, company_id=org, title=f"seed {name}", status="approved", created_by=uid); tasks[name] = t.id
     ods.commit(); ods.close()
     for org, who in ((a, "admin_a"), (b, "owner_b")):
         assert create_task(client, org, h[who]).status_code == 201
