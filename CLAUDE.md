@@ -28,6 +28,39 @@ byte-identical. Do not rely on conversational memory for "this already passed".
 9. `run` records the evidence of every executed test; nothing else creates PASS evidence.
 10. Reports list newly executed tests separately from REUSED evidence (with the evidence id/date), and never claim that a
     test which did not execute in this task passed.
+11. Per increment, run: tests for the new functionality, tests directly affected by the change, and integration tests
+    only for the interfaces and boundaries it touches. Never restart testing from the beginning after an increment.
+12. Widen beyond that only when:
+    - a shared interface changes;
+    - a security boundary changes;
+    - a database migration changes existing behaviour;
+    - a dependency change reaches other components;
+    - a targeted test reveals a wider regression;
+    - a phase acceptance gate explicitly requires it.
+    State which of these reasons applies.
+13. When a test fails:
+    1. diagnose the root cause;
+    2. fix the implementation;
+    3. rerun the failed test;
+    4. rerun the directly affected tests;
+    5. widen only if the failure justifies it.
+    Never hide, skip or delete a failure.
+14. Each increment report lists:
+    - new tests;
+    - modified tests;
+    - the exact tests executed;
+    - the reused evidence;
+    - tests intentionally not rerun;
+    - the reason for the selection;
+    - failures and remaining gaps.
+15. At phase acceptance, run every new test, the impacted regression tests and the required security and integration
+    tests. A full suite runs only when architectural risk or an explicit acceptance requirement justifies it.
+16. Result labels, and no others:
+    - TARGETED TESTS PASSED
+    - IMPACTED REGRESSION TESTS PASSED
+    - FULL REGRESSION PASSED (only if the full suite actually executed green)
+    - PASS WITH DOCUMENTED TEST GAPS
+    - FAIL
 
 Canonical raw commands (what the engine runs): backend `cd backend && PYTHONPATH=../aurora ../.venv/Scripts/python.exe
 -m pytest <files> -k "not postgres" -q -p no:cacheprovider`; aurora `.venv/Scripts/python -m pytest <files> -q
