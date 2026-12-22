@@ -24,6 +24,10 @@ from app.enterprise_core import (
 from app.models import EnterpriseApproval, EnterpriseAuditEvent, now_utc
 from app.problem import ProblemError
 
+# Engineering plan approvals (Phase 3) are created already decided by their dedicated endpoint, bound to the plan
+# version + digest; the generic request / grant / reject / consume routes never touch them.
+ENGINEERING_OPERATION_PREFIX = "engineering."
+
 _DIGEST = r"^sha256:[0-9a-f]{64}$"
 APPROVAL_STATUSES = ("pending", "granted", "rejected")   # values ever stored in enterprise_approvals.status
 
@@ -133,6 +137,8 @@ def create_router(current_user: Callable) -> APIRouter:
         stored = idempotency_lookup(ctx.db, ctx, "approvals.request", idempotency_key, fp)
         if stored:
             return JSONResponse(stored[1], status_code=stored[0], headers={"Idempotent-Replay": "true"})
+        if body.operation.startswith(ENGINEERING_OPERATION_PREFIX):
+            raise ProblemError(403, "operation_reserved", "This operation is requested only by its dedicated endpoint")
         if body.policy_version != CURRENT_POLICY_VERSION:
             raise ProblemError(409, "policy_version_mismatch",
                                f"Current policy version is {CURRENT_POLICY_VERSION}")
@@ -192,6 +198,8 @@ def create_router(current_user: Callable) -> APIRouter:
             EnterpriseApproval.organization_id == ctx.organization_id).with_for_update()).scalar_one_or_none()
         if row is None:
             raise ProblemError(404, "approval_not_found", "Approval not found")
+        if row.operation.startswith(ENGINEERING_OPERATION_PREFIX):
+            raise ProblemError(403, "operation_reserved", "This operation is decided only by its dedicated endpoint")
         if row.requested_by == ctx.user.id:
             append_audit_event(ctx.db, ctx.organization_id, ctx.user.id, "approval.self_decision_denied",
                                "approval", row.id, {"attempted": outcome})

@@ -593,6 +593,7 @@ class TaskPlan(Base):
     content_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    details: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)   # Phase 3: full plan document (JSON)
 
 
 class TaskStep(Base):
@@ -615,6 +616,7 @@ class TaskStep(Base):
     depends_on: Mapped[str] = mapped_column(Text, default="[]", server_default="[]", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+    details: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)   # Phase 3: step fields beyond the columns (JSON)
 
 
 class ExecutionArtifact(Base):
@@ -792,3 +794,28 @@ class AIPromptVersion(Base):
     eval_score: Mapped[float | None] = mapped_column(Float(53), nullable=True)
     eval_dataset_digest: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+# --- Engineering Intelligence (migration 0045, Phase 3; see backend/ENGINEERING_INTELLIGENCE.md) ------------------------
+class EngineeringRepository(Base):
+    """A repository an organization may inspect, registered by an authorized admin. It stores only the ROOT KEY (an
+    operator-configured AURORA_REPO_ROOTS entry) and a path RELATIVE to that root: absolute paths live in server
+    configuration only. Every use re-checks status, tenant, the root's organization allow-list and the path."""
+    __tablename__ = "engineering_repositories"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "name", name="uq_engineering_repositories_org_name"),
+        UniqueConstraint("organization_id", "id", name="uq_engineering_repositories_org_id"),
+        CheckConstraint("classification IN ('public','internal','confidential','restricted')",
+                        name="ck_engineering_repositories_classification"),
+        CheckConstraint("status IN ('active','disabled')", name="ck_engineering_repositories_status"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(20), default="local", server_default="local", nullable=False)
+    root_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    relative_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    classification: Mapped[str] = mapped_column(String(20), default="internal", server_default="internal", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)

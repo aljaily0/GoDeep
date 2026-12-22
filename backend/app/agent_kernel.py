@@ -476,12 +476,23 @@ _BOOTSTRAP_STEPS = ((AgentState.REGISTERED, "validate", AgentState.VALIDATED),
                     (AgentState.APPROVED, "activate", AgentState.ACTIVE))
 
 
+def engineering_agent_enabled() -> bool:
+    """AURORA_ENGINEERING_AGENT=1 (Phase 3). Anything else (the default) keeps the engineering agent unregistered, so
+    the AI gateway denies it (`agent_not_active`) and the engineering API refuses requests (fail closed)."""
+    from app.config import settings
+    return settings.aurora_engineering_agent.strip() == "1"
+
+
 def bootstrap_catalog(manifests: ManifestRegistry, path: str) -> None:
     """Idempotent catalog load for a persistent registry: register what is missing and advance only manifests that
     are still before ACTIVE. ACTIVE/SUSPENDED/DEPRECATED records are never touched (an operator's suspension or
     deprecation survives a restart). Two workers starting at once converge: a lost CAS race is re-read."""
+    _bootstrap_manifests(manifests, load_catalog_manifests(path))
+
+
+def _bootstrap_manifests(manifests: ManifestRegistry, items) -> None:
     registrar, approver = str(mint_service_principal("catalog-registrar")), str(mint_service_principal("catalog-approver"))
-    for m in load_catalog_manifests(path):
+    for m in items:
         for _ in range(4):
             try:
                 try:
@@ -509,6 +520,9 @@ def build_default_kernel() -> AgentKernel:
     path = os.getenv("AURORA_AGENT_CATALOG")
     if path:
         bootstrap_catalog(manifests, path)
+    if engineering_agent_enabled():     # Phase 3: opt-in, flag-gated; same two-principal registration/approval
+        from aurora.engineering.agent import build_manifest
+        _bootstrap_manifests(manifests, [build_manifest()])
     return AgentKernel(manifests, build_default_agents(), stores=stores)
 
 

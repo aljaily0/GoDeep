@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     aurora_vault_mount: str = "secret"
     aurora_vault_namespace: str = ""
     aurora_ai_env_secrets: bool = False
+    # Engineering Intelligence (Phase 3, backend/ENGINEERING_INTELLIGENCE.md). Repository roots are ONLY registered by the
+    # operator here: JSON {"<root_key>": {"path": "<absolute dir>", "organizations": [<organization ids>]}}. A tenant can
+    # use a root only when its id is listed; a user-supplied path is never trusted. Read-only access.
+    aurora_repo_roots: str = "{}"
+    aurora_engineering_agent: str = "0"         # "1" registers + activates the engineering agent manifest; "0" = refuse
+    aurora_engineering_approval_ttl_seconds: int = 86400   # 300..604800
+    aurora_workflow_history_key: str = ""       # HMAC key of the durable workflow history chain (required in production)
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
@@ -160,6 +167,23 @@ def ai_gateway_config_problems(config: Settings = settings) -> list[str]:
     return out
 
 
+def engineering_config_problems(config: Settings = settings) -> list[str]:
+    """Engineering Intelligence configuration check. Messages never contain absolute paths or keys."""
+    out: list[str] = []
+    if config.aurora_engineering_agent.strip() not in {"0", "1"}:
+        out.append("AURORA_ENGINEERING_AGENT must be 0 or 1")
+    if not 300 <= config.aurora_engineering_approval_ttl_seconds <= 604800:
+        out.append("AURORA_ENGINEERING_APPROVAL_TTL_SECONDS must be between 300 and 604800")
+    prod = config.environment.lower() in {"production", "prod"}
+    if prod:
+        from app.engineering_repos import parse_roots
+        out.extend(parse_roots(config.aurora_repo_roots)[1])
+        if config.aurora_engineering_agent.strip() == "1" and len(config.aurora_workflow_history_key) < 32:
+            out.append("AURORA_WORKFLOW_HISTORY_KEY (at least 32 characters) is required in production when the "
+                       "engineering agent is enabled")
+    return out
+
+
 def oidc_enabled(config: Settings = settings) -> bool:
     return bool(config.oidc_issuer.strip() and config.oidc_client_id.strip() and config.oidc_redirect_uri.strip())
 
@@ -202,6 +226,9 @@ def validate_production_settings(config: Settings = settings) -> None:
     ai_problems = ai_gateway_config_problems(config)
     if ai_problems:
         raise RuntimeError("Invalid AI gateway configuration: " + "; ".join(ai_problems))
+    eng_problems = engineering_config_problems(config)
+    if eng_problems:
+        raise RuntimeError("Invalid engineering configuration: " + "; ".join(eng_problems))
     if config.environment.lower() not in {"production", "prod"}:
         return
     defaults = {"unsafe-development-secret-change-me", "unsafe-bootstrap-token-change-me", "replace-with-a-long-random-secret", "replace-with-a-separate-random-token-at-least-32-chars"}

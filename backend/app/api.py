@@ -39,6 +39,7 @@ from app.tasks_api import create_tasks_router
 from app.agent_executions_api import create_agent_executions_router
 from app.task_records_api import create_task_records_router
 from app.kill_switch_api import create_kill_switch_router
+from app.engineering_api import create_engineering_router
 from app.oidc_api import create_oidc_router
 from app.metrics import register_db_gauges
 from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
@@ -2880,5 +2881,6 @@ app.include_router(create_tasks_router(current_user))
 app.include_router(create_agent_executions_router(current_user))
 app.include_router(create_task_records_router(current_user))
 app.include_router(create_kill_switch_router(current_user))
+app.include_router(create_engineering_router(current_user, _gateway_kernel))
 app.include_router(create_ai_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

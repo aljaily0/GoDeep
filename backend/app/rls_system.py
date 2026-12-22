@@ -36,6 +36,7 @@ SYSTEM_REASONS = frozenset({
     "metrics_gauges",           # scrape-time counts across tenants (outbox backlog, active kill switches)
     "kernel_global_kill",       # the platform-wide kill switch row (scope 'global', tenant_id '')
     "software_worker",          # claims approved runs of any tenant, then works per run
+    "engineering_worker",       # Phase 3: finds running engineering analyses of any tenant, then works per tenant
     "software_test_service",    # CLI that records isolated test results for one run id
     "overdue_notifications",    # scheduler scanning every tenant's overdue tasks
     "idempotency_purge",        # TTL cleanup across tenants

@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.enterprise_core import append_audit_event, enqueue_outbox_event
-from app.models import Membership, Task, TaskEvent, TaskPlan, TaskStep, now_utc
+from app.models import ExecutionArtifact, Membership, Task, TaskEvent, TaskPlan, TaskStep, now_utc
 from app.problem import ProblemError, get_correlation_id
 
 GUARD_ENFORCED = True        # module-level switch for the before_flush guard (leave True)
@@ -42,14 +42,23 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     CREATED: frozenset({ANALYZING, PLANNING, AWAITING_APPROVAL, APPROVED, REJECTED, CANCELLED, EXPIRED}),
     ANALYZING: frozenset({PLANNING, AWAITING_APPROVAL, REJECTED, FAILED, CANCELLED}),
     PLANNING: frozenset({AWAITING_APPROVAL, REJECTED, FAILED, CANCELLED}),
-    AWAITING_APPROVAL: frozenset({APPROVED, REJECTED, CANCELLED, EXPIRED}),
-    APPROVED: frozenset({EXECUTING, AWAITING_APPROVAL, CANCELLED, EXPIRED}),    # AWAITING_APPROVAL = content changed
+    AWAITING_APPROVAL: frozenset({APPROVED, REJECTED, CANCELLED, EXPIRED, PLANNING}),   # PLANNING = plan revision requested (Phase 3)
+    APPROVED: frozenset({EXECUTING, AWAITING_APPROVAL, CANCELLED, EXPIRED, PLANNING}),  # AWAITING_APPROVAL = content changed;
+                                                                                        # PLANNING = revision (approval revoked)
     EXECUTING: frozenset({VERIFYING, COMPLETED, FAILED, CANCELLED}),
     VERIFYING: frozenset({COMPLETED, FAILED, EXECUTING}),                       # EXECUTING = remediation
     COMPLETED: frozenset(),
     REJECTED: frozenset(), FAILED: frozenset(), CANCELLED: frozenset(), EXPIRED: frozenset(),
 }
 REOPENABLE = frozenset({REJECTED, FAILED, CANCELLED, EXPIRED})     # -> CREATED, only through reopen()
+
+# Engineering tasks (Phase 3; marked by their `engineering.request` artifact) move forward ONLY through the engineering
+# workflow's own operations: the plan-bound approval cannot be bypassed by the generic approve/start routes. Stopping
+# (reject / fail / cancel / expire) stays available everywhere.
+ENGINEERING_REQUEST_KIND = "engineering.request"
+ENGINEERING_OPERATIONS = frozenset({"analysis_started", "analysis_failed", "plan_ready", "plan_approved",
+                                    "plan_changes_requested"})
+_ENGINEERING_GUARDED = frozenset({ANALYZING, PLANNING, AWAITING_APPROVAL, APPROVED, EXECUTING, VERIFYING, COMPLETED})
 
 STATUS_FOR: dict[str, str] = {
     CREATED: "pending", ANALYZING: "pending", PLANNING: "pending", AWAITING_APPROVAL: "pending",
@@ -129,6 +138,9 @@ def _apply(db: Session, task: Task, to_state: str, *, actor_user_id, actor_kind,
         if from_state in REOPENABLE and to_state == CREATED:
             raise ProblemError(409, "task_reopen_required", f"Task is {from_state}; use the explicit reopen operation")
         raise ProblemError(409, "invalid_task_transition", f"Task cannot move from {from_state} to {to_state}")
+    if to_state in _ENGINEERING_GUARDED and operation not in ENGINEERING_OPERATIONS and is_engineering_task(db, task):
+        raise ProblemError(409, "engineering_task_governed",
+                           "This engineering task advances only through its plan approval workflow")
     to_status = derive_status(to_state)
     db.flush()                                   # pending content edits are written first; the guard sees no state change
     now = now_utc()
@@ -151,6 +163,12 @@ def _apply(db: Session, task: Task, to_state: str, *, actor_user_id, actor_kind,
                        {**payload, **(details or {})})
     enqueue_outbox_event(db, task.company_id, f"aurora.task.{operation}.v1", "task", task.id, payload)
     return ev
+
+
+def is_engineering_task(db: Session, task: Task) -> bool:
+    return db.execute(select(ExecutionArtifact.id).where(
+        ExecutionArtifact.organization_id == task.company_id, ExecutionArtifact.task_id == task.id,
+        ExecutionArtifact.kind == ENGINEERING_REQUEST_KIND).limit(1)).first() is not None
 
 
 def transition(db: Session, task: Task, to_state: str, *, actor_user_id: int | None, actor_kind: str = "user",
@@ -199,30 +217,60 @@ def record_created(db: Session, task: Task, *, actor_user_id: int | None, actor_
     return ev
 
 
+def record_event(db: Session, task: Task, *, operation: str, actor_user_id: int | None, actor_kind: str = "user",
+                 details: dict | None = None, reason: str = "", correlation_id: str = "") -> TaskEvent:
+    """Append a journey event that does NOT change the state (from_state = to_state = current): audit `task.<operation>`
+    and outbox `aurora.task.<operation>.v1` in the caller's transaction (Phase 3: analysis_started, plan_proposed, ...)."""
+    if actor_kind not in ("user", "system", "agent"):
+        raise ValueError(f"unknown actor_kind {actor_kind!r}")
+    if not _OPERATION.match(operation or ""):
+        raise ValueError(f"invalid operation {operation!r}")
+    db.flush()
+    state, status = task.journey_state, task.status
+    ev = _append_event(db, task, operation=operation, from_state=state, to_state=state, from_status=status,
+                       to_status=status, actor_user_id=actor_user_id, actor_kind=actor_kind, reason=reason,
+                       details=details, correlation_id=correlation_id)
+    payload = {"task_id": task.id, "organization_id": task.company_id, "operation": operation, "seq": ev.seq,
+               "from_state": state, "to_state": state, "actor_kind": actor_kind, "actor_user_id": actor_user_id,
+               "reason": reason or ""}
+    append_audit_event(db, task.company_id, actor_user_id, f"task.{operation}", "task", task.id,
+                       {**payload, **(details or {})})
+    enqueue_outbox_event(db, task.company_id, f"aurora.task.{operation}.v1", "task", task.id, payload)
+    return ev
+
+
 def list_events(db: Session, organization_id: int, task_id: int) -> list[TaskEvent]:
     return list(db.execute(select(TaskEvent).where(TaskEvent.organization_id == organization_id,
                                                    TaskEvent.task_id == task_id).order_by(TaskEvent.seq)).scalars())
 
 
 # --- plans (no producer until Phase 3) ---------------------------------------------------------------------------
+_STEP_COLUMNS = frozenset({"title", "description", "role", "depends_on"})
+
+
 def save_plan(db: Session, task: Task, steps: list[dict], source: str, *, created_by: int | None = None,
               summary: str = "", status: str = "proposed", model_ref: str | None = None,
-              prompt_ref: str | None = None) -> TaskPlan:
+              prompt_ref: str | None = None, details: dict | None = None,
+              content_digest: str | None = None) -> TaskPlan:
     """Append a new plan version (1, 2, ...) with its ordered steps. Each step: {title, description?, role?, depends_on?}.
-    No commit."""
+    Phase 3: `details` (the full plan document) is stored in task_plans.details and the keys of each step beyond the
+    columns in task_steps.details; `content_digest` (the plan digest) replaces the legacy digest formula. No commit."""
     if not steps:
         raise ValueError("a plan needs at least one step")
     version = (db.execute(select(func.max(TaskPlan.version)).where(TaskPlan.task_id == task.id)).scalar() or 0) + 1
-    digest = hashlib.sha256(_dumps({"summary": summary, "steps": steps}).encode()).hexdigest()
+    digest = content_digest or hashlib.sha256(_dumps({"summary": summary, "steps": steps}).encode()).hexdigest()
     plan = TaskPlan(organization_id=task.company_id, task_id=task.id, version=version, source=source, status=status,
                     summary=summary, model_ref=model_ref, prompt_ref=prompt_ref, content_digest=digest,
-                    created_by=created_by, created_at=now_utc())
+                    created_by=created_by, created_at=now_utc(),
+                    details=_dumps(details) if details is not None else "{}")
     db.add(plan)
     db.flush()
     for pos, s in enumerate(steps, start=1):
+        extra = {k: v for k, v in s.items() if k not in _STEP_COLUMNS} if details is not None else {}
         db.add(TaskStep(organization_id=task.company_id, plan_id=plan.id, task_id=task.id, position=pos,
                         title=str(s["title"])[:300], description=str(s.get("description", "")),
-                        role=str(s.get("role", ""))[:60], depends_on=_dumps(list(s.get("depends_on", [])))))
+                        role=str(s.get("role", ""))[:60], depends_on=_dumps(list(s.get("depends_on", []))),
+                        details=_dumps(extra)))
     db.flush()
     return plan
 

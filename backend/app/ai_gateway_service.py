@@ -52,11 +52,13 @@ from app.problem import get_correlation_id
 log = logging.getLogger("ai_business_os.ai_gateway")
 
 PROVIDER_SECRET_PATH = "ai/providers/{provider}/api_key"
-EXTERNAL_PURPOSES = ("planning", "task_output", "software_codegen", "software_repair")
+EXTERNAL_PURPOSES = ("planning", "task_output", "software_codegen", "software_repair", "engineering_analysis")
 # software_repair is registered (so a tenant policy can name it) but is not an active capability in Phase 2.
 PURPOSES: Mapping[str, PurposeSpec] = {
     **DEFAULT_PURPOSES,
     "software_repair": PurposeSpec(frozenset({CAP_TEXT, CAP_STRUCTURED}), 6144),
+    # Phase 3 Engineering Intelligence: task-scoped, structured output; a tenant policy must name it explicitly (deny by default)
+    "engineering_analysis": PurposeSpec(frozenset({CAP_TEXT, CAP_STRUCTURED}), 4096, task_scoped=True),
 }
 EXTERNAL_CEILINGS = ("PUBLIC", "INTERNAL", "CONFIDENTIAL")        # RESTRICTED is never externally allowed
 

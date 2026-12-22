@@ -630,7 +630,7 @@ def purge_expired_idempotency(db: Session, older_than_days: int = 7) -> int:
 
 # --- approval consumption ---------------------------------------------------------
 # operations consumed only by their dedicated endpoint (the generic /approvals/{id}/consume refuses them, I3B-2)
-RESERVED_OPERATION_PREFIXES = ("agent.result.",)
+RESERVED_OPERATION_PREFIXES = ("agent.result.", "engineering.")
 BINDING_FIELDS = ("operation", "target_type", "target_id", "artifact_digest", "policy_version")
 DEFAULT_APPROVAL_TTL = timedelta(hours=24)
 
@@ -845,7 +845,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         # legacy audit stream (migration 0043, Phase 1)
                         "audit_logs",
                         # AI gateway (migration 0044, Phase 2)
-                        "ai_tenant_policies", "ai_usage_records", "ai_budget_counters")
+                        "ai_tenant_policies", "ai_usage_records", "ai_budget_counters",
+                        # engineering intelligence (migration 0045, Phase 3)
+                        "engineering_repositories")
 
 
 def is_strict_environment(environment: str | None) -> bool:
