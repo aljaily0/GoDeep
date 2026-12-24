@@ -10,9 +10,11 @@ export class ApiProblemError extends Error {
   readonly code?: string;
   readonly correlationId?: string;
   readonly errors?: ProblemBody["errors"];
+  /** Optional RFC 9457 extension member: stable denial reason codes (e.g. egress firewall). Never request text. */
+  readonly reasons?: string[];
   readonly isProblemJson: boolean;
   constructor(status: number, p: { title?: string; detail?: string; code?: string; correlationId?: string;
-    errors?: ProblemBody["errors"]; isProblemJson?: boolean }) {
+    errors?: ProblemBody["errors"]; reasons?: string[]; isProblemJson?: boolean }) {
     super(p.detail || p.title || `HTTP ${status}`);
     this.name = "ApiProblemError";
     this.status = status;
@@ -21,6 +23,7 @@ export class ApiProblemError extends Error {
     this.code = p.code;
     this.correlationId = p.correlationId;
     this.errors = p.errors;
+    this.reasons = p.reasons;
     this.isProblemJson = !!p.isProblemJson;
   }
 }
@@ -68,14 +71,15 @@ async function toProblem(res: Response): Promise<ApiProblemError> {
   const headerCid = res.headers.get("X-Correlation-ID") || undefined;
   let body: unknown = null;
   try { body = await res.json(); } catch { /* non-JSON error body */ }
-  const b = (body && typeof body === "object" ? body : {}) as ProblemBody & { detail?: unknown };
+  const b = (body && typeof body === "object" ? body : {}) as ProblemBody & { detail?: unknown; reasons?: unknown };
+  const reasons = Array.isArray(b.reasons) ? b.reasons.filter((r): r is string => typeof r === "string") : undefined;
   const ct = res.headers.get("content-type") || "";
   const isProblem = ct.includes("problem+json") || typeof b.title === "string";
   // Legacy {"detail": ...} bodies may carry a string or a list (FastAPI validation) - flatten defensively.
   const detail = typeof b.detail === "string" ? b.detail
     : Array.isArray(b.detail) ? JSON.stringify(b.detail) : undefined;
   return new ApiProblemError(res.status, {
-    title: b.title, detail, code: b.code, correlationId: b.correlation_id || headerCid, errors: b.errors,
+    title: b.title, detail, code: b.code, correlationId: b.correlation_id || headerCid, errors: b.errors, reasons,
     isProblemJson: isProblem,
   });
 }

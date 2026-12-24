@@ -22,7 +22,8 @@ from app import ai_gateway_service as svc
 from app import software_codegen
 from app.config import settings
 from app.kernel_stores import PgKillSwitchStore
-from app.models import AIBudgetCounter, AITenantPolicy, AIUsageRecord, EnterpriseAuditEvent, Task, TaskComment, TaskEvent
+from datetime import datetime, timezone
+from app.models import AIModelApproval, AIBudgetCounter, AITenantPolicy, AIUsageRecord, EnterpriseAuditEvent, Task, TaskComment, TaskEvent
 from tests.test_enterprise_core import env  # noqa: F401  (fixture used by sw)
 from tests.test_legacy_software_rls_increment7 import sw  # noqa: F401  (fixture)
 from tests.test_legacy_tasks_rls_increment8 import C, mk_approved, mk_task
@@ -46,7 +47,7 @@ class FakeProvider:
         self.fail = None
         self.text = None
         self.desc = ModelDescriptor(
-            "openai", "fake-model", "2026-01", "external", frozenset({"text", "structured_output", "streaming"}),
+            "openai", "fake-model", "2026-01", "local", frozenset({"text", "structured_output", "streaming"}),
             128000, 8192, {"retention": "30d", "training_use": "no"}, Pricing("USD", 1.0, 2.0))
 
     def describe(self):
@@ -94,12 +95,39 @@ class GX(SimpleNamespace):
 def gx(sw, monkeypatch, caplog):  # noqa: F811
     client, ids, h, Session = sw
     fake = FakeProvider()
+    # Every purpose except public_knowledge is LOCAL-ONLY (owner directive): the fake is a LOCAL model (the provider id stays
+    # "openai" so the existing assertions keep their meaning) and, like any model, must be approved per organization.
+    db = Session()
+    for org in ids.values():
+        db.add(AIModelApproval(organization_id=org, provider_id="openai", model_id="fake-model", status="approved",
+                               decided_at=datetime.now(timezone.utc), note="test"))
+    db.commit()
+    db.close()
+    svc.get_health_registry().reset("openai")          # process-wide breaker state must not leak between tests
     store = InMemorySecretStore({"ai/providers/openai/api_key": KEY}, {"service:ai-gateway": ("ai/providers/",)})
     monkeypatch.setattr(svc, "build_providers", lambda config=settings: {"openai": fake})
     monkeypatch.setattr(svc, "build_secret_store", lambda config=settings: store)
     monkeypatch.setattr(settings, "allow_legacy_agent_run", True)
     caplog.set_level(logging.DEBUG)
-    return GX(client=client, ids=ids, h=h, Session=Session, fake=fake, store=store, caplog=caplog)
+    yield GX(client=client, ids=ids, h=h, Session=Session, fake=fake, store=store, caplog=caplog)
+    svc.get_health_registry().reset("openai")
+
+
+def revoke_approvals(g):
+    """Model activation is per organization: with no approval row the (local) model is never routed."""
+    db = g.Session()
+    db.query(AIModelApproval).delete()
+    db.commit()
+    db.close()
+
+
+def grant_approvals(g):
+    db = g.Session()
+    for org in g.ids.values():
+        db.add(AIModelApproval(organization_id=org, provider_id="openai", model_id="fake-model", status="approved",
+                               decided_at=datetime.now(timezone.utc), note="test"))
+    db.commit()
+    db.close()
 
 
 def allow(g, org=None, who="owner_a", **over):
@@ -198,8 +226,9 @@ def test_default_posture_key_in_env_but_nothing_configured(sw, monkeypatch, capl
     no_secret_anywhere(SimpleNamespace(caplog=caplog, Session=Session), r.text)
 
 
-def test_provider_registered_but_no_tenant_policy_denies_before_any_adapter_call(gx):
+def test_provider_registered_but_model_not_approved_denies_before_any_adapter_call(gx):
     a = gx.ids["a"]
+    revoke_approvals(gx)            # a configured model is never active without an approval (the old "no tenant policy" case)
     t = mk_approved(gx.client, a, gx.h["owner_a"], gx.h["admin_a"], "Task")
     r = gx.client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [t]}, headers=gx.h["operator_a"])
     assert r.status_code == 403 and r.json()["detail"]["code"] == "ai_not_authorized"
@@ -238,7 +267,7 @@ def test_make_plan_and_execute_bulk_succeed_through_the_gateway_with_provenance(
     rows = {x.request_id: x for x in usage_rows(gx.Session, a)}
     out = rows[res["ai_request_id"]]
     assert (out.purpose, out.decision, out.outcome, out.provider, out.model, out.location) == \
-        ("task_output", "allowed", "success", "openai", "fake-model", "external")
+        ("task_output", "allowed", "success", "openai", "fake-model", "local")
     assert (out.input_tokens, out.output_tokens, out.total_tokens, out.usage_source) == (100, 50, 150, "provider")
     assert out.task_id == t and out.cost_estimated == pytest.approx(100 * 1.0 / 1e6 + 50 * 2.0 / 1e6)
     assert out.classification_declared == "INTERNAL" and out.classification_effective == "INTERNAL" and out.attempts == 1
@@ -255,8 +284,8 @@ def test_make_plan_and_execute_bulk_succeed_through_the_gateway_with_provenance(
     month = next(k[2] for k in c if k[0] == "tenant")
     assert c[("tenant", "", month)][0] == 0 and c[("tenant", "", month)][1] == 3 * 150
     assert c[("task", f"task:{t}", "")][1] == 150 and c[("task", f"task:{t}", "")][0] == 0
-    # the key reached the adapter (it needs it) but is nowhere in responses, logs, evidence or comments
-    assert set(gx.fake.keys_seen) == {KEY}
+    # no key is needed for local inference and none is anywhere in responses, logs, evidence or comments
+    assert set(gx.fake.keys_seen) == {None}      # a local model is never handed a key
     no_secret_anywhere(gx, r.text)
 
 
@@ -265,9 +294,10 @@ def test_agent_legacy_run_uses_the_gateway_and_stays_local_when_denied(gx):
     from tests.test_legacy_tasks_rls_increment8 import mk_agent
     agent = mk_agent(gx.Session, a, ["plan.generate", "task.create"])
     url = f"{C.format(c=a)}/agents/{agent}/run"
+    revoke_approvals(gx)
     r = gx.client.post(url, json={"goal": "run goal"}, headers=gx.h["owner_a"])
     assert r.status_code == 200 and r.json()["source"] == "local_fallback" and gx.fake.calls == []
-    allow(gx)
+    grant_approvals(gx)
     r = gx.client.post(url, json={"goal": "run goal"}, headers=gx.h["owner_a"])
     assert r.status_code == 200 and r.json()["source"] == "openai" and len(r.json()["created_tasks"]) == 2
     assert [x.purpose for x in usage_rows(gx.Session, a)] == ["planning", "planning"]
@@ -275,31 +305,20 @@ def test_agent_legacy_run_uses_the_gateway_and_stays_local_when_denied(gx):
 
 # ================================================================================================ classification / PII
 def test_confidential_and_restricted_data_is_never_sent_externally(gx):
+    """Kernel rule (owner directive): task_output/planning/codegen are LOCAL-ONLY, so even a fully permissive tenant policy can
+    never send PII, confidential or secret-like task text to an EXTERNAL model: with only an external model registered the
+    request is refused with the stable 503 local_inference_unavailable and nothing reaches the adapter."""
     a = gx.ids["a"]
     assert has_secret_like([f"aws key {SECRET_TEXT} and -----BEGIN RSA PRIVATE KEY-----"])
-    allow(gx, max_external_classification="INTERNAL")
-    pii = mk_approved(gx.client, a, gx.h["owner_a"], gx.h["admin_a"], "Email the client", description="reach jane.doe@example.com today")
-    r = gx.client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [pii]}, headers=gx.h["operator_a"])
-    assert r.status_code == 403 and r.json()["detail"]["code"] == "ai_not_authorized"        # PII => CONFIDENTIAL > INTERNAL ceiling
-    assert gx.fake.calls == [] and task_state(gx.Session, pii)[2] == 0
-    rows = [x for x in usage_rows(gx.Session, a) if x.purpose == "task_output"]
-    assert any(x.classification_declared == "INTERNAL" and x.classification_effective == "CONFIDENTIAL" for x in rows)
-    # ceiling CONFIDENTIAL: allowed, but PII is redacted in what the provider receives; classification is not lowered
+    gx.fake.desc = ModelDescriptor("openai", "fake-model", "2026-01", "external", gx.fake.desc.capabilities, 128000, 8192,
+                                   {"retention": "30d", "training_use": "no"}, Pricing("USD", 1.0, 2.0))
     allow(gx, max_external_classification="CONFIDENTIAL")
-    r = gx.client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [pii]}, headers=gx.h["operator_a"])
-    assert r.status_code == 200 and r.json()["succeeded"] == 1, r.text
-    sent = " ".join(m.content for m in gx.fake.calls[-1].messages)
-    assert "jane.doe@example.com" not in sent and "[REDACTED:" in sent
-    ok = [x for x in usage_rows(gx.Session, a) if x.outcome == "success"][-1]
-    assert ok.classification_effective == "CONFIDENTIAL"
-    redactions = [e[1]["redactions"] for e in chain(gx.Session, a, "ai.request.allowed")][-1]
-    assert sum(redactions.values()) >= 1
-    # a secret-like value => RESTRICTED => never external, whatever the ceiling
+    pii = mk_approved(gx.client, a, gx.h["owner_a"], gx.h["admin_a"], "Email the client", description="reach jane.doe@example.com today")
     sec = mk_approved(gx.client, a, gx.h["owner_a"], gx.h["admin_a"], "Deploy", description=f"aws key {SECRET_TEXT} and -----BEGIN RSA PRIVATE KEY-----")
-    n = len(gx.fake.calls)
-    r = gx.client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [sec]}, headers=gx.h["operator_a"])
-    assert r.status_code == 403 and len(gx.fake.calls) == n and task_state(gx.Session, sec)[2] == 0
-    assert any(x.classification_effective == "RESTRICTED" and x.decision == "denied" for x in usage_rows(gx.Session, a))
+    for t in (pii, sec):
+        r = gx.client.post(f"{C.format(c=a)}/tasks/execute-bulk", json={"task_ids": [t]}, headers=gx.h["operator_a"])
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "local_inference_unavailable", r.text
+        assert gx.fake.calls == [] and task_state(gx.Session, t)[2] == 0
     assert SECRET_TEXT not in repr([(x.error_category, x.principal) for x in usage_rows(gx.Session, a)])
     assert all(SECRET_TEXT not in json.dumps(d) for _, d in chain(gx.Session, a))
 
@@ -384,7 +403,7 @@ def test_tenant_budget_and_cost_unverifiable(gx):
     r = gx.client.post(f"{C.format(c=a)}/ai-ceo/plans/preview", json={"goal": "goal text"}, headers=gx.h["operator_a"])
     assert r.json()["fallback_reason"] == "budget_exceeded" and gx.fake.calls == []     # reservation (~2k) > limit
     allow(gx, budgets={"tenant_monthly_cost": 5.0})
-    gx.fake.desc = ModelDescriptor("openai", "fake-model", None, "external", gx.fake.desc.capabilities, 128000, 8192,
+    gx.fake.desc = ModelDescriptor("openai", "fake-model", None, "local", gx.fake.desc.capabilities, 128000, 8192,
                                    {"training_use": "no"}, Pricing("USD", None, None))      # unknown pricing
     r = gx.client.post(f"{C.format(c=a)}/ai-ceo/plans/preview", json={"goal": "goal text"}, headers=gx.h["operator_a"])
     assert r.json()["fallback_reason"] == "cost_unverifiable" and gx.fake.calls == []
@@ -465,24 +484,25 @@ def test_codegen_through_the_gateway_with_policy_and_pii_redaction(gx):
     project = SimpleNamespace(name="Demo", objective="Build a thing for bob@example.com", company_id=a)
     task = SimpleNamespace(id=9, title="Implement helper", role="backend", priority="medium", description="Add helper")
     db = gx.Session()
+    revoke_approvals(gx)
     gw = svc.build_gateway(db)
     source, tests, mode = software_codegen.generate_source(project, task, gateway=gw)
-    assert mode == "deterministic_scaffold_ai_not_authorized" and gx.fake.calls == []        # no policy yet
-    allow(gx, max_external_classification="CONFIDENTIAL")
+    assert mode == "deterministic_scaffold_ai_not_authorized" and gx.fake.calls == []        # model not approved yet
+    grant_approvals(gx)
     source, tests, mode, prov = software_codegen.generate_source_ex(project, task, gateway=svc.build_gateway(db))
     db.close()
     assert mode == "model_generated_static_syntax_validated" and source == "VALUE = 1\n"
     assert prov["provider"] == "openai" and prov["usage"]["input_tokens"] == 100 and prov["request_id"]
     sent = " ".join(m.content for m in gx.fake.calls[-1].messages)
-    assert "bob@example.com" not in sent and "[REDACTED:" in sent
+    assert "bob@example.com" in sent and "[REDACTED:" not in sent       # local inference: no external redaction needed
     rows = [x for x in usage_rows(gx.Session, a) if x.purpose == "software_codegen"]
     assert [(x.principal, x.outcome) for x in rows] == [("service:software-worker", "denied"), ("service:software-worker", "success")]
     assert rows[1].classification_effective == "CONFIDENTIAL"
 
 
-def test_repair_purpose_is_registered_but_not_allowed_by_default(gx, tmp_path):
+def test_repair_purpose_needs_an_approved_local_model(gx, tmp_path):
     a = gx.ids["a"]
-    allow(gx)                                                                    # software_repair not listed
+    revoke_approvals(gx)                                                         # configured but not approved: not routed
     root = tmp_path / "w"
     (root / "generated" / "src").mkdir(parents=True)
     (root / "generated" / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -490,7 +510,7 @@ def test_repair_purpose_is_registered_but_not_allowed_by_default(gx, tmp_path):
     db = gx.Session()
     cb = repair.create_openai_repair_provider(gateway=svc.build_gateway(db), tenant_id=a)
     assert cb({"status": "failed"}, 1, root) is None and gx.fake.calls == []
-    allow(gx, allowed_purposes=["software_repair"])
+    grant_approvals(gx)
     gx.fake.text = json.dumps({"changes": [{"path": "generated/src/app.py", "content": "VALUE = 2\n"}]})
     cb = repair.create_openai_repair_provider(gateway=svc.build_gateway(db), tenant_id=a)
     assert cb({"status": "failed"}, 1, root) == {"changes": [{"path": "generated/src/app.py", "content": "VALUE = 2\n"}]}
@@ -562,10 +582,10 @@ def test_usage_and_providers_api_expose_metadata_only(gx):
     assert gx.client.get(USE.format(a), headers=gx.h["viewer_a"]).status_code == 403
 
 
-def test_secret_store_failure_means_not_configured_never_a_silent_fallback(gx, monkeypatch):
+def test_local_model_needs_no_secret_even_when_the_secret_store_is_empty(gx, monkeypatch):
     a = gx.ids["a"]
     allow(gx)
     monkeypatch.setattr(svc, "build_secret_store", lambda config=settings: InMemorySecretStore({}, {}))
     r = gx.client.post(f"{C.format(c=a)}/ai-ceo/plans/preview", json={"goal": "goal text"}, headers=gx.h["operator_a"])
-    assert r.json()["source"] == "local_fallback" and r.json()["fallback_reason"] == "provider_not_configured"
-    assert gx.fake.calls == []
+    # a LOCAL model needs no secret at all: the (empty) secret store is never consulted for it
+    assert r.json()["source"] == "openai" and gx.fake.keys_seen == [None]

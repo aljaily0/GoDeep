@@ -1,13 +1,13 @@
 """Shared fixtures for the Engineering Intelligence tests (Phase 3). ALL tests using these helpers are MOCKED-AI tests:
 the model is an in-process fake behind the real AI Gateway; no network, no key. Real-provider acceptance lives in
 aurora/tests/test_engineering_live.py (skipped without AURORA_IT_OPENAI=1 + key file)."""
+import dataclasses
 import hashlib
 import json
 import os
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy.orm import close_all_sessions
 
 from aurora.ai_gateway.contracts import ProviderResult
 from aurora.platform_registry import ManifestRegistry
@@ -69,6 +69,8 @@ class EngProvider(FakeProvider):
 
     def __init__(self):
         super().__init__()
+        # engineering purposes are LOCAL-ONLY (owner directive): the fake is a local model; ExternalEngProvider keeps it external
+        self.desc = dataclasses.replace(self.desc, location="local")
         self.interp = interp_doc()
         self.plan = plan_doc()
         self.raise_on = None          # callable(call_index, schema_kind) -> exception | None
@@ -124,6 +126,15 @@ def eng(sw, monkeypatch, tmp_path, caplog):  # noqa: F811
     root = tmp_path / "roots"
     repo_dir = make_repo(root)
     fake = EngProvider()
+    from datetime import datetime, timezone
+    from app.models import AIModelApproval
+    db0 = Session()                      # a model is only routed once approved for the organization (AI governance)
+    for org in ids.values():
+        db0.add(AIModelApproval(organization_id=org, provider_id="openai", model_id="fake-model", status="approved",
+                                decided_at=datetime.now(timezone.utc), note="test"))
+    db0.commit()
+    db0.close()
+    svc.get_health_registry().reset("openai")
     store = InMemorySecretStore({"ai/providers/openai/api_key": KEY}, {"service:ai-gateway": ("ai/providers/",)})
     monkeypatch.setattr(svc, "build_providers", lambda config=settings: {"openai": fake})
     monkeypatch.setattr(svc, "build_secret_store", lambda config=settings: store)
@@ -134,14 +145,23 @@ def eng(sw, monkeypatch, tmp_path, caplog):  # noqa: F811
     kernel = AgentKernel(manifests, [])
     app.dependency_overrides[get_agent_kernel] = lambda: kernel
     engineering_api.reset_rate_limits()
-    g = EX(client=client, ids=ids, h=h, Session=Session, fake=fake, kernel=kernel, root=root, repo_dir=repo_dir,
+    opened = []
+
+    def tracked_session(*a, **kw):
+        s = Session(*a, **kw)
+        opened.append(s)
+        return s
+
+    g = EX(client=client, ids=ids, h=h, Session=tracked_session, fake=fake, kernel=kernel, root=root, repo_dir=repo_dir,
            tmp=tmp_path, caplog=caplog, manifests=manifests)
     allow(g, purposes=None) if False else None
     yield g
     app.dependency_overrides.pop(get_agent_kernel, None)
-    # tests read rows through ad-hoc g.Session() sessions: close them all before the env fixture TRUNCATEs
-    # (on PostgreSQL an open read transaction would block the TRUNCATE forever)
-    close_all_sessions()
+    # tests read rows through ad-hoc g.Session() sessions: close exactly those before the env fixture TRUNCATEs
+    # (on PostgreSQL an open read transaction would block the TRUNCATE forever). Not close_all_sessions(): that
+    # also closes sessions of app startup threads mid-connect and raises IllegalStateChangeError.
+    for s in opened:
+        s.close()
 
 
 def allow_engineering(g, **over):

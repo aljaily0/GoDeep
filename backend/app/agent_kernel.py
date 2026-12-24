@@ -483,6 +483,13 @@ def engineering_agent_enabled() -> bool:
     return settings.aurora_engineering_agent.strip() == "1"
 
 
+def engineering_executor_enabled() -> bool:
+    """AURORA_ENGINEERING_EXECUTOR=1 (Phase 4+5). The code generation agent manifest is registered only then, so the AI
+    gateway denies `engineering_codegen` (`agent_not_active`) and the API refuses executions (fail closed)."""
+    from app.config import settings
+    return settings.aurora_engineering_executor.strip() == "1"
+
+
 def bootstrap_catalog(manifests: ManifestRegistry, path: str) -> None:
     """Idempotent catalog load for a persistent registry: register what is missing and advance only manifests that
     are still before ACTIVE. ACTIVE/SUSPENDED/DEPRECATED records are never touched (an operator's suspension or
@@ -523,6 +530,9 @@ def build_default_kernel() -> AgentKernel:
     if engineering_agent_enabled():     # Phase 3: opt-in, flag-gated; same two-principal registration/approval
         from aurora.engineering.agent import build_manifest
         _bootstrap_manifests(manifests, [build_manifest()])
+    if engineering_executor_enabled():  # Phase 4+5: opt-in, flag-gated code generation agent (same registration path)
+        from app.engineering_execution_service import build_codegen_manifest
+        _bootstrap_manifests(manifests, [build_codegen_manifest()])
     return AgentKernel(manifests, build_default_agents(), stores=stores)
 
 

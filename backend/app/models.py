@@ -531,7 +531,7 @@ class KernelAgentExecution(Base):
     task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="RESTRICT"), nullable=False)
     agent_id: Mapped[str] = mapped_column(String(100), nullable=False)
     agent_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
-    status: Mapped[str] = mapped_column(String(20), nullable=False)  # running|succeeded|failed|blocked
+    status: Mapped[str] = mapped_column(String(20), nullable=False)  # running|succeeded|failed|blocked|cancelled (no DB constraint)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     output_refs: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     result_digest: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -816,6 +816,129 @@ class EngineeringRepository(Base):
     relative_path: Mapped[str] = mapped_column(String(500), nullable=False)
     classification: Mapped[str] = mapped_column(String(20), default="internal", server_default="internal", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", server_default="active", nullable=False)
+    # Phase 4+5 (migration 0046): server-side execution profile id; NULL = governed execution is refused for this repository
+    execution_profile: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+# --- AI Governance persistence (migration 0047; see docs/01-architecture/ai-architecture/AI_GOVERNANCE_API.md) --------------------------------------
+class AIModelApproval(Base):
+    """Per-organization activation of a configured model. No row = not approved (a newly configured model is never active)."""
+    __tablename__ = "ai_model_approvals"
+    __table_args__ = (UniqueConstraint("organization_id", "provider_id", "model_id", name="uq_ai_model_approvals_org_model"),
+                      CheckConstraint("status IN ('approved','disabled')", name="ck_ai_model_approvals_status"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    capabilities_verified: Mapped[str | None] = mapped_column(Text, nullable=True)      # JSON
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    note: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+
+
+class AIEgressPolicy(Base):
+    """Per-organization Egress Firewall + public retrieval policy. No row = disabled (default deny)."""
+    __tablename__ = "ai_egress_policies"
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    allowed_categories: Mapped[str] = mapped_column(Text, nullable=False, default="[]")      # JSON lists below
+    max_query_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=200, server_default="200")
+    allowed_providers: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    allowed_url_hosts: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    private_terms: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    retrieval_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    retrieval_sources: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIEgressAudit(Base):
+    """Append-only egress / retrieval evidence. NEVER stores the private original request: only the normalized public query
+    (when allowed), its sha256 and length, decision and detector names."""
+    __tablename__ = "ai_egress_audit"
+    __table_args__ = (Index("ix_ai_egress_audit_org_created", "organization_id", "created_at"),
+                      CheckConstraint("kind IN ('query','retrieval')", name="ck_ai_egress_audit_kind"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision: Mapped[str] = mapped_column(String(30), nullable=False)
+    category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    normalized_query: Mapped[str | None] = mapped_column(Text, nullable=True)
+    query_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    query_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reasons: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    detections: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    provider: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    final_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    license: Mapped[str | None] = mapped_column(Text, nullable=True)                           # JSON
+    policy_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+# --- AI provider controls + public-query confirmations (migration 0048) -------------------------------------------------------------------------
+class AIProviderTenantControl(Base):
+    """Per-organization provider switch (tenant scope ONLY; never affects another tenant and never overrides a global disable)."""
+    __tablename__ = "ai_provider_tenant_controls"
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(60), primary_key=True)
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    reason: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIProviderGlobalControl(Base):
+    """Platform-wide provider switch. PLATFORM-WIDE (no tenant column, no RLS); written only by the Platform Operator route."""
+    __tablename__ = "ai_provider_global_controls"
+    provider_id: Mapped[str] = mapped_column(String(60), primary_key=True)
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    reason: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIPlatformProviderEvent(Base):
+    """Append-only evidence of every platform-scope provider control attempt (a platform action has no tenant audit chain)."""
+    __tablename__ = "ai_platform_provider_events"
+    __table_args__ = (CheckConstraint("outcome IN ('applied','denied')", name="ck_ai_platform_provider_events_outcome"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    scope: Mapped[str] = mapped_column(String(10), nullable=False, default="platform")
+    outcome: Mapped[str] = mapped_column(String(10), nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    previous_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    new_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    correlation_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class AIPublicQueryConfirmation(Base):
+    """Single-use, short-lived, server-side binding of ONE explicit user confirmation to the exact normalized public query,
+    its destination (provider + model), the tenant and the user. Holds only the already firewall-approved public query."""
+    __tablename__ = "ai_public_query_confirmations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    query_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    normalized_query: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    provider_id: Mapped[str] = mapped_column(String(60), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(60), nullable=True)

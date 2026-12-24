@@ -46,7 +46,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     APPROVED: frozenset({EXECUTING, AWAITING_APPROVAL, CANCELLED, EXPIRED, PLANNING}),  # AWAITING_APPROVAL = content changed;
                                                                                         # PLANNING = revision (approval revoked)
     EXECUTING: frozenset({VERIFYING, COMPLETED, FAILED, CANCELLED}),
-    VERIFYING: frozenset({COMPLETED, FAILED, EXECUTING}),                       # EXECUTING = remediation
+    VERIFYING: frozenset({COMPLETED, FAILED, EXECUTING, REJECTED, CANCELLED}),  # EXECUTING = remediation; REJECTED/CANCELLED (Phase 4+5)
     COMPLETED: frozenset(),
     REJECTED: frozenset(), FAILED: frozenset(), CANCELLED: frozenset(), EXPIRED: frozenset(),
 }
@@ -57,7 +57,10 @@ REOPENABLE = frozenset({REJECTED, FAILED, CANCELLED, EXPIRED})     # -> CREATED,
 # (reject / fail / cancel / expire) stays available everywhere.
 ENGINEERING_REQUEST_KIND = "engineering.request"
 ENGINEERING_OPERATIONS = frozenset({"analysis_started", "analysis_failed", "plan_ready", "plan_approved",
-                                    "plan_changes_requested"})
+                                    "plan_changes_requested",
+                                    # Phase 4+5 governed execution (docs/01-architecture/ai-architecture/ENGINEERING_EXECUTION.md)
+                                    "execution_started", "verification_started", "execution_failed",
+                                    "execution_cancelled", "result_accepted", "result_rejected"})
 _ENGINEERING_GUARDED = frozenset({ANALYZING, PLANNING, AWAITING_APPROVAL, APPROVED, EXECUTING, VERIFYING, COMPLETED})
 
 STATUS_FOR: dict[str, str] = {

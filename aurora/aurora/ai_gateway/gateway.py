@@ -22,7 +22,11 @@ from .contracts import (CAP_STREAMING, CAP_STRUCTURED, CAP_TEXT, CAP_TOOLS, CAPA
                         Principal, ProviderCall, ProviderError, ProviderResult, RoutingDecision, Usage)
 from .ports import (BUDGET_KEYS, AuditDecision, AuditSink, BudgetDenied, BudgetLedger, ManifestLookup,
                     PolicyStore, Reservation, TaskResolver, TenantAIPolicy, UsageRecord, UsageSink)
-from .purposes import DEFAULT_PURPOSES, PurposeSpec
+from .egress import (CATEGORIES, EXTERNAL_PURPOSES, PUBLIC_KNOWLEDGE, PUBLIC_SYSTEM_PROMPT, EgressFirewall,
+                     sha256_text)
+from .health import ProviderHealth, ProviderHealthRegistry
+from .purposes import ABSOLUTE_MAX_TIMEOUT, DEFAULT_MAX_TIMEOUT, DEFAULT_PURPOSES, PurposeSpec
+from .response_firewall import ResponseFirewall
 from .routing import RouteInput, estimate_cost, route
 from .validation import SchemaUnsupported, check_schema, validate
 
@@ -31,7 +35,7 @@ MAX_RESPONSE_BYTES = 64 * 1024
 MAX_RETRIES = 2
 MAX_TOOL_CALLS = 16
 MAX_RETRY_DELAY = 10.0
-MAX_TIMEOUT = 300.0
+MAX_TIMEOUT = DEFAULT_MAX_TIMEOUT      # general ceiling; a purpose may raise its own up to ABSOLUTE_MAX_TIMEOUT
 FALLBACK_CATEGORIES = frozenset({ErrorCategory.UNAVAILABLE, ErrorCategory.RATE_LIMITED,
                                  ErrorCategory.NOT_CONFIGURED})
 FAILED_CODES = frozenset({"provider_error", "malformed_model_output", "response_too_large", "internal_error"})
@@ -84,6 +88,8 @@ class _Run:
         self.cached_tokens: int | None = None
         self.total_tokens: int | None = None
         self.task_scoped = False
+        self.retry_on_timeout = True
+        self.cancel: CancelToken | None = None     # caller's cooperative cancellation (infer only)
         self.cost_est: float | None = None
         self.cost_rep: float | None = None
         self.session_charged = False
@@ -93,6 +99,8 @@ class _Run:
         self.model_reported: str | None = None
         self.provider_request_id: str | None = None
         self.finish_reason: str | None = None
+        self.ext_summary: dict | None = None
+        self.egress: dict | None = None            # Egress Firewall evidence (no private text, ever)
 
 
 @dataclass
@@ -131,7 +139,11 @@ class AIGateway:
                  task_resolver: TaskResolver | None = None, clock: Callable[[], datetime] | None = None,
                  purposes: Mapping[str, PurposeSpec] | None = None,
                  secret_paths: Mapping[str, str] | None = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 egress_firewall: EgressFirewall | None = None,
+                 response_firewall: ResponseFirewall | None = None,
+                 health: ProviderHealthRegistry | None = None,
+                 model_approved: Callable[[str, str], bool] | None = None) -> None:
         self._providers = dict(providers)
         self._policy_store = policy_store
         self._kill = kill_switch
@@ -149,6 +161,14 @@ class AIGateway:
         self._purposes = dict(purposes if purposes is not None else DEFAULT_PURPOSES)
         self._secret_paths = dict(secret_paths or {})
         self._sleep = sleep
+        # External Data Egress Firewall. None => NO external dispatch is possible (fail closed).
+        self._egress = egress_firewall
+        self._resp_fw = response_firewall or ResponseFirewall()
+        self._health = health if health is not None else ProviderHealthRegistry()
+        # Model activation governance: ``model_approved(provider_id, model_id) -> bool`` supplied by the host (the
+        # backend backs it with its model registry). Default None = every configured model is approved (backward
+        # compatible); production wiring MUST supply it. A raising callable means "not approved".
+        self._model_approved = model_approved
 
     # ------------------------------------------------------------------ public API
     def describe_providers(self) -> dict[str, tuple[ModelDescriptor, ...]]:
@@ -169,8 +189,21 @@ class AIGateway:
                 out[pid] = HealthStatus(False, "health_check_failed")
         return out
 
-    def infer(self, req: AIRequest, *, session: Any = None) -> AIResult:
+    def provider_health(self) -> dict[str, ProviderHealth]:
+        """Normalised breaker/operator state (AVAILABLE, DEGRADED, RATE_LIMITED, UNAVAILABLE, DISABLED,
+        CONFIGURATION_ERROR) for every registered provider."""
+        return {pid: self._health.state(pid) for pid in sorted(self._providers)}
+
+    @property
+    def health_registry(self) -> ProviderHealthRegistry:
+        return self._health
+
+    def infer(self, req: AIRequest, *, session: Any = None, cancel: CancelToken | None = None) -> AIResult:
+        """``cancel``: optional cooperative cancellation. When set before/while the provider call runs, the dispatch stops
+        (no retry, no fallback), the adapter is asked to abandon the in-flight request and a late provider result is
+        never returned: the call raises ``GatewayDenied(provider_error, cancelled)``."""
         run = _Run(req, self._clock())
+        run.cancel = cancel
         try:
             self._prepare(run, streaming=False)
             pr, _cand = self._dispatch(run, session)
@@ -243,7 +276,21 @@ class AIGateway:
             prompt=dict(run.prompt or {}), redactions=dict(run.redactions),
             injection_flagged=bool(run.injection), routing_reasons=tuple(run.reasons),
             task_id=r.task_id, execution_id=r.execution_id, agent_id=run.agent_id, trace_id=r.trace_id,
-            at=run.at))
+            at=run.at, egress=self._egress_evidence(run, outcome, code)))
+
+    def _egress_evidence(self, run: _Run, outcome: str, code: str) -> dict | None:
+        if run.egress is not None:
+            return dict(run.egress, at=run.at.isoformat())
+        r = run.req
+        if r.purpose != PUBLIC_KNOWLEDGE:
+            return None
+        text = r.messages[0].content if isinstance(r.messages, tuple) and r.messages and isinstance(
+            r.messages[0], Message) and isinstance(r.messages[0].content, str) else ""
+        return {"decision": "not_external" if run.chosen is not None and run.chosen.location == "local"
+                else "denied_before_evaluation", "category": r.egress_category if r.egress_category in CATEGORIES else None,
+                "normalized_query": None, "query_sha256": sha256_text(text), "query_chars": len(text),
+                "reasons": [code], "detections": [], "policy_version": None, "provider":
+                run.chosen.provider_id if run.chosen else None, "host": None, "at": run.at.isoformat()}
 
     # ------------------------------------------------------------------ kill switch
     def _kill_check(self, run: _Run) -> None:
@@ -283,7 +330,7 @@ class AIGateway:
         if not isinstance(mo, int) or isinstance(mo, bool) or mo <= 0:
             raise self._deny(run, "request_invalid", "max_output_tokens")
         t = req.timeout_seconds
-        if not isinstance(t, (int, float)) or isinstance(t, bool) or not (0 < t <= MAX_TIMEOUT):
+        if not isinstance(t, (int, float)) or isinstance(t, bool) or not (0 < t <= ABSOLUTE_MAX_TIMEOUT):
             raise self._deny(run, "request_invalid", "timeout_seconds")
         if req.temperature is not None and (not isinstance(req.temperature, (int, float))
                                             or not (0 <= req.temperature <= 2)):
@@ -324,7 +371,34 @@ class AIGateway:
         if spec is None:
             raise self._deny(run, "purpose_not_registered")
         run.task_scoped = bool(getattr(spec, "task_scoped", False))
+        # per-purpose timeout ceiling (300 s unless the purpose is an approved heavy one, never above 600 s)
+        ceiling = min(float(getattr(spec, "max_timeout_seconds", MAX_TIMEOUT)), ABSOLUTE_MAX_TIMEOUT)
+        if req.timeout_seconds > ceiling:
+            raise self._deny(run, "request_invalid", "timeout_seconds")
+        run.retry_on_timeout = bool(getattr(spec, "retry_on_timeout", True))
         messages = req.messages
+        if req.purpose == PUBLIC_KNOWLEDGE:
+            # exactly ONE caller message (the canonical public query), no tools, no prompt registry text, no history;
+            # the system prompt is the gateway's own fixed one.
+            bad = None
+            if len(messages) != 1 or messages[0].role != "user":
+                bad = "single_user_message_required"
+            elif req.tools:
+                bad = "tools_not_allowed"
+            elif req.prompt_name is not None:
+                bad = "prompt_registry_not_allowed"
+            elif req.egress_category not in CATEGORIES:
+                bad = "egress_category_invalid"
+            if bad:
+                run.egress = {"decision": "denied", "category": req.egress_category if req.egress_category in CATEGORIES
+                              else None, "normalized_query": None, "query_sha256": sha256_text(
+                                  messages[0].content if messages and isinstance(messages[0].content, str) else ""),
+                              "query_chars": len(messages[0].content) if messages else 0, "reasons": [bad],
+                              "detections": [], "policy_version": None, "provider": None, "host": None}
+                raise self._deny(run, "egress_denied", bad)
+            messages = (Message("system", PUBLIC_SYSTEM_PROMPT, True),) + tuple(messages)
+        elif req.egress_category is not None:
+            raise self._deny(run, "request_invalid", "egress_category")
         schema = req.output_schema
         run.tools = tuple(req.tools)
         if req.prompt_name is not None:
@@ -396,7 +470,11 @@ class AIGateway:
         cands, rejected = route(self._providers, RouteInput(
             capabilities=run.capabilities, classification=run.effective, purpose=req.purpose, policy=policy,
             approx_input_tokens=_approx_tokens(messages), max_output_tokens=run.max_output,
-            min_context=run.min_context, quality_tier=req.quality_tier, cost_limited=cost_limited))
+            min_context=run.min_context, quality_tier=req.quality_tier, cost_limited=cost_limited,
+            egress_ready=self._egress is not None and bool(self._egress.policy.enabled),
+            egress_providers=frozenset(self._egress.policy.allowed_providers) if self._egress is not None
+            else frozenset(),
+            model_approved=self._model_approved, provider_available=self._health.would_allow))
         run.rejected = list(rejected)
         run.reasons = [f"class={run.effective.name}", f"candidates={len(cands)}"] + \
                       [f"rejected:{n}:{why}" for n, why in rejected][:20]
@@ -431,7 +509,31 @@ class AIGateway:
                             max_output_tokens=run.max_output, timeout_seconds=float(req.timeout_seconds),
                             temperature=req.temperature, output_schema=run.output_schema,
                             output_schema_name=req.output_schema_name, tools=run.tools,
-                            correlation_id=req.trace_id or req.request_id)
+                            correlation_id=req.request_id if desc.location == "external"
+                            else (req.trace_id or req.request_id))
+
+    def _egress_gate(self, run: _Run, desc: ModelDescriptor, adapter: Any, call: ProviderCall) -> None:
+        """Kernel egress rule, evaluated on the EXACT outbound call right before it is dispatched. Runs for every
+        candidate, every fallback and every retry, so no caller/agent/provider choice can bypass it."""
+        if desc.location != "external":
+            return
+        host = getattr(adapter, "host", None)
+        host = host if isinstance(host, str) else None
+        if run.req.purpose not in EXTERNAL_PURPOSES or self._egress is None or not self._egress.policy.enabled:
+            run.egress = {"decision": "denied", "category": None, "normalized_query": None, "query_sha256": "",
+                          "query_chars": 0, "reasons": ["kernel_local_only_purpose" if run.req.purpose
+                                                        not in EXTERNAL_PURPOSES else "egress_firewall_unavailable"],
+                          "detections": [], "policy_version": None, "provider": desc.provider_id, "host": host}
+            raise self._deny(run, "egress_denied", run.egress["reasons"][0])
+        try:
+            decision = self._egress.evaluate_call(call, category=run.req.egress_category,
+                                                  declared_classification=run.effective,
+                                                  provider_id=desc.provider_id, tenant_id=run.req.tenant_id)
+        except Exception:
+            raise self._deny(run, "egress_denied", "firewall_error") from None
+        run.egress = decision.audit(provider=desc.provider_id, host=host)
+        if not decision.allowed:
+            raise self._deny(run, "egress_denied", ",".join(decision.reasons)[:180])
 
     def _open(self, run: _Run, rd: RoutingDecision, session: Any) -> _Cand | None:
         """Kill check, secret, redacted call, budget reservation, session charge. None = skip candidate."""
@@ -446,6 +548,7 @@ class AIGateway:
             run.fallbacks.append(f"{name}:not_configured")
             return None
         call = self._build_call(run, desc)
+        self._egress_gate(run, desc, adapter, call)
         try:
             est = adapter.estimate_usage(call)
             est_in, est_out = int(est.input_tokens), int(est.max_output_tokens)
@@ -504,19 +607,33 @@ class AIGateway:
         return max(0.0, min(float(d), MAX_RETRY_DELAY))
 
     def _call(self, run: _Run, c: _Cand) -> ProviderResult:
-        cancel = CancelToken()
+        cancel = run.cancel if run.cancel is not None else CancelToken()
         structured = c.call.output_schema is not None
         for attempt in range(MAX_RETRIES + 1):
+            if cancel.cancelled:
+                raise ProviderError(ErrorCategory.CANCELLED, cancel.reason or "cancelled")
             self._kill_check(run)                      # immediately before every dispatch / retry
+            self._egress_gate(run, c.desc, c.adapter, c.call)   # again on the exact call, for every attempt
             run.attempts += 1
             try:
                 fn = c.adapter.generate_structured if structured else c.adapter.generate
-                return fn(c.call, api_key=c.key, cancel=cancel)
+                res = fn(c.call, api_key=c.key, cancel=cancel)
+                if cancel.cancelled:                   # a late result after cancellation is discarded, never applied
+                    raise ProviderError(ErrorCategory.CANCELLED, cancel.reason or "cancelled")
+                self._health.record_success(c.desc.provider_id)
+                return res
             except ProviderError as e:
                 err = e
             except Exception as e:
                 err = ProviderError(ErrorCategory.UNKNOWN, type(e).__name__)
-            if not err.retryable or attempt >= MAX_RETRIES:
+            if cancel.cancelled and err.category != ErrorCategory.CANCELLED:   # the abandoned request failed because we closed it
+                err = ProviderError(ErrorCategory.CANCELLED, cancel.reason or "cancelled")
+            if err.category != ErrorCategory.CANCELLED:
+                self._health.record_failure(c.desc.provider_id, err.category, err.retry_after)
+            else:
+                self._health.release_probe(c.desc.provider_id)
+            if not err.retryable or attempt >= MAX_RETRIES or (
+                    err.category == ErrorCategory.TIMEOUT and not run.retry_on_timeout):
                 raise err
             self._sleep(self._delay(err, attempt))
         raise ProviderError(ErrorCategory.UNKNOWN, "retry loop")   # pragma: no cover
@@ -526,6 +643,10 @@ class AIGateway:
         for rd in run.candidates:
             c = self._open(run, rd, session)
             if c is None:
+                continue
+            if not self._health.acquire(rd.provider_id):
+                self._release(c)
+                run.fallbacks.append(f"{rd.provider_id}/{rd.model_id}:circuit_open")
                 continue
             try:
                 pr = self._call(run, c)
@@ -547,6 +668,7 @@ class AIGateway:
                     continue
                 raise self._deny(run, "provider_error", e.category.value) from None
             except BaseException:
+                self._health.release_probe(rd.provider_id)
                 self._release(c)
                 raise
             run.latency_ms = (time.monotonic() - run.started) * 1000
@@ -573,6 +695,17 @@ class AIGateway:
                 raise self._deny(run, "malformed_model_output", "not valid JSON") from None
             if validate(run.output_schema, structured):
                 raise self._deny(run, "malformed_model_output", "schema violation")
+        external = run.desc is not None and run.desc.location == "external"
+        ext_summary: dict[str, Any] | None = None
+        if external:
+            ext = self._resp_fw.inspect(text, output_schema=run.output_schema)
+            ext_summary = ext.summary()
+            if ext.blocked:
+                run.reasons.append("external_response_rejected:" + ",".join(ext.block_reasons))
+                raise self._deny(run, "external_response_rejected", ",".join(ext.block_reasons)[:180])
+            if pr.tool_calls:
+                raise self._deny(run, "external_response_rejected", "tool_calls_from_external_provider")
+        run.ext_summary = ext_summary
         calls = tuple(pr.tool_calls or ())
         if len(calls) > MAX_TOOL_CALLS:
             raise self._deny(run, "malformed_model_output", "too many tool calls")
@@ -614,6 +747,9 @@ class AIGateway:
             "currency": d.pricing.currency if d else None, "latency_ms": run.latency_ms,
             "attempts": run.attempts, "trace_id": r.trace_id, "task_id": r.task_id,
             "execution_id": r.execution_id, "agent_id": run.agent_id, "purpose": r.purpose,
+            "untrusted_external": bool(d and d.location == "external"),
+            "external_response": getattr(run, "ext_summary", None),
+            "egress": dict(run.egress) if run.egress else None,
         }
 
     # ------------------------------------------------------------------ streaming
@@ -630,9 +766,15 @@ class AIGateway:
                 c = self._open(run, rd, session)
                 if c is None:
                     continue
+                if not self._health.acquire(rd.provider_id):
+                    self._release(c)
+                    run.fallbacks.append(f"{rd.provider_id}/{rd.model_id}:circuit_open")
+                    c = None
+                    continue
                 err: ProviderError | None = None
                 for attempt in range(MAX_RETRIES + 1):
                     self._kill_check(run)
+                    self._egress_gate(run, c.desc, c.adapter, c.call)
                     run.attempts += 1
                     it: Any = None
                     try:
@@ -662,9 +804,11 @@ class AIGateway:
                             if chunk.done:
                                 break
                         err = None
+                        self._health.record_success(rd.provider_id)
                         break
                     except ProviderError as e:
                         err = e
+                        self._health.record_failure(rd.provider_id, e.category, e.retry_after)
                     except (GatewayDenied, GeneratorExit):
                         raise
                     except Exception as e:
@@ -704,15 +848,18 @@ class AIGateway:
         except GeneratorExit:
             cancel.cancel("consumer_closed")
             if c is not None:
+                self._health.release_probe(c.desc.provider_id)
                 self._settle(run, c, usage)
             self._best_effort_evidence(run, "denied", "cancelled", "consumer closed the stream")
             raise
         except GatewayDenied as d:
             if c is not None:
+                self._health.release_probe(c.desc.provider_id)
                 self._settle(run, c, usage) if yielded else self._release(c)
             raise self._evidence_fail(run, d) from None
         except Exception:
             if c is not None:
+                self._health.release_probe(c.desc.provider_id)
                 self._settle(run, c, usage) if yielded else self._release(c)
             raise self._evidence_fail(run, GatewayDenied("internal_error", "unexpected_error")) from None
         self._evidence_ok(run)

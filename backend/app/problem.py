@@ -33,9 +33,10 @@ def get_correlation_id() -> str:
 class ProblemError(HTTPException):
     """HTTPException carrying a stable machine-readable problem code."""
 
-    def __init__(self, status_code: int, code: str, detail: str):
+    def __init__(self, status_code: int, code: str, detail: str, extra: dict | None = None):
         super().__init__(status_code=status_code, detail=detail)
         self.code = code
+        self.extra = extra          # optional JSON-safe problem extension members (never secrets)
 
 
 class CorrelationIdMiddleware:
@@ -70,7 +71,7 @@ class CorrelationIdMiddleware:
 
 
 def problem_response(request: Request, status: int, detail: str, code: str | None = None, errors=None,
-                     correlation_id: str | None = None) -> JSONResponse:
+                     correlation_id: str | None = None, extra: dict | None = None) -> JSONResponse:
     cid = correlation_id if correlation_id is not None else get_correlation_id()
     record_problem_response(code, status)
     body = {
@@ -85,6 +86,8 @@ def problem_response(request: Request, status: int, detail: str, code: str | Non
         body["code"] = code
     if errors is not None:
         body["errors"] = errors
+    if extra:
+        body.update({k: v for k, v in extra.items() if k not in body})
     return JSONResponse(body, status_code=status, media_type=PROBLEM_CONTENT_TYPE,
                         headers={CORRELATION_HEADER: cid})
 
@@ -100,7 +103,8 @@ def install_problem_handling(app: FastAPI) -> None:
     async def _http(request: Request, exc: StarletteHTTPException):
         if not _is_v1(request):
             return await http_exception_handler(request, exc)
-        return problem_response(request, exc.status_code, str(exc.detail), getattr(exc, "code", None))
+        return problem_response(request, exc.status_code, str(exc.detail), getattr(exc, "code", None),
+                                extra=getattr(exc, "extra", None))
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError):

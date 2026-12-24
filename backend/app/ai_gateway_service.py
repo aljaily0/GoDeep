@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import contextlib
+import contextvars
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -35,7 +37,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aurora.ai_gateway.contracts import (
     CAP_STREAMING, CAP_STRUCTURED, CAP_TEXT, CAPABILITIES, GatewayDenied, ModelDescriptor, Pricing)
+from aurora.ai_gateway.egress import EgressFirewall, EgressPolicy
 from aurora.ai_gateway.gateway import GATEWAY_PRINCIPAL, AIGateway
+from aurora.ai_gateway.health import ProviderHealthRegistry
+from aurora.ai_gateway.response_firewall import ResponseFirewall
 from aurora.ai_gateway.ports import (
     BUDGET_KEYS, AuditDecision, BudgetDenied, Reservation, TenantAIPolicy, UsageRecord, manifest_registry_lookup)
 from aurora.ai_gateway.purposes import DEFAULT_PURPOSES, PurposeSpec
@@ -46,19 +51,32 @@ from aurora.trust_deploy import SecretStore, SecretStoreError, SecretValue
 from app.config import settings
 from app.enterprise_core import append_audit_event
 from app.kernel_stores import _Base, _insert
-from app.models import AIBudgetCounter, AIPromptVersion, AITenantPolicy, AIUsageRecord, Company, Task
+from app.models import (
+    AIBudgetCounter, AIEgressAudit, AIEgressPolicy, AIModelApproval, AIPromptVersion, AIProviderGlobalControl,
+    AIProviderTenantControl, AITenantPolicy, AIUsageRecord, Company, EngineeringRepository, Project, Task)
 from app.problem import get_correlation_id
 
 log = logging.getLogger("ai_business_os.ai_gateway")
 
 PROVIDER_SECRET_PATH = "ai/providers/{provider}/api_key"
-EXTERNAL_PURPOSES = ("planning", "task_output", "software_codegen", "software_repair", "engineering_analysis")
+EXTERNAL_PURPOSES = ("public_knowledge",)          # the only purpose that may reach an external provider (kernel rule)
+# Owner security directive: private source code never reaches an external provider. These purposes are LOCAL-ONLY: a stored or
+# submitted tenant policy can never allow them externally (dropped when the policy is loaded, so routing.external_allowed
+# denies every external model with "purpose_not_allowed_externally"); with no local model the gateway denies (fail closed).
+# Owner directive (External Data Egress Firewall): EVERY purpose except public_knowledge is local-only.
+LOCAL_ONLY_PURPOSES = ("planning", "task_output", "software_codegen", "software_repair", "summarization", "classification",
+                       "chat", "engineering_analysis", "engineering_codegen", "egress_normalization")
 # software_repair is registered (so a tenant policy can name it) but is not an active capability in Phase 2.
 PURPOSES: Mapping[str, PurposeSpec] = {
     **DEFAULT_PURPOSES,
     "software_repair": PurposeSpec(frozenset({CAP_TEXT, CAP_STRUCTURED}), 6144),
-    # Phase 3 Engineering Intelligence: task-scoped, structured output; a tenant policy must name it explicitly (deny by default)
+    # Phase 3 Engineering Intelligence: task-scoped, structured output, LOCAL-ONLY (see LOCAL_ONLY_PURPOSES)
     "engineering_analysis": PurposeSpec(frozenset({CAP_TEXT, CAP_STRUCTURED}), 4096, task_scoped=True),
+    # Phase 4+5 governed code generation (structured change set): task-scoped and LOCAL-ONLY (see LOCAL_ONLY_PURPOSES)
+    # Heavy local generation: the ONLY purpose allowed a timeout above 300 s (up to 600 s, set per request from
+    # settings.aurora_ai_codegen_timeout_seconds); a timeout is final (no automatic retry holding the local model again).
+    "engineering_codegen": PurposeSpec(frozenset({CAP_TEXT, CAP_STRUCTURED}), 8192, task_scoped=True,
+                                       max_timeout_seconds=600.0, retry_on_timeout=False),
 }
 EXTERNAL_CEILINGS = ("PUBLIC", "INTERNAL", "CONFIDENTIAL")        # RESTRICTED is never externally allowed
 
@@ -83,9 +101,12 @@ def _num(value: Any, name: str, *, integer: bool = False, positive: bool = False
     return value
 
 
-def parse_model_descriptors(provider_id: str, raw: str) -> tuple[ModelDescriptor, ...]:
+def parse_model_descriptors(provider_id: str, raw: str, location: str = "external") -> tuple[ModelDescriptor, ...]:
     """Parse the JSON list of model descriptors of an EXTERNAL provider. Pricing is configuration, not truth: it is
-    only used for budgets/cost estimates; unknown pricing is allowed (cost-limited budgets then refuse the model)."""
+    only used for budgets/cost estimates; unknown pricing is allowed (cost-limited budgets then refuse the model).
+    ``location="local"`` (the loopback provider) needs no API key and carries no secret path."""
+    if location not in ("external", "local"):
+        raise ModelConfigError("invalid location")
     try:
         data = json.loads(raw)
     except (TypeError, ValueError):
@@ -124,7 +145,7 @@ def parse_model_descriptors(provider_id: str, raw: str) -> tuple[ModelDescriptor
         if version is not None and not isinstance(version, str):
             raise ModelConfigError(f"item {i}: model_version must be a string")
         out.append(ModelDescriptor(
-            provider_id=provider_id, model_id=mid, model_version=version, location="external",
+            provider_id=provider_id, model_id=mid, model_version=version, location=location,
             capabilities=frozenset(caps),
             context_window=_num(m.get("context_window"), "context_window", integer=True, positive=True),
             max_output_tokens=_num(m.get("max_output_tokens"), "max_output_tokens", integer=True, positive=True),
@@ -133,10 +154,12 @@ def parse_model_descriptors(provider_id: str, raw: str) -> tuple[ModelDescriptor
                             input_per_mtok=_num(pr.get("input_per_mtok"), "pricing.input_per_mtok"),
                             output_per_mtok=_num(pr.get("output_per_mtok"), "pricing.output_per_mtok"),
                             cached_input_per_mtok=_num(pr.get("cached_input_per_mtok"), "pricing.cached_input_per_mtok")),
-            config_requirements=(PROVIDER_SECRET_PATH.format(provider=provider_id),), quality_tier=tier))
+            config_requirements=(() if location == "local" else (PROVIDER_SECRET_PATH.format(provider=provider_id),)),
+            quality_tier=tier))
     return tuple(out)
 
 
+_HOSTED = {"gemini": "GeminiAdapter", "groq": "GroqAdapter", "openrouter": "OpenRouterAdapter"}
 _PROVIDER_CACHE: dict[tuple, dict[str, Any]] = {}
 _PROVIDER_LOCK = threading.Lock()
 
@@ -147,7 +170,9 @@ def build_providers(config=settings) -> dict[str, Any]:
     ids = tuple(p.strip().lower() for p in config.aurora_ai_providers.split(",") if p.strip())
     if not ids:
         return {}
-    key = (ids, config.aurora_openai_models, config.aurora_openai_base_url, config.aurora_openai_organization)
+    key = (ids, config.aurora_openai_models, config.aurora_openai_base_url, config.aurora_openai_organization,
+           config.aurora_gemini_models, config.aurora_groq_models, config.aurora_openrouter_models,
+           config.aurora_local_ai_models, config.aurora_local_ai_base_url)
     with _PROVIDER_LOCK:
         cached = _PROVIDER_CACHE.get(key)
         if cached is not None:
@@ -160,6 +185,17 @@ def build_providers(config=settings) -> dict[str, Any]:
                     parse_model_descriptors("openai", config.aurora_openai_models),
                     base_url=config.aurora_openai_base_url.strip() or None,
                     organization=config.aurora_openai_organization.strip() or None)
+            elif pid in _HOSTED:
+                import importlib
+                mod = importlib.import_module("aurora.ai_gateway.providers.hosted")
+                raw = getattr(config, f"aurora_{pid}_models")
+                # official base URL only: the hosted adapters pin it, nothing here can redirect them
+                providers[pid] = getattr(mod, _HOSTED[pid])(parse_model_descriptors(pid, raw))
+            elif pid == "local":
+                from aurora.ai_gateway.providers.local_adapter import LocalOpenAICompatibleAdapter
+                providers[pid] = LocalOpenAICompatibleAdapter(
+                    parse_model_descriptors("local", config.aurora_local_ai_models, location="local"),
+                    base_url=config.aurora_local_ai_base_url)
             else:
                 raise ModelConfigError(f"unknown provider {pid!r}")
         _PROVIDER_CACHE.clear()
@@ -168,14 +204,19 @@ def build_providers(config=settings) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------------------------------- secrets
+_ENV_KEYS = {"openai": "openai_api_key", "gemini": "gemini_api_key", "groq": "groq_api_key",
+             "openrouter": "openrouter_api_key"}
+
+
 class EnvSecretStore:
-    """DEVELOPMENT ONLY secret store: serves ai/providers/openai/api_key from OPENAI_API_KEY and only to the
+    """DEVELOPMENT ONLY secret store: serves ai/providers/<openai|gemini|groq|openrouter>/api_key from the matching *_API_KEY and only to the
     gateway's own principal. Enabled only by AURORA_AI_ENV_SECRETS=true; production validation rejects that."""
 
     def get(self, path: str, *, principal: str) -> SecretValue:
-        if principal != GATEWAY_PRINCIPAL or path != PROVIDER_SECRET_PATH.format(provider="openai"):
+        attr = next((a for p, a in _ENV_KEYS.items() if path == PROVIDER_SECRET_PATH.format(provider=p)), None)
+        if principal != GATEWAY_PRINCIPAL or attr is None:
             raise SecretStoreError("secret access denied or not found")
-        value = (settings.openai_api_key or "").strip()
+        value = (getattr(settings, attr, "") or "").strip()
         if not value:
             raise SecretStoreError("secret access denied or not found")
         return SecretValue(value)
@@ -226,7 +267,7 @@ def policy_from_dict(d: Mapping[str, Any]) -> TenantAIPolicy:
     return TenantAIPolicy(
         external_enabled=bool(d["external_enabled"]), max_external_classification=ceiling,
         allowed_providers=tuple(str(x) for x in d.get("allowed_providers", ())),
-        allowed_purposes=tuple(str(x) for x in d.get("allowed_purposes", ())),
+        allowed_purposes=tuple(str(x) for x in d.get("allowed_purposes", ()) if str(x) not in LOCAL_ONLY_PURPOSES),
         redact_pii_external=bool(d.get("redact_pii_external", True)),
         block_on_injection=bool(d.get("block_on_injection", True)),
         budgets={k: (None if b.get(k) is None else float(b[k])) for k in BUDGET_KEYS})
@@ -426,6 +467,21 @@ class PgEvidenceSink(_Base):
                 currency=getattr(u, "currency", None), latency_ms=getattr(u, "latency_ms", None),
                 attempts=int(getattr(u, "attempts", 0) or 0), trace_id=(d.trace_id or "")[:100]))
             s.flush()
+            e = d.egress
+            if e:
+                # Egress evidence: the normalized public query (only when allowed), its hash and the detector names.
+                # The private original text is never part of AuditDecision.egress, so it can never be stored here.
+                s.add(AIEgressAudit(
+                    organization_id=org, kind="query", request_id=d.request_id[:64],
+                    decision=str(e.get("decision") or "denied")[:30], category=e.get("category"),
+                    normalized_query=e.get("normalized_query") if e.get("decision") == "allowed" else None,
+                    query_sha256=e.get("query_sha256") or None, query_chars=e.get("query_chars"),
+                    reasons=json.dumps(list(e.get("reasons") or [])[:20]),
+                    detections=json.dumps(list(e.get("detections") or [])[:20]),
+                    provider=e.get("provider"), host=e.get("host"),
+                    policy_version=None if e.get("policy_version") is None else str(e.get("policy_version"))[:20],
+                    actor_user_id=actor))
+                s.flush()
             append_audit_event(s, org, actor, f"ai.request.{d.outcome}", "ai_request", d.request_id, details)
 
 
@@ -510,11 +566,225 @@ def _default_kernel() -> Any:
     return get_agent_kernel()
 
 
+# ------------------------------------------------------------------------------------------------ AI governance wiring
+# Process-wide provider health/breaker state: operator disable/enable and breaker state must persist across requests
+# (build_gateway runs per request), so there is exactly one registry per process.
+_HEALTH = ProviderHealthRegistry()
+
+
+def get_health_registry() -> ProviderHealthRegistry:
+    return _HEALTH
+
+
+_DISABLED_EGRESS = EgressPolicy()                    # enabled=False: every external request is denied
+
+
+def _loads_list(raw: Any) -> list:
+    try:
+        v = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return v if isinstance(v, list) else []
+
+
+class _TenantView:
+    """Per-call, tenant-scoped, lazily loaded governance state: the tenant's egress policy, private terms and model
+    approvals. Every read is a short tenant-scoped transaction; ANY error fails closed (disabled policy / not approved)."""
+
+    def __init__(self, factory: Callable[[], Session], config: Any, tenant_id: Any) -> None:
+        self.tenant_id = None if tenant_id is None else str(tenant_id)
+        self.org = _org(tenant_id)
+        self._base = _Base(factory)
+        self._config = config
+        self._policy: EgressPolicy | None = None
+        self._terms: tuple[str, ...] | None = None
+        self._approved: dict[tuple[str, str], bool] = {}
+        self._blocked: dict[str, bool] = {}
+
+    def _row(self):
+        with self._base._tx(str(self.org)) as s:
+            r = s.execute(select(AIEgressPolicy).where(AIEgressPolicy.organization_id == self.org)).scalar_one_or_none()
+            if r is None:
+                return None
+            return {"enabled": bool(r.enabled), "cats": _loads_list(r.allowed_categories), "max": int(r.max_query_chars),
+                    "providers": _loads_list(r.allowed_providers), "hosts": _loads_list(r.allowed_url_hosts),
+                    "terms": _loads_list(r.private_terms)}
+
+    @property
+    def policy(self) -> EgressPolicy:
+        if self._policy is None:
+            self._policy = _DISABLED_EGRESS
+            if self.org is not None:
+                try:
+                    row = self._row()
+                    if row is not None:
+                        # tenant AND platform switch: the master switch off => disabled whatever the tenant stored
+                        on = row["enabled"] and bool(self._config.aurora_ai_external_egress_enabled)
+                        self._policy = EgressPolicy(
+                            enabled=on, allowed_categories=tuple(str(c) for c in row["cats"]),
+                            max_query_chars=max(20, min(400, row["max"])),
+                            allowed_providers=tuple(str(p) for p in row["providers"]),
+                            allowed_url_hosts=tuple(str(h) for h in row["hosts"]),
+                            private_terms=tuple(str(t) for t in row["terms"]))
+                except Exception:  # noqa: BLE001 - fail closed
+                    log.error("egress policy unreadable; treated as disabled")
+                    self._policy = _DISABLED_EGRESS
+        return self._policy
+
+    def private_terms(self) -> tuple[str, ...]:
+        """Organization name, repository names, project names (policy private_terms are added by the firewall policy)."""
+        if self._terms is None:
+            if self.org is None:
+                raise ValueError("tenant required")
+            with self._base._tx(str(self.org)) as s:
+                names = [n for (n,) in s.execute(select(Company.name).where(Company.id == self.org))]
+                names += [n for (n,) in s.execute(select(EngineeringRepository.name).where(
+                    EngineeringRepository.organization_id == self.org))]
+                names += [n for (n,) in s.execute(select(Project.name).where(Project.company_id == self.org))]
+            self._terms = tuple(n for n in names if n)
+        return self._terms
+
+    def provider_blocked(self, provider_id: str) -> bool:
+        """True when the provider is disabled GLOBALLY (Platform Operator) or for THIS tenant (Tenant Administrator).
+        The two switches are independent: a tenant enable never lifts a global disable. Any error => blocked (fail closed)."""
+        if provider_id not in self._blocked:
+            blocked = True
+            if self.org is not None:
+                try:
+                    with self._base._tx(str(self.org)) as s:
+                        g = s.execute(select(AIProviderGlobalControl.disabled).where(
+                            AIProviderGlobalControl.provider_id == provider_id)).scalar_one_or_none()
+                        t = s.execute(select(AIProviderTenantControl.disabled).where(
+                            AIProviderTenantControl.organization_id == self.org,
+                            AIProviderTenantControl.provider_id == provider_id)).scalar_one_or_none()
+                    blocked = bool(g) or bool(t)
+                    # the durable table is authoritative: converge this process's advisory registry to it, so a disable or
+                    # enable applied by ANOTHER worker is neither missed nor left as a stale local DISABLED
+                    if bool(g) != (_HEALTH.state(provider_id).state.value == "DISABLED"):
+                        (_HEALTH.disable if g else _HEALTH.enable)(provider_id)
+                except Exception:  # noqa: BLE001 - unreadable control state => blocked (fail closed)
+                    blocked = True
+            self._blocked[provider_id] = blocked
+        return self._blocked[provider_id]
+
+    def approved(self, provider_id: str, model_id: str) -> bool:
+        key = (provider_id, model_id)
+        if key not in self._approved:
+            ok = False
+            if self.org is not None and not self.provider_blocked(provider_id):
+                try:
+                    with self._base._tx(str(self.org)) as s:
+                        st = s.execute(select(AIModelApproval.status).where(
+                            AIModelApproval.organization_id == self.org, AIModelApproval.provider_id == provider_id,
+                            AIModelApproval.model_id == model_id)).scalar_one_or_none()
+                    ok = st == "approved"
+                except Exception:  # noqa: BLE001 - DB error => not approved (fail closed)
+                    ok = False
+            self._approved[key] = ok
+        return self._approved[key]
+
+
+_CURRENT: contextvars.ContextVar[_TenantView | None] = contextvars.ContextVar("aurora_ai_tenant_view", default=None)
+
+
+@contextlib.contextmanager
+def _tenant_scope(factory: Callable[[], Session], config: Any, tenant_id: Any):
+    cur = _CURRENT.get()
+    if cur is not None and cur.tenant_id == (None if tenant_id is None else str(tenant_id)):
+        yield cur
+        return
+    view = _TenantView(factory, config, tenant_id)
+    token = _CURRENT.set(view)
+    try:
+        yield view
+    finally:
+        _CURRENT.reset(token)
+
+
+# A confirmed public-knowledge query is PINNED to the exact (provider, model) the user confirmed: while a pin is active, routing
+# can only select that model (model_approved) and the Egress Firewall denies any other provider. No fallback, no re-routing.
+_PIN: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("aurora_ai_pinned_destination", default=None)
+
+
+@contextlib.contextmanager
+def pinned_destination(provider_id: str, model_id: str):
+    token = _PIN.set((str(provider_id), str(model_id)))
+    try:
+        yield
+    finally:
+        _PIN.reset(token)
+
+
+class GovernedEgressFirewall(EgressFirewall):
+    """EgressFirewall whose policy and private terms are the CURRENT tenant's (resolved from the call's tenant id). Outside
+    a tenant scope the policy is the disabled default (deny everything)."""
+
+    def __init__(self, factory: Callable[[], Session], config: Any) -> None:
+        self._factory, self._config = factory, config
+        super().__init__(_DISABLED_EGRESS, private_terms_provider=self._terms_for)
+
+    @property
+    def policy(self) -> EgressPolicy:                   # type: ignore[override]
+        v = _CURRENT.get()
+        return v.policy if v is not None else _DISABLED_EGRESS
+
+    @policy.setter
+    def policy(self, value: EgressPolicy) -> None:      # the base constructor assigns it; the tenant policy wins
+        return None
+
+    def _terms_for(self, tenant_id: str) -> tuple[str, ...]:
+        with _tenant_scope(self._factory, self._config, tenant_id) as v:
+            return v.private_terms()
+
+    def evaluate(self, text, *, tenant_id=None, **kw):
+        with _tenant_scope(self._factory, self._config, tenant_id):
+            return super().evaluate(text, tenant_id=tenant_id, **kw)
+
+    def evaluate_call(self, call, *, tenant_id=None, **kw):
+        with _tenant_scope(self._factory, self._config, tenant_id):
+            pin = _PIN.get()
+            if pin is not None and kw.get("provider_id") != pin[0]:
+                return self._deny("", kw.get("category"), ("destination_not_confirmed",), ())
+            return super().evaluate_call(call, tenant_id=tenant_id, **kw)
+
+
+class GovernedGateway(AIGateway):
+    """The production gateway: it cannot be constructed without an Egress Firewall, a Response Firewall, the shared health
+    registry and a model-approval check, and every inference runs inside the caller's tenant scope."""
+
+    def __init__(self, providers, *, factory: Callable[[], Session], config: Any, egress_firewall, response_firewall,
+                 health, model_approved, **kw) -> None:
+        if egress_firewall is None or response_firewall is None or health is None or model_approved is None:
+            raise ValueError("a governed gateway requires egress firewall, response firewall, health and model approval")
+        self._gov_factory, self._gov_config = factory, config
+        super().__init__(providers, egress_firewall=egress_firewall, response_firewall=response_firewall,
+                         health=health, model_approved=model_approved, **kw)
+
+    def infer(self, req, *, session=None, cancel=None):
+        with _tenant_scope(self._gov_factory, self._gov_config, getattr(req, "tenant_id", None)):
+            return super().infer(req, session=session, cancel=cancel)
+    # stream(): intentionally not scoped. Outside a tenant scope no model is approved and no external call is allowed,
+    # so streaming fails closed (no caller streams today).
+
+    def plan_destination(self, req) -> tuple[str, str, str]:
+        """Dry run of the routing pipeline (kill switch, policy, classification, approvals, provider switches, health):
+        the (provider, model, location) that infer() would use FIRST. Nothing is reserved, recorded or dispatched.
+        Raises GatewayDenied exactly as infer() would when no candidate exists."""
+        from aurora.ai_gateway.gateway import _Run
+        with _tenant_scope(self._gov_factory, self._gov_config, getattr(req, "tenant_id", None)):
+            run = _Run(req, self._clock())
+            self._prepare(run, streaming=False)
+            first = run.candidates[0]
+            return first.provider_id, first.model_id, first.location
+
+
 def build_gateway(db: Session | None = None, *, config=settings, kernel_provider: Callable[[], Any] | None = None,
                   providers: Mapping[str, Any] | None = None, secret_store: Any = None,
                   prompt_registry: Any = None) -> AIGateway:
     """A gateway wired to the production ports. Cheap: build one per request/call (providers are cached). Invalid
-    provider configuration yields a gateway with NO providers (every external request is denied)."""
+    provider configuration yields a gateway with NO providers (every external request is denied). ALWAYS installs the
+    Egress Firewall (tenant policy AND platform switch), the Response Firewall, the process-wide health registry and the
+    tenant model-approval check (fail closed on any error)."""
     factory = session_factory_for(db)
     kp = kernel_provider or _default_kernel
     if providers is None:
@@ -524,8 +794,19 @@ def build_gateway(db: Session | None = None, *, config=settings, kernel_provider
             log.error("AI provider configuration invalid; gateway has no providers")
             providers = {}
     evidence = PgEvidenceSink(factory)
-    return AIGateway(
-        providers, policy_store=PgPolicyStore(factory), kill_switch=_KernelKillSwitch(factory, kp),
+
+    def model_approved(provider_id: str, model_id: str) -> bool:
+        v = _CURRENT.get()
+        pin = _PIN.get()
+        if pin is not None and pin != (provider_id, model_id):
+            return False
+        return bool(v is not None and v.approved(provider_id, model_id))
+
+    return GovernedGateway(
+        providers, factory=factory, config=config,
+        egress_firewall=GovernedEgressFirewall(factory, config), response_firewall=ResponseFirewall(),
+        health=_HEALTH, model_approved=model_approved,
+        policy_store=PgPolicyStore(factory), kill_switch=_KernelKillSwitch(factory, kp),
         budget=PgBudgetLedger(factory), usage_sink=evidence.usage, audit_sink=evidence.audit,
         secret_store=secret_store if secret_store is not None else build_secret_store(config),
         prompt_registry=prompt_registry,
@@ -534,13 +815,17 @@ def build_gateway(db: Session | None = None, *, config=settings, kernel_provider
 
 
 # ------------------------------------------------------------------------------------------ call-site helpers
-def gateway_http_error(d: GatewayDenied, gateway: AIGateway) -> tuple[int, dict[str, Any]]:
+def gateway_http_error(d: GatewayDenied, gateway: AIGateway, purpose: str | None = None) -> tuple[int, dict[str, Any]]:
     """HTTP status + body for a controlled refusal. No provider registered at all => the legacy `external_ai_disabled`."""
     code = d.code
     base = {"gateway_code": code, "request_id": d.request_id}
     if code in ("no_authorized_provider", "provider_not_configured") and not gateway.describe_providers():
         return 503, {"code": "external_ai_disabled", "message":
                      "External AI model execution is disabled; no AI provider is configured", **base}
+    if purpose in LOCAL_ONLY_PURPOSES and code in ("no_authorized_provider", "provider_not_configured") and not any(
+            dd.location == "local" for ds in gateway.describe_providers().values() for dd in ds):
+        return 503, {"code": "local_inference_unavailable", "message":
+                     "This purpose runs only on a local model and no local model is configured", **base}
     if code in ("kill_switch_active", "kill_switch_unavailable"):
         return 503, {"code": code, "message": "AI model access is stopped by the emergency stop", **base}
     if code in ("budget_exceeded", "cost_unverifiable", "session_budget_exceeded"):

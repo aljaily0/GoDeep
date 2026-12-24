@@ -1,4 +1,5 @@
 """Phase 3 Engineering Intelligence: end-to-end flow on the API (MOCKED AI provider behind the real AI Gateway)."""
+import dataclasses
 import json
 
 from app import engineering_api
@@ -67,6 +68,8 @@ def test_happy_path_mocked_ai_end_to_end_and_read_only(eng):
 
 
 def test_gateway_denied_when_tenant_policy_does_not_allow_purpose(eng):
+    # engineering_analysis is LOCAL-ONLY: the only model here is EXTERNAL, so (with or without a policy) it is never used
+    eng.fake.desc = dataclasses.replace(eng.fake.desc, location="external")
     rid = register(eng)                                   # no policy: default deny
     r = submit(eng, rid)
     j = journey(eng, r.json()["task_id"])

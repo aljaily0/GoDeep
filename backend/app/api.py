@@ -30,6 +30,7 @@ from app.problem import ProblemError, install_problem_handling
 from app import task_lifecycle as lifecycle
 from app.ai_gateway_service import build_gateway, gateway_http_error, provenance_summary
 from app.ai_api import create_ai_router
+from app.ai_governance_api import create_ai_governance_router, create_ai_platform_router
 from aurora.ai_gateway.contracts import AIRequest, GatewayDenied, Message, Principal
 from aurora.retrieval import Classification
 from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
@@ -40,6 +41,7 @@ from app.agent_executions_api import create_agent_executions_router
 from app.task_records_api import create_task_records_router
 from app.kill_switch_api import create_kill_switch_router
 from app.engineering_api import create_engineering_router
+from app.engineering_execution_api import create_engineering_execution_router
 from app.oidc_api import create_oidc_router
 from app.metrics import register_db_gauges
 from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
@@ -2368,7 +2370,7 @@ def execute_tasks_bulk(company_id: int, body: BulkTaskExecuteIn, ctx: TenantCont
     if first_denial is not None and not any(v[0] == "ok" for v in outcomes.values()) \
             and all(v[0] == "denied" for v in outcomes.values()):
         # Nothing was produced and every task was refused by policy: controlled refusal BEFORE any task/comment write.
-        status, detail = gateway_http_error(first_denial, gw)
+        status, detail = gateway_http_error(first_denial, gw, "task_output")
         raise HTTPException(status, detail)
 
     # Phase B: persist the successful outputs (comment + governed transition + legacy audit + chained audit with provenance).
@@ -2882,5 +2884,8 @@ app.include_router(create_agent_executions_router(current_user))
 app.include_router(create_task_records_router(current_user))
 app.include_router(create_kill_switch_router(current_user))
 app.include_router(create_engineering_router(current_user, _gateway_kernel))
+app.include_router(create_engineering_execution_router(current_user, _gateway_kernel))
 app.include_router(create_ai_router(current_user))
+app.include_router(create_ai_governance_router(current_user, _gateway_kernel))
+app.include_router(create_ai_platform_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

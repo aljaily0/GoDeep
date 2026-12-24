@@ -33,6 +33,7 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "approvals", labelKey: "nav_approvals", href: "/enterprise/approvals", icon: "approvals", perm: "tasks.read", status: "live" },
   ] },
   { id: "engineering", labelKey: "grp_engineering", icon: "factory", items: [
+    { id: "engineering-journey", labelKey: "ENG_nav", href: "/enterprise/engineering", icon: "cpu", perm: "tasks.read", status: "live" },
     { id: "software-factory", labelKey: "nav_software_factory", href: "/software-factory", icon: "factory", perm: "projects.read", status: "live" },
     { id: "deployment", labelKey: "nav_deployment", href: U("deployment"), icon: "deploy", perm: null, status: "unavailable" },
     { id: "evolution", labelKey: "nav_evolution", href: U("evolution"), icon: "evolution", perm: null, status: "unavailable" },
@@ -45,6 +46,7 @@ export const NAV_GROUPS: NavGroup[] = [
   { id: "security", labelKey: "grp_security", icon: "shield", items: [
     { id: "members", labelKey: "nav_members", href: "/enterprise/members", icon: "users", perm: "members.read", status: "live" },
     { id: "audit", labelKey: "nav_audit", href: "/enterprise/audit", icon: "audit", perm: "audit.read", status: "live" },
+    { id: "ai-governance", labelKey: "AIG_nav", href: "/enterprise/ai-governance", icon: "model", perm: "security.read", status: "live" },
     { id: "soc", labelKey: "nav_soc", href: U("soc"), icon: "shield", perm: null, status: "unavailable" },
     { id: "noc", labelKey: "nav_noc", href: U("noc"), icon: "network", perm: null, status: "unavailable" },
   ] },

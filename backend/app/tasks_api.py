@@ -203,14 +203,23 @@ def create_tasks_router(current_user: Callable) -> APIRouter:
                          to_state=None, reason_required=True, review=False)
 
     @router.get("/{task_id}/events")
-    def task_events(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.read"))):
+    def task_events(task_id: int, ctx: TenantContext = Depends(require_permission("tasks.read")),
+                    after_seq: int | None = Query(default=None, ge=0), limit: int | None = Query(default=None, ge=1, le=200)):
+        """Without parameters: every event (as before). `after_seq` / `limit` page the timeline (Phase 4+5): items have
+        seq > after_seq in ascending order and `next_after_seq` is the last returned seq (the value to poll with next)."""
         _load(ctx, task_id)
-        return {"items": [{"seq": e.seq, "event_type": e.event_type, "operation": e.operation,
+        events = lifecycle.list_events(ctx.db, ctx.organization_id, task_id)
+        if after_seq is not None:
+            events = [e for e in events if e.seq > after_seq]
+        if limit is not None:
+            events = events[:limit]
+        next_after = events[-1].seq if events else (after_seq or 0)
+        return {"next_after_seq": next_after, "items": [{"seq": e.seq, "event_type": e.event_type, "operation": e.operation,
                            "from_state": e.from_state, "to_state": e.to_state, "from_status": e.from_status,
                            "to_status": e.to_status, "actor_user_id": e.actor_user_id, "actor_kind": e.actor_kind,
                            "reason": e.reason, "details": json.loads(e.details or "{}"),
                            "correlation_id": e.correlation_id,
                            "occurred_at": e.occurred_at.isoformat() if e.occurred_at else None}
-                          for e in lifecycle.list_events(ctx.db, ctx.organization_id, task_id)]}
+                          for e in events]}
 
     return router

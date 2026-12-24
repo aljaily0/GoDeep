@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal
 
@@ -24,9 +25,11 @@ from aurora.ai_gateway.ports import BUDGET_KEYS, TenantAIPolicy
 from aurora.retrieval import Classification
 
 from app.ai_gateway_service import (
-    PURPOSES, build_gateway, policy_from_dict, policy_to_dict)
+    LOCAL_ONLY_PURPOSES, PURPOSES, build_gateway, get_health_registry, policy_from_dict, policy_to_dict)
+from app.ai_governance_api import provider_states
+from app.config import settings
 from app.enterprise_core import TenantContext, append_audit_event, build_tenant_dependencies
-from app.models import AIBudgetCounter, AITenantPolicy, AIUsageRecord
+from app.models import AIBudgetCounter, AIModelApproval, AITenantPolicy, AIUsageRecord
 from app.problem import ProblemError
 
 DEFAULT_POLICY = TenantAIPolicy()
@@ -96,7 +99,7 @@ def create_ai_router(current_user: Callable) -> APIRouter:
             external_enabled=body.external_enabled,
             max_external_classification=Classification[body.max_external_classification],
             allowed_providers=tuple(dict.fromkeys(body.allowed_providers)),
-            allowed_purposes=tuple(dict.fromkeys(body.allowed_purposes)),
+            allowed_purposes=tuple(p for p in dict.fromkeys(body.allowed_purposes) if p not in LOCAL_ONLY_PURPOSES),
             redact_pii_external=body.redact_pii_external, block_on_injection=body.block_on_injection,
             budgets={k: body.budgets.get(k) for k in BUDGET_KEYS})
         new = policy_to_dict(policy)
@@ -181,13 +184,33 @@ def create_ai_router(current_user: Callable) -> APIRouter:
     def get_providers(ctx: TenantContext = Depends(require_permission("security.read"))):
         gw = build_gateway(ctx.db)
         health = gw.health()
+        registry = get_health_registry()
+        approvals = {(a.provider_id, a.model_id): a for a in ctx.db.execute(select(AIModelApproval).where(
+            AIModelApproval.organization_id == ctx.organization_id)).scalars()}
+
+        def _approval(pid: str, mid: str) -> dict[str, Any]:
+            a = approvals.get((pid, mid))
+            return {"status": a.status if a else "not_approved", "decided_by": a.decided_by if a else None,
+                    "decided_at": a.decided_at.isoformat() if a and a.decided_at else None}
+
+        def _health(pid: str, h, st: dict[str, Any]) -> dict[str, Any]:
+            g = registry.state(pid)
+            retry = None if g.retry_at is None else datetime.fromtimestamp(
+                time.time() + max(0.0, g.retry_at - time.monotonic()), timezone.utc).isoformat()
+            # the health state shows a platform-level disable (durable, any worker) as DISABLED; a TENANT disable is reported
+            # separately (`tenant`) and never changes the global state other tenants see
+            state = "DISABLED" if st["global_state"] == "disabled" else g.state.value
+            return {"available": bool(h.available) if h else False, "detail": (g.detail or (h.detail if h else ""))[:200],
+                    "state": state, "consecutive_failures": g.consecutive_failures, "retry_at": retry}
         items = []
         for pid, descs in gw.describe_providers().items():
             h = health.get(pid)
+            st = provider_states(ctx.db, ctx.organization_id, pid)
             items.append({
-                "provider_id": pid, "health": {"available": bool(h.available) if h else False,
-                                               "detail": (h.detail if h else "")[:200]},
-                "models": [{"model_id": d.model_id, "model_version": d.model_version, "location": d.location,
+                "provider_id": pid, "health": _health(pid, h, st),
+                "global": {"state": st["global_state"]}, "tenant": {"state": st["tenant_state"]},
+                "effective_state": st["effective_state"],
+                "models": [{"model_id": d.model_id, "approval": _approval(pid, d.model_id), "model_version": d.model_version, "location": d.location,
                             "capabilities": sorted(d.capabilities), "context_window": d.context_window,
                             "max_output_tokens": d.max_output_tokens, "quality_tier": d.quality_tier,
                             "data_handling": dict(d.data_handling),
@@ -195,6 +218,7 @@ def create_ai_router(current_user: Callable) -> APIRouter:
                                         "output_per_mtok": d.pricing.output_per_mtok,
                                         "cached_input_per_mtok": d.pricing.cached_input_per_mtok}} for d in descs]})
         return {"organization_id": ctx.organization_id, "providers": items,
+                "external_egress_enabled": bool(settings.aurora_ai_external_egress_enabled),
                 "note": "Providers are registered only when explicitly configured; no secrets are exposed here."}
 
     return router

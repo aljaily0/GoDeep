@@ -188,10 +188,31 @@ class CancelToken:
     def __init__(self) -> None:
         self._event = threading.Event()
         self.reason = ""
+        self._callbacks: list = []
+        self._cb_lock = threading.Lock()
 
     def cancel(self, reason: str = "cancelled") -> None:
         self.reason = reason
         self._event.set()
+        with self._cb_lock:
+            cbs, self._callbacks = self._callbacks, []
+        for cb in cbs:                      # e.g. close the HTTP client of an in-flight request; never raises
+            try:
+                cb()
+            except Exception:               # noqa: BLE001
+                pass
+
+    def on_cancel(self, callback) -> None:
+        """Run ``callback`` once when cancelled (immediately if already cancelled). Used by adapters to abandon a
+        blocking request."""
+        with self._cb_lock:
+            if not self._event.is_set():
+                self._callbacks.append(callback)
+                return
+        try:
+            callback()
+        except Exception:                   # noqa: BLE001
+            pass
 
     @property
     def cancelled(self) -> bool:
@@ -248,6 +269,8 @@ class AIRequest:
     prompt_version: int | None = None
     trace_id: str = ""
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    # Only for purpose "public_knowledge": the Egress Firewall category of the (already normalised) public query.
+    egress_category: str | None = None
 
 
 @dataclass(frozen=True)

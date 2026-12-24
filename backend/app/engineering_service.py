@@ -421,7 +421,7 @@ class EngineeringActivities:
                             "metadata": [col.excerpts[i] for i in col.evidence if i in col.excerpts]}
                 ctx = self._agent_context(task, ex, repo, req)
                 classification = repo.classification
-            interpretation = EngineeringIntelligenceAgent(self.rt.gateway_for_org(org)).interpret(ctx, overview)
+            interpretation = EngineeringIntelligenceAgent(self.rt.gateway_for_org(org), timeout_seconds=float(self.rt.config.aurora_ai_local_timeout_seconds)).interpret(ctx, overview)
             prov = interpretation.pop("provenance", {})
             rules: dict[str, int] = {}
             doc = redact_payload(interpretation, rules) | {"provenance": prov}
@@ -496,7 +496,7 @@ class EngineeringActivities:
                 ctx = self._agent_context(task, ex, repo, req)
                 classification = repo.classification
                 known = set(collector.evidence)
-            plan = EngineeringIntelligenceAgent(self.rt.gateway_for_org(org)).plan(
+            plan = EngineeringIntelligenceAgent(self.rt.gateway_for_org(org), timeout_seconds=float(self.rt.config.aurora_ai_local_timeout_seconds)).plan(
                 ctx, interp, collector, feedback=feedback)
             prov = plan.pop("provenance", {})
             rules: dict[str, int] = {}

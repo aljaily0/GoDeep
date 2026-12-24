@@ -344,6 +344,10 @@ def test_end_to_end_concurrent_requests_through_postgres_ports_respect_the_task_
     with conc.engine.begin() as c:
         c.execute(text("INSERT INTO ai_tenant_policies (organization_id, policy_json, version, updated_at) "
                        "VALUES (:o, :p, 1, now())"), {"o": conc.a, "p": json.dumps(policy)})
+        # AI governance (0047): a configured model is routed only once it is approved for the organization.
+        c.execute(text("INSERT INTO ai_model_approvals (organization_id, provider_id, model_id, status, decided_at, note) "
+                       "VALUES (:o, 'openai', 'fake-model', 'approved', now(), '')"), {"o": conc.a})
+    svc.get_health_registry().reset("openai")          # process-wide breaker state must not leak between tests
     gw0, db0 = pg_gateway(conc, fake)
 
     def req(task):

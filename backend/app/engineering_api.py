@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aurora.engineering.agent import AGENT_REF
+from aurora.engineering.execution import ProfileUnavailable, get_profile
 from aurora.engineering.plan_validation import plan_digest, validate_plan
 from aurora.engineering.verifier import VERIFIER_PRINCIPAL, verify_execution_request
 
@@ -67,6 +68,7 @@ class RepositoryIn(_Strict):
     root_key: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     relative_path: str = Field(min_length=1, max_length=500)
     classification: Literal["public", "internal", "confidential", "restricted"] = "internal"
+    execution_profile: str | None = Field(default=None, min_length=1, max_length=40)   # Phase 4+5; validated against PROFILES
 
     @field_validator("name", mode="before")
     @classmethod
@@ -352,6 +354,11 @@ def create_engineering_router(current_user: Callable, kernel_provider: Callable[
     # ================================================================================================ repositories
     @router.post("/repositories", status_code=201)
     def register_repository(body: RepositoryIn, ctx: TenantContext = Depends(require_permission("security.manage"))):
+        if body.execution_profile is not None:
+            try:
+                get_profile(body.execution_profile)
+            except ProfileUnavailable as exc:
+                raise ProblemError(422, exc.code, "Unknown execution profile") from None
         try:
             provider = validate_registration(ctx.organization_id, body.root_key, body.relative_path, body.name, settings)
         except RepoAuthError as exc:
@@ -359,7 +366,7 @@ def create_engineering_router(current_user: Callable, kernel_provider: Callable[
         row = EngineeringRepository(
             organization_id=ctx.organization_id, name=body.name, provider=provider.provider_id, root_key=body.root_key,
             relative_path=body.relative_path.strip().replace("\\", "/"), classification=body.classification,
-            status="active", created_by=ctx.user.id)
+            status="active", execution_profile=body.execution_profile, created_by=ctx.user.id)
         ctx.db.add(row)
         try:
             ctx.db.flush()
@@ -368,7 +375,8 @@ def create_engineering_router(current_user: Callable, kernel_provider: Callable[
             raise ProblemError(409, "repository_name_exists", "A repository with this name already exists") from None
         append_audit_event(ctx.db, ctx.organization_id, ctx.user.id, "engineering.repository.registered", "repository",
                            row.id, {"name": row.name, "root_key": row.root_key, "relative_path": row.relative_path,
-                                    "classification": row.classification, "provider": row.provider})
+                                    "classification": row.classification, "provider": row.provider,
+                                    "execution_profile": row.execution_profile})
         out = repository_json(row)
         ctx.db.commit()
         return out

@@ -1,4 +1,4 @@
-"""Engineering Intelligence worker: the restart-safe recovery path (AURORA Phase 3).
+"""Engineering Intelligence + Execution worker: the restart-safe recovery path (AURORA Phase 3, extended in Phase 4+5).
 
 The API schedules a best-effort immediate advance of each run it creates; THIS worker is what guarantees progress: it
 finds every running engineering analysis (any tenant, through the audited `engineering_worker` system scope), then works
@@ -6,6 +6,10 @@ each one in a tenant-scoped session. A run whose workflow was never started (API
 its persisted request; a run whose worker died mid-activity resumes from the durable, hash-chained history (completed
 activities are memoised and are not executed again; a crash INSIDE an activity re-runs only that activity, which is
 idempotent by (execution, artifact kind)).
+
+Phase 4+5: running `engineering-executor` executions (governed code generation + sandboxed checks) are advanced the same
+way, with the same per-run failure isolation. A worker that dies mid-execution leaves the hash-chained workflow history
+exactly as persisted; the next pass resumes it (the dead attempt's lease expires, memoised activities are not repeated).
 
     python -m app.engineering_worker            # loop (ENGINEERING_WORKER_INTERVAL_SECONDS, default 5)
     python -m app.engineering_worker --once     # one pass, exit
@@ -21,6 +25,7 @@ from typing import Callable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import engineering_execution_service as exe
 from app import engineering_service as svc
 from app.models import KernelAgentExecution
 from app.rls_system import system_session
@@ -37,9 +42,19 @@ def pending_executions(session_factory: Callable[[], Session], *, limit: int = 1
     return [(int(o), int(i)) for o, i in rows]
 
 
+def pending_executor_executions(session_factory: Callable[[], Session], *, limit: int = 10) -> list[tuple[int, int]]:
+    """(organization_id, execution_id) of running governed executions (Phase 4+5), oldest first (cross-tenant, read only)."""
+    with system_session("engineering_worker", session_factory) as db:
+        rows = db.execute(select(KernelAgentExecution.organization_id, KernelAgentExecution.id).where(
+            KernelAgentExecution.agent_id == exe.EXECUTOR_AGENT_ID, KernelAgentExecution.status == "running"
+        ).order_by(KernelAgentExecution.id).limit(limit)).all()
+    return [(int(o), int(i)) for o, i in rows]
+
+
 def advance_pending(db_factory: Callable[[], Session], *, limit: int = 10, kernel_provider: Callable | None = None,
                     runtime: svc.EngineeringRuntime | None = None, clock=None) -> int:
-    """Advance up to `limit` running analyses once; returns how many were attempted. Never raises for one bad run."""
+    """Advance up to `limit` running analyses and `limit` running executions once; returns how many were attempted. Never
+    raises for one bad run."""
     if runtime is None:
         if kernel_provider is None:
             from app.agent_kernel import get_agent_kernel as kernel_provider
@@ -50,6 +65,12 @@ def advance_pending(db_factory: Callable[[], Session], *, limit: int = 10, kerne
             svc.advance_execution(runtime, org, execution_id, clock=clock)
         except Exception:                                                  # noqa: BLE001 - isolate runs
             log.exception("engineering advance failed for execution %s", execution_id)
+        done += 1
+    for org, execution_id in pending_executor_executions(db_factory, limit=limit):
+        try:
+            exe.advance_execution(runtime, org, execution_id, clock=clock)
+        except Exception:                                                  # noqa: BLE001 - isolate runs
+            log.exception("engineering execution advance failed for execution %s", execution_id)
         done += 1
     return done
 

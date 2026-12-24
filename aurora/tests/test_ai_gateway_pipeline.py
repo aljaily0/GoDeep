@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from aurora.agent_contract import AgentManifest, ModelRequirements, SecurityPolicy
+from aurora.ai_gateway.egress import EgressFirewall, EgressPolicy
 from aurora.ai_gateway.contracts import (CAP_STREAMING, CAP_STRUCTURED, CAP_TEXT, CAP_TOOLS, AIRequest,
                                          ErrorCategory, GatewayDenied, HealthStatus, Message, ModelDescriptor,
                                          Pricing, Principal, ProposedToolCall, ProviderError, ProviderResult,
@@ -29,7 +30,10 @@ ALL = frozenset({CAP_TEXT, CAP_STRUCTURED, CAP_TOOLS, CAP_STREAMING})
 class FakeProvider:
     """Test-only adapter. ``script`` is consumed per generate call: ProviderResult | ProviderError | callable."""
 
-    def __init__(self, pid="ext1", location="external", caps=ALL, pricing=None, script=None, chunks=None,
+    # Default location is "local": since the kernel egress rule only lets purpose "public_knowledge" reach an external
+    # model (after the Egress Firewall), tests that are not about externality use a local fake. Tests whose point IS
+    # externality build ``ext(...)`` explicitly.
+    def __init__(self, pid="ext1", location="local", caps=ALL, pricing=None, script=None, chunks=None,
                  model="m1", healthy=True, tier="standard"):
         self.provider_id = pid
         self.desc = ModelDescriptor(pid, model, "v1", location, frozenset(caps), 100000, 8192, {},
@@ -150,6 +154,29 @@ def req(**kw):
     return AIRequest(**base)
 
 
+def ext(pid="ext1", **kw):
+    return FakeProvider(pid, "external", **kw)
+
+
+PUBQ = "How does exponential backoff with jitter work for HTTP retries?"
+
+
+def egress(providers=("ext1", "ext2"), **kw):
+    return EgressFirewall(EgressPolicy(enabled=True, allowed_providers=tuple(providers), **kw))
+
+
+def pk_req(**kw):
+    base = dict(purpose="public_knowledge", messages=(Message("user", PUBQ, False),), egress_category="best_practices")
+    base.update(kw)
+    return req(**base)
+
+
+def pk_policy(**kw):
+    base = dict(allowed_purposes=("public_knowledge", "planning", "chat"))
+    base.update(kw)
+    return policy(**base)
+
+
 def denied(env, r, code, **kw):
     with pytest.raises(GatewayDenied) as e:
         env.gw.infer(r, **kw)
@@ -163,8 +190,8 @@ def ncalls(env):
 
 # ---------------------------------------------------------------- identity, tenant, task
 def test_happy_path_and_provenance_complete():
-    env = build(tasks=InMemoryTaskResolver({"t1": {7}}))
-    r = req(task_id=7, execution_id="ex1", trace_id="tr1", prompt_name=None)
+    env = build([ext()], pol=pk_policy(), egress_firewall=egress(), tasks=InMemoryTaskResolver({"t1": {7}}))
+    r = pk_req(task_id=7, execution_id="ex1", trace_id="tr1", prompt_name=None)
     res = env.gw.infer(r)
     p = res.provenance
     for k in ("request_id", "provider", "model", "model_version", "location", "classification", "redaction_counts",
@@ -233,51 +260,65 @@ def test_capability_and_purpose():
 
 # ---------------------------------------------------------------- classification / policy
 def test_restricted_never_external():
-    env = build([FakeProvider()], pol=policy(max_external_classification=Classification.RESTRICTED))
-    denied(env, req(declared_classification=Classification.RESTRICTED), "no_authorized_provider")
+    env = build([ext()], pol=pk_policy(max_external_classification=Classification.RESTRICTED), egress_firewall=egress())
+    denied(env, pk_req(declared_classification=Classification.RESTRICTED), "no_authorized_provider")
     assert ncalls(env) == 0
+    assert any("external_denied:restricted_never_external" in r for r in env.audit.records[-1].routing_reasons)
     # with a local model present, restricted goes local
     loc = FakeProvider("loc", "local", pricing=Pricing())
-    env2 = build([FakeProvider(), loc])
+    env2 = build([ext(), loc])
     res = env2.gw.infer(req(declared_classification=Classification.RESTRICTED))
     assert res.provenance["provider"] == "loc" and not env2.providers["ext1"].calls
 
 
 def test_invalid_classification_is_restricted():
-    env = build()
-    denied(env, req(declared_classification="bogus"), "no_authorized_provider")
+    env = build([ext()], pol=pk_policy(), egress_firewall=egress())
+    denied(env, pk_req(declared_classification="bogus"), "no_authorized_provider")
 
 
 def test_confidential_external_needs_explicit_policy():
-    env = build(pol=policy(max_external_classification=Classification.INTERNAL))
-    denied(env, req(declared_classification=Classification.CONFIDENTIAL), "no_authorized_provider")
-    env2 = build(pol=policy(max_external_classification=Classification.CONFIDENTIAL))
-    assert env2.gw.infer(req(declared_classification=Classification.CONFIDENTIAL)).provenance["provider"] == "ext1"
-    env3 = build(pol=policy(max_external_classification=Classification.PUBLIC))
-    denied(env3, req(declared_classification=Classification.INTERNAL), "no_authorized_provider")
+    # tenant layer: the classification ceiling is still evaluated first and reported
+    env = build([ext()], pol=pk_policy(max_external_classification=Classification.INTERNAL), egress_firewall=egress())
+    denied(env, pk_req(declared_classification=Classification.CONFIDENTIAL), "no_authorized_provider")
+    assert any("external_denied:classification_above_external_ceiling" in r for r in env.audit.records[-1].routing_reasons)
+    # MODIFIED (kernel egress rule): a tenant ceiling of CONFIDENTIAL used to let CONFIDENTIAL text go external. The
+    # kernel now refuses it for every purpose, and public_knowledge requires PUBLIC, whatever the tenant allows.
+    env2 = build([ext()], pol=pk_policy(max_external_classification=Classification.CONFIDENTIAL),
+                 egress_firewall=egress())
+    denied(env2, req(declared_classification=Classification.CONFIDENTIAL), "no_authorized_provider")
+    denied(env2, pk_req(declared_classification=Classification.CONFIDENTIAL), "no_authorized_provider")
+    assert any("egress_requires_public_classification" in r for r in env2.audit.records[-1].routing_reasons)
+    assert ncalls(env2) == 0
+    env3 = build([ext()], pol=pk_policy(max_external_classification=Classification.PUBLIC), egress_firewall=egress())
+    denied(env3, pk_req(declared_classification=Classification.INTERNAL), "no_authorized_provider")
 
 
-def test_pii_raises_class_and_redacts_external_without_lowering():
-    env = build(pol=policy(max_external_classification=Classification.CONFIDENTIAL))
+def test_pii_raises_class_and_never_reaches_external_without_lowering():
     r = req(messages=(Message("user", "mail bob@example.com now"),))
-    res = env.gw.infer(r)
-    sent = env.providers["ext1"].calls[0].messages[0].content
-    assert "bob@example.com" not in sent and "[REDACTED:email]" in sent
-    assert res.provenance["classification"]["effective"] == "CONFIDENTIAL"      # redaction never lowers
-    assert res.provenance["redaction_counts"] == {"email": 1}
-    env2 = build(pol=policy(max_external_classification=Classification.INTERNAL))
+    # MODIFIED (kernel egress rule): PII text used to go external after redaction (redaction_counts {"email": 1}). Redaction
+    # alone never authorises egress now: PII raises the class to CONFIDENTIAL and an external model is refused outright.
+    env = build([ext()], pol=pk_policy(max_external_classification=Classification.CONFIDENTIAL), egress_firewall=egress())
+    denied(env, r, "no_authorized_provider")
+    denied(env, pk_req(messages=(Message("user", "mail bob@example.com now"),)), "no_authorized_provider")
+    assert ncalls(env) == 0
+    # local model: receives the text unredacted (it stays on the host); the class is never lowered
+    loc = build([FakeProvider("loc", "local", pricing=Pricing())], pol=pk_policy())
+    res = loc.gw.infer(r)
+    assert "bob@example.com" in loc.providers["loc"].calls[0].messages[0].content
+    assert res.provenance["classification"]["effective"] == "CONFIDENTIAL"      # detection raised it, nothing lowers it
+    assert res.provenance["redaction_counts"] == {}
+    env2 = build([ext()], pol=pk_policy(max_external_classification=Classification.INTERNAL), egress_firewall=egress())
     denied(env2, r, "no_authorized_provider")                                    # PII => CONFIDENTIAL > ceiling
-    env3 = build([FakeProvider(), FakeProvider("loc", "local", pricing=Pricing())],
-                 pol=policy(redact_pii_external=True))
+    env3 = build([ext(), FakeProvider("loc", "local", pricing=Pricing())], pol=policy(redact_pii_external=True))
     env3.gw.infer(req(messages=(Message("user", "mail bob@example.com"),), declared_classification=Classification.RESTRICTED))
     assert "bob@example.com" in env3.providers["loc"].calls[0].messages[0].content   # local: no redaction
 
 
 def test_secret_like_text_is_restricted():
-    env = build()
-    denied(env, req(messages=(Message("user", SECRET_TEXT),)), "no_authorized_provider")
+    env = build([ext()], pol=pk_policy(), egress_firewall=egress())
+    denied(env, pk_req(messages=(Message("user", SECRET_TEXT),)), "no_authorized_provider")
     assert ncalls(env) == 0
-    env2 = build([FakeProvider(), FakeProvider("loc", "local", pricing=Pricing())])
+    env2 = build([ext(), FakeProvider("loc", "local", pricing=Pricing())])
     res = env2.gw.infer(req(messages=(Message("user", SECRET_TEXT),)))
     assert res.provenance["classification"]["effective"] == "RESTRICTED"
     assert res.provenance["provider"] == "loc"
@@ -296,20 +337,26 @@ def test_prompt_injection_block_and_tools_stripped():
 
 
 def test_no_policy_denies_external_but_local_allowed():
-    env = build(pol=None)
-    denied(env, req(), "no_authorized_provider")
+    env = build([ext()], pol=None, egress_firewall=egress())
+    denied(env, pk_req(), "no_authorized_provider")
     assert ncalls(env) == 0
-    env2 = build([FakeProvider(), FakeProvider("loc", "local", pricing=Pricing())], pol=None)
+    env2 = build([ext(), FakeProvider("loc", "local", pricing=Pricing())], pol=None)
     assert env2.gw.infer(req()).provenance["provider"] == "loc"
 
 
 def test_external_provider_must_be_allowed_and_purpose_allowed():
-    env = build(pol=policy(allowed_providers=("other",)))
-    denied(env, req(), "no_authorized_provider")
-    env2 = build(pol=policy(allowed_purposes=("chat",)))
-    denied(env2, req(purpose="planning"), "no_authorized_provider")
-    env3 = build(pol=policy(external_enabled=False))
-    denied(env3, req(), "no_authorized_provider")
+    env = build([ext()], pol=pk_policy(allowed_providers=("other",)), egress_firewall=egress())
+    denied(env, pk_req(), "no_authorized_provider")
+    assert any("provider_not_allowed_by_policy" in r for r in env.audit.records[-1].routing_reasons)
+    env2 = build([ext()], pol=pk_policy(allowed_purposes=("chat",)), egress_firewall=egress())
+    denied(env2, pk_req(), "no_authorized_provider")
+    assert any("external_denied:purpose_not_allowed_externally" in r for r in env2.audit.records[-1].routing_reasons)
+    env3 = build([ext()], pol=pk_policy(external_enabled=False), egress_firewall=egress())
+    denied(env3, pk_req(), "no_authorized_provider")
+    assert any("external_denied:external_disabled" in r for r in env3.audit.records[-1].routing_reasons)
+    # the positive control: the same setup with a permissive policy does dispatch
+    env4 = build([ext()], pol=pk_policy(), egress_firewall=egress())
+    assert env4.gw.infer(pk_req()).provenance["provider"] == "ext1"
 
 
 def test_unhealthy_provider_not_used_and_no_provider_controlled_error():
@@ -325,12 +372,18 @@ def test_routing_deterministic_prefers_local_for_confidential_then_cost():
     loc = FakeProvider("loc", "local", pricing=Pricing())
     cheap = FakeProvider("ext1", pricing=Pricing("USD", 1.0, 1.0))
     dear = FakeProvider("ext2", pricing=Pricing("USD", 5.0, 5.0))
-    env = build([dear, cheap, loc], pol=policy())
-    assert env.gw.infer(req(declared_classification=Classification.CONFIDENTIAL)).provenance["provider"] == "loc"
+    # MODIFIED (kernel egress rule): cheap/dear are local fakes now (an external model is never a candidate for
+    # planning); an external fake that is cheaper than all of them proves it is never chosen, whatever its price.
+    cheap_ext = FakeProvider("ext3", "external", pricing=Pricing("USD", 0.1, 0.1))
+    env = build([dear, cheap, loc, cheap_ext], pol=policy(allowed_providers=("ext1", "ext2", "ext3")))
+    assert env.gw.infer(req(declared_classification=Classification.CONFIDENTIAL)).provenance["provider"] == "ext1"
+    assert not cheap_ext.calls                                       # the cheapest model overall is external: unused
     env2 = build([dear, cheap], pol=policy())
     assert env2.gw.infer(req()).provenance["provider"] == "ext1"
     env3 = build([FakeProvider("ext1", pricing=Pricing()), dear], pol=policy())      # unknown pricing last
     assert env3.gw.infer(req()).provenance["provider"] == "ext2"
+    env4 = build([cheap, cheap_ext], pol=policy(allowed_providers=("ext1", "ext3")))
+    assert env4.gw.infer(req()).provenance["provider"] == "ext1" and not cheap_ext.calls
 
 
 def test_policy_evaluation_exception_fails_closed():
@@ -479,35 +532,35 @@ def test_retries_bounded_and_only_retryable():
 
 
 def test_fallback_only_to_authorised_and_only_for_unavailable():
-    p1 = FakeProvider("ext1", pricing=Pricing("USD", 1, 1), script=[ProviderError(ErrorCategory.UNAVAILABLE, "x")] * 5)
-    p2 = FakeProvider("ext2", pricing=Pricing("USD", 2, 2))
-    env = build([p1, p2], pol=policy())
-    res = env.gw.infer(req())
+    p1 = ext("ext1", pricing=Pricing("USD", 1, 1), script=[ProviderError(ErrorCategory.UNAVAILABLE, "x")] * 5)
+    p2 = ext("ext2", pricing=Pricing("USD", 2, 2))
+    env = build([p1, p2], pol=pk_policy(), egress_firewall=egress())
+    res = env.gw.infer(pk_req())
     assert res.provenance["provider"] == "ext2" and len(p1.calls) == 3
     assert res.provenance["routing"]["fallbacks"]
     # fallback target not authorised by policy -> no fallback
-    p1b = FakeProvider("ext1", script=[ProviderError(ErrorCategory.UNAVAILABLE, "x")] * 5)
-    p2b = FakeProvider("ext2")
-    env2 = build([p1b, p2b], pol=policy(allowed_providers=("ext1",)))
-    denied(env2, req(), "provider_error")
+    p1b = ext("ext1", script=[ProviderError(ErrorCategory.UNAVAILABLE, "x")] * 5)
+    p2b = ext("ext2")
+    env2 = build([p1b, p2b], pol=pk_policy(allowed_providers=("ext1",)), egress_firewall=egress())
+    denied(env2, pk_req(), "provider_error")
     assert not p2b.calls
     # non-retryable AUTH does not fall back
-    p1c = FakeProvider("ext1", pricing=Pricing("USD", 1, 1), script=[ProviderError(ErrorCategory.AUTH, "x")])
-    p2c = FakeProvider("ext2", pricing=Pricing("USD", 2, 2))
-    env3 = build([p1c, p2c], pol=policy())
-    denied(env3, req(), "provider_error")
+    p1c = ext("ext1", pricing=Pricing("USD", 1, 1), script=[ProviderError(ErrorCategory.AUTH, "x")])
+    p2c = ext("ext2", pricing=Pricing("USD", 2, 2))
+    env3 = build([p1c, p2c], pol=pk_policy(), egress_firewall=egress())
+    denied(env3, pk_req(), "provider_error")
     assert not p2c.calls
 
 
 def test_fallback_when_secret_missing():
-    p1 = FakeProvider("ext1", pricing=Pricing("USD", 1, 1))
-    p2 = FakeProvider("ext2", pricing=Pricing("USD", 2, 2))
-    env = build([p1, p2], pol=policy())
+    p1 = ext("ext1", pricing=Pricing("USD", 1, 1))
+    p2 = ext("ext2", pricing=Pricing("USD", 2, 2))
+    env = build([p1, p2], pol=pk_policy(), egress_firewall=egress())
     env.gw._secrets = InMemorySecretStore({"ai/providers/ext2/api_key": KEY}, {GATEWAY_PRINCIPAL: ("ai/providers/",)})
-    assert env.gw.infer(req()).provenance["provider"] == "ext2" and not p1.calls
-    env2 = build([p1], pol=policy())
+    assert env.gw.infer(pk_req()).provenance["provider"] == "ext2" and not p1.calls
+    env2 = build([p1], pol=pk_policy(), egress_firewall=egress())
     env2.gw._secrets = InMemorySecretStore({}, {})
-    denied(env2, req(), "provider_not_configured")
+    denied(env2, pk_req(), "provider_not_configured")
 
 
 # ---------------------------------------------------------------- response validation

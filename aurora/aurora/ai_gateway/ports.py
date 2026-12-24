@@ -224,6 +224,9 @@ class AuditDecision:
     agent_id: str | None
     trace_id: str
     at: datetime
+    # External Data Egress Firewall evidence (None when the request was never external-eligible). Never contains the
+    # original private text: only the normalised public query (when allowed), its sha256, decision and category names.
+    egress: Mapping[str, Any] | None = None
 
 
 @runtime_checkable

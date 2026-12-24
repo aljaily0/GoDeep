@@ -114,6 +114,16 @@ def provider_for(repo_row: Any, config: Any = None, *, organization_id: int | No
         raise RepoAuthError("repository_unavailable", f"Repository path was refused ({exc.code})") from None
 
 
+def source_dir(provider: RepositoryProvider) -> str:
+    """The server-side directory of an AUTHORIZED provider (Phase 4+5: the only input of the isolated git clone). It must
+    only ever be obtained from `provider_for`, which re-ran the whole authorization chain; it is never stored, logged,
+    audited or returned by an API."""
+    path = getattr(provider, "_dir", None)
+    if path is None:
+        raise RepoAuthError("repository_provider_unsupported", "Repository provider has no local directory")
+    return str(path)
+
+
 def validate_registration(organization_id: int, root_key: str, relative_path: str, name: str,
                           config: Any = None) -> RepositoryProvider:
     """Authorization + path validation for a NEW registration (same chain as provider_for, without a row)."""
@@ -133,7 +143,8 @@ def repository_json(row: Any) -> dict[str, Any]:
     """API shape of a registered repository: root KEY and relative path only (no absolute path)."""
     return {"id": row.id, "organization_id": row.organization_id, "name": row.name, "provider": row.provider,
             "root_key": row.root_key, "relative_path": row.relative_path, "classification": row.classification,
-            "status": row.status, "created_by": row.created_by,
+            "status": row.status, "execution_profile": getattr(row, "execution_profile", None),
+            "created_by": row.created_by,
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None}
 
