@@ -69,6 +69,8 @@ def test_valid_reuse_executes_nothing(ran, monkeypatch):
     calls = []
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: (calls.append(argv), real(argv, *a, **k))[1])
+    real_popen = subprocess.Popen  # the engine spawns tests via Popen (enforced deadline): watch it too
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, *a, **k: (calls.append(argv), real_popen(argv, *a, **k))[1])
     pl, res = do_run(repo)
     assert set(classes(pl).values()) == {"REUSED"} and res["executed"] == []
     assert not any("pytest" in " ".join(map(str, c)) for c in calls)
@@ -79,6 +81,8 @@ def test_dry_run_spawns_no_pytest(repo, monkeypatch, capsys):
     calls = []
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda argv, *a, **k: (calls.append(argv), real(argv, *a, **k))[1])
+    real_popen = subprocess.Popen  # the engine spawns tests via Popen (enforced deadline): watch it too
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, *a, **k: (calls.append(argv), real_popen(argv, *a, **k))[1])
     assert main(["--root", str(repo), "plan", "--all-known"]) == 0
     assert calls and not any("pytest" in " ".join(map(str, c)) for c in calls)
     assert "NEW=3" in capsys.readouterr().out

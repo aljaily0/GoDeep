@@ -14,6 +14,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -100,6 +101,57 @@ def parse_vitest(path: str, units, root: Path) -> dict:
     return res
 
 
+def _kill_tree(proc) -> str:
+    """Terminate the process AND every descendant (a wrapper such as cmd -> bash -> pytest must not leave the real test
+    process running). Returns a short note that is recorded in the evidence summary."""
+    try:
+        if os.name == "nt":
+            r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=60)
+            note = f"process tree terminated (taskkill /T exit {r.returncode})"
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+            note = "process group terminated"
+    except Exception as e:  # noqa: BLE001 - fall back to the direct child; the note says so
+        note = f"tree termination failed: {type(e).__name__}"
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    return note
+
+
+def execute(argv, cwd, env, timeout):
+    """Run argv with an ENFORCED deadline. Returns (returncode | None, output, timed_out, cleanup_note).
+    subprocess.run(timeout=) kills only the direct child and then waits for the output pipe, which a surviving grandchild
+    keeps open, so it could hang forever; here the whole tree is terminated and every wait is bounded."""
+    kw = {} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    chunks: list[bytes] = []
+
+    def _read():
+        for block in iter(lambda: proc.stdout.read1(65536), b""):
+            chunks.append(block)
+
+    reader = threading.Thread(target=_read, name="aurora-test-output", daemon=True)
+    reader.start()
+    timed_out, note = False, ""
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out, rc = True, None
+        note = _kill_tree(proc)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            note += "; the direct child did not exit"
+    reader.join(timeout=30)
+    if reader.is_alive():
+        note = (note + "; " if note else "") + "output pipe still held by a descendant (not waited for)"
+    return rc, b"".join(chunks).decode("utf-8", "replace"), timed_out, note
+
+
 def _classify(r, output, timed_out):
     if timed_out:
         return "timeout"
@@ -163,12 +215,17 @@ def run_plan(ctx: Context, store, plan: dict, timeout_override=None, log=print) 
             env = dict(os.environ)
             env.update(pr["env"])
             log(f"[run] {prof}: {len(units)} unit(s)")
+            # Close the hash-cache write transaction before the (long) test run: an open rollback journal must not
+            # exist on disk while arbitrary test code executes (a stray "-journal" directory made the store unusable).
+            store.db.commit()
+            deadline = timeout_override or pr["timeout_s"]
             try:
-                p = subprocess.run(argv, cwd=Path(ctx.root, pr["cwd"]), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   timeout=timeout_override or pr["timeout_s"])
-                rc, out_text = p.returncode, p.stdout.decode("utf-8", "replace")
-            except subprocess.TimeoutExpired as e:
-                timed_out, out_text = True, (e.stdout or b"").decode("utf-8", "replace")
+                rc, out_text, timed_out, note = execute(argv, Path(ctx.root, pr["cwd"]), env, deadline)
+                if timed_out:
+                    out_text += f"\n[engine] deadline of {deadline}s exceeded: {note}"
+                    log(f"[run] {prof}: TIMEOUT after {deadline}s - {note}")
+                elif note:
+                    out_text += f"\n[engine] {note}"
             except OSError as e:
                 out_text = f"cannot start command: {e} ENOENT"
             wall_ms = (time.time() - t0) * 1000
@@ -197,6 +254,8 @@ def run_plan(ctx: Context, store, plan: dict, timeout_override=None, log=print) 
             if timed_out and result == "PASSED":
                 result, fclass = "ERROR", "timeout"
             summary = "; ".join(m for m in r["messages"] if m) or (out_text[-1500:] if result not in ("PASSED", "SKIPPED_ALL") else "")
+            if timed_out:  # always record the deadline and the process-tree cleanup, whatever the parsed messages say
+                summary = (summary + "; " if summary else "") + out_text[out_text.rfind("[engine]"):] if "[engine]" in out_text else summary
             if result == "PASSED" and _sig(post.fingerprint(u)) != _sig(fp):
                 result, fclass, summary = "ERROR", "changed_during_run", "inputs changed while the test was running; result not trusted"
             rec = make_record(ctx, u, fp, result, r, r["ms"], fclass, summary, started, sha, dirty, run_id)

@@ -62,6 +62,27 @@ byte-identical. Do not rely on conversational memory for "this already passed".
     - PASS WITH DOCUMENTED TEST GAPS
     - FAIL
 
+17. Change-impact first: map each changed file to the modules that consume it, the contracts, the migrations and the
+    security boundaries it touches. A shared import alone does not justify rerunning every importer: filter the
+    plan's import-graph AFFECTED set by real behavioural impact, and state why each unit was kept or dropped.
+18. Test in this order:
+    1. new tests;
+    2. tests of the directly changed component;
+    3. integration tests for the changed interfaces;
+    4. security tests for the trust boundaries touched;
+    5. broader runs, only when justified.
+
+    The following are high-risk areas: authn/authz, tenant isolation and RLS, Trust Kernel and Emergency Stop, AI Gateway
+    and egress, classification, PII and secrets, task lifecycle and approval, migrations and durable events, sandbox,
+    resource limits and cancellation, and provider controls. When a change touches one of them, run its relevant tests,
+    never the whole repository.
+19. Every test process has an enforceable deadline. On timeout the engine terminates the whole process tree (not only
+    the direct child) and records the timeout and the cleanup. No orphaned test workers. Release the database
+    sessions, containers and temporary resources a test opened.
+20. Read-only repository audits never run tests merely because the audit started. Run tests only to verify a specific
+    finding, and modify no source file unless separately authorized.
+21. Final reports also include the change-impact analysis and the environmental issues.
+
 Canonical raw commands (what the engine runs): backend `cd backend && PYTHONPATH=../aurora ../.venv/Scripts/python.exe
 -m pytest <files> -k "not postgres" -q -p no:cacheprovider`; aurora `.venv/Scripts/python -m pytest <files> -q
 -p no:cacheprovider --rootdir aurora -c aurora/pyproject.toml`; frontend `cd frontend && npx vitest run <files>`.

@@ -56,8 +56,18 @@ class Store:
         (self.dir / "runs").mkdir(exist_ok=True)
         self.path = self.dir / DB_NAME
         self.db = None
+        # Something on some Windows hosts (security/sync software) re-creates a just-deleted rollback journal as an
+        # EMPTY DIRECTORY, which makes the store unusable. An empty directory is never valid SQLite state: remove it,
+        # and keep the journal file persistent (PERSIST) so it is not deleted after every commit.
+        journal = Path(str(self.path) + "-journal")
+        if journal.is_dir():
+            try:
+                journal.rmdir()  # only succeeds when empty
+            except OSError:
+                pass
         try:
             self.db = sqlite3.connect(self.path, timeout=30)
+            self.db.execute("PRAGMA journal_mode=PERSIST")
             self.db.executescript(DDL)
             ok = self.db.execute("PRAGMA integrity_check").fetchone()
             if not ok or ok[0] != "ok":
