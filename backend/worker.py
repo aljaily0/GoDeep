@@ -9,9 +9,10 @@ import signal
 import time
 
 from app.api import process_overdue_notifications
+from app.observability import configure_worker_logging
 from app.distributed_runtime import PostgresAdvisoryLock, register_worker_heartbeat, redis_client
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+configure_worker_logging()
 log = logging.getLogger("ai_business_os.worker")
 
 

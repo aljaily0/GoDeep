@@ -43,6 +43,7 @@ from app.enterprise_core import (
 from app.models import (
     EngineeringRepository, EnterpriseApproval, ExecutionArtifact, KernelAgentExecution, Task, TaskPlan, TaskStep,
     VerificationRecord, now_utc)
+from app.api_contracts import validate_idempotency_key
 from app.problem import ProblemError
 from app.task_records_api import OPEN_CLASSIFICATIONS
 from app.tasks_api import task_v1_json
@@ -50,7 +51,6 @@ from app.tasks_api import task_v1_json
 APPROVE_OPERATION = "engineering.plan.execute"
 APPROVE_TARGET = "task_plan"
 EXECUTION_REQUEST_DOC_VERSION = "engineering-execution-request/1"
-_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,200}$")
 RATE_LIMIT, RATE_WINDOW = 5, 60.0
 
 _REPO_ERROR_STATUS = {"repository_not_found": 404, "repository_disabled": 409, "repository_root_not_configured": 403,
@@ -164,11 +164,7 @@ def create_engineering_router(current_user: Callable, kernel_provider: Callable[
             return False
 
     def idem(key: str | None) -> str:
-        if not key:
-            raise ProblemError(428, "idempotency_key_required", "An Idempotency-Key header is required")
-        if not _IDEMPOTENCY_KEY.match(key):
-            raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
-        return key
+        return validate_idempotency_key(key)
 
     def repo_error(exc: RepoAuthError) -> ProblemError:
         return ProblemError(_REPO_ERROR_STATUS.get(exc.code, 409), exc.code, exc.message)

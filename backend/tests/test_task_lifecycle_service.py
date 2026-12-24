@@ -61,7 +61,7 @@ def force_state(db, task, state, commit=True):
     db.refresh(task)
 
 
-def go(w, task, to, op="moved", reason="", **kw):
+def go(w, task, to, op="started", reason="", **kw):
     ev = tl.transition(w.db, task, to, actor_user_id=w.u, operation=op, reason=reason, **kw)
     w.db.commit()
     return ev
@@ -83,14 +83,14 @@ def test_every_allowed_and_forbidden_transition(world, src):
         task = new_task(w, title=f"{src}->{dst}", commit=False)
         force_state(w.db, task, src, commit=False)
         if dst in tl.TRANSITIONS[src]:
-            ev = tl.transition(w.db, task, dst, actor_user_id=w.u, operation="moved")
+            ev = tl.transition(w.db, task, dst, actor_user_id=w.u, operation="started")
             assert (task.journey_state, task.status) == (dst, tl.STATUS_FOR[dst])
             assert (ev.from_state, ev.to_state, ev.to_status) == (src, dst, tl.STATUS_FOR[dst])
             w.db.refresh(task)
             assert (task.journey_state, task.status) == (dst, tl.STATUS_FOR[dst])        # persisted
         else:
             with pytest.raises(ProblemError) as exc:
-                tl.transition(w.db, task, dst, actor_user_id=w.u, operation="moved")
+                tl.transition(w.db, task, dst, actor_user_id=w.u, operation="started")
             expected = "task_reopen_required" if (src in tl.REOPENABLE and dst == tl.CREATED) else "invalid_task_transition"
             assert exc.value.status_code == 409 and exc.value.code == expected, (src, dst)
             w.db.refresh(task)
@@ -197,7 +197,7 @@ def test_guard_switch_can_be_turned_off(world, monkeypatch):
 def test_event_sequence_audit_and_outbox_are_written_together(world):
     w = world
     task = new_task(w)
-    go(w, task, tl.AWAITING_APPROVAL, "submitted")
+    go(w, task, tl.AWAITING_APPROVAL, "plan_ready")
     go(w, task, tl.APPROVED, "approved", reason="ok", details={"via": "test"})
     go(w, task, tl.EXECUTING, "started")
     events = tl.list_events(w.db, w.a, task.id)
@@ -207,7 +207,7 @@ def test_event_sequence_audit_and_outbox_are_written_together(world):
     assert [e.to_status for e in events] == ["pending", "pending", "approved", "in_progress"]
     assert events[2].reason == "ok" and events[2].actor_user_id == w.u and events[2].actor_kind == "user"
     actions = {r[0] for r in w.db.execute(select(EnterpriseAuditEvent.action).where(EnterpriseAuditEvent.organization_id == w.a))}
-    assert {"task.submitted", "task.approved", "task.started"} <= actions
+    assert {"task.plan_ready", "task.approved", "task.started"} <= actions
     types = {r[0] for r in w.db.execute(select(OutboxEvent.event_type).where(OutboxEvent.organization_id == w.a))}
     assert {"aurora.task.approved.v1", "aurora.task.started.v1"} <= types
     custom = tl.transition(w.db, task, tl.COMPLETED, actor_user_id=None, actor_kind="agent", operation="completed",

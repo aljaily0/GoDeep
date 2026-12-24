@@ -206,7 +206,7 @@ class RaisingRedis(FakeRedis):
         super().__init__()
         self.exc = exc
 
-    def xadd(self, stream, fields):
+    def xadd(self, stream, fields, **kw):
         raise self.exc
 
 

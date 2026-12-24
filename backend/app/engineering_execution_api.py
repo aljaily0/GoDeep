@@ -29,11 +29,11 @@ from app.enterprise_core import (
     TenantContext, build_tenant_dependencies, decode_cursor, encode_cursor, idempotency_lookup, idempotency_store,
     request_fingerprint)
 from app.models import ExecutionArtifact, KernelAgentExecution, Task
+from app.api_contracts import validate_idempotency_key
 from app.problem import ProblemError
 from app.task_records_api import OPEN_CLASSIFICATIONS
 from app.tasks_api import task_v1_json
 
-_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,200}$")
 _CHANGE = {"add": "added", "modify": "modified", "delete": "deleted"}
 _SCAN_LIMIT = 500
 
@@ -88,11 +88,7 @@ def create_engineering_execution_router(current_user: Callable, kernel_provider:
             return False
 
     def idem(key: str | None) -> str:
-        if not key:
-            raise ProblemError(428, "idempotency_key_required", "An Idempotency-Key header is required")
-        if not _IDEMPOTENCY_KEY.match(key):
-            raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
-        return key
+        return validate_idempotency_key(key)
 
     def refuse(exc: exe.ExecutionRefused) -> ProblemError:
         return ProblemError(exc.status, exc.code, exc.message)

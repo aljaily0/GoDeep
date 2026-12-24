@@ -55,6 +55,11 @@ def configure_logging() -> None:
     root.addHandler(handler)
     root.setLevel(level)
 
+def configure_worker_logging() -> None:
+    """Same JSON logging as the API for worker entrypoints (correlation_id is included while a worker scope is bound)."""
+    configure_logging()
+
+
 class PrometheusMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         started = __import__("time").perf_counter()

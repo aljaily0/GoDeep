@@ -218,7 +218,7 @@ class FakeRedis:
     def __init__(self):
         self.sent = []
 
-    def xadd(self, stream, fields):
+    def xadd(self, stream, fields, **kw):
         self.sent.append((stream, fields))
 
 

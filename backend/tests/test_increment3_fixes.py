@@ -115,10 +115,10 @@ def test_i2b5_relay_publishes_in_order_and_marks_prefix_on_failure(env):
     post_approval(client, ids["a"], h["admin_a"])
 
     class Dies(FakeRedis):
-        def xadd(self, stream, fields):
+        def xadd(self, stream, fields, **kw):
             if len(self.sent) == 1:
                 raise ConnectionError("down")
-            super().xadd(stream, fields)
+            super().xadd(stream, fields, **kw)
 
     db, r = Session(), Dies()
     with pytest.raises(ConnectionError):
@@ -140,9 +140,9 @@ def test_i2b5_second_relay_does_not_publish_concurrently(env):
     results = {}
 
     class Slow(FakeRedis):
-        def xadd(self, stream, fields):
+        def xadd(self, stream, fields, **kw):
             results["second"] = relay_outbox_events_once(db2, FakeRedis())   # while first relay is mid-publish
-            super().xadd(stream, fields)
+            super().xadd(stream, fields, **kw)
 
     assert relay_outbox_events_once(db1, Slow()) == 1
     assert results["second"] == 0

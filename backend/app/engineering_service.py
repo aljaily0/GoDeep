@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aurora.ai_gateway.contracts import GatewayDenied
+from aurora.ai_gateway.gateway import MAX_RETRIES, MAX_RETRY_DELAY
 from aurora.contracts import utc_now
 from aurora.engineering.agent import (
     AGENT_ID, AGENT_REF, AGENT_VERSION, AgentOutputInvalid, AgentRunContext, EngineeringIntelligenceAgent,
@@ -49,7 +50,8 @@ from app.agent_kernel import redact_payload
 from app.ai_gateway_service import _KernelKillSwitch, build_gateway, session_factory_for
 from app.config import settings
 from app.engineering_repos import RepoAuthError, provider_for
-from app.enterprise_core import append_audit_event, enqueue_outbox_event, set_rls_org
+from app.enterprise_core import CURRENT_POLICY_VERSION, append_audit_event, enqueue_outbox_event, set_rls_org
+from app.problem import get_correlation_id, get_trace_id
 from app.kernel_stores import PgWorkflowHistoryStore
 from app.models import (
     EngineeringRepository, ExecutionArtifact, KernelAgentExecution, Task, TaskPlan, TaskStep, VerificationRecord, now_utc)
@@ -113,13 +115,30 @@ def history_key(config: Any = settings) -> bytes:
     return (config.aurora_workflow_history_key or "").encode()
 
 
+# Activity leases. INVARIANT: a lease outlives the activity's own worst-case run time, so no second worker can take over
+# (and re-run) an activity that is still running. Recovery after a real crash waits for the lease to expire.
+DEFAULT_LEASE_SECONDS = 300.0
+LEASE_MARGIN_SECONDS = 300.0        # pre-dispatch work (normalisation, routing), persistence, container start-up
+
+
+def ai_activity_bound(config: Any, timeout_seconds: float) -> float:
+    """Worst case of one gateway call: every configured provider tried, each with all retries and back-off delays."""
+    providers = max(1, len([p for p in str(config.aurora_ai_providers or "").split(",") if p.strip()]))
+    return providers * (MAX_RETRIES + 1) * (float(timeout_seconds) + MAX_RETRY_DELAY)
+
+
+def analysis_leases(config: Any) -> dict[str, float]:
+    bound = ai_activity_bound(config, config.aurora_ai_local_timeout_seconds) + LEASE_MARGIN_SECONDS
+    return {"eng.interpret": max(DEFAULT_LEASE_SECONDS, bound), "eng.plan": max(DEFAULT_LEASE_SECONDS, bound)}
+
+
 def build_engine(rt: EngineeringRuntime, org: int, *, clock=None, worker_id: str | None = None) -> InProcessWorkflowEngine:
     acts = EngineeringActivities(rt)
     return InProcessWorkflowEngine(
         PgWorkflowHistoryStore(rt.session_factory, str(org)), {WORKFLOW_NAME: engineering_analysis_workflow},
         acts.registry(), worker_id=worker_id or rt.worker_id, clock=clock or rt.clock,
         kill_switches=_KernelKillSwitch(rt.session_factory, rt.kernel_provider),   # fail closed (engine + gateway)
-        history_key=history_key(rt.config), lease_seconds=300.0)
+        history_key=history_key(rt.config), lease_seconds=DEFAULT_LEASE_SECONDS, activity_leases=analysis_leases(rt.config))
 
 
 # ----------------------------------------------------------------------------------------------------- small helpers
@@ -256,9 +275,11 @@ def start_run(db: Session, *, org: int, task: Task, repo: EngineeringRepository,
     commits, then schedules `advance_execution` (the worker recovers it if that never happens)."""
     ex = KernelAgentExecution(
         organization_id=org, task_id=task.id, agent_id=AGENT_ID, agent_version=AGENT_VERSION, status="running",
-        trace_id=uuid.uuid4().hex, requested_by_kind="user", requested_by_id=str(user_id))
+        trace_id=get_trace_id() or uuid.uuid4().hex, requested_by_kind="user", requested_by_id=str(user_id),
+        policy_version=CURRENT_POLICY_VERSION, correlation_id=(get_correlation_id() or "")[:64] or None)
     db.add(ex)
     db.flush()
+    ex.workflow_instance_id = instance_id(task.id, ex.id)
     doc = {"doc_version": "engineering-request/1", "title": title, "request_text": request_text,
            "repository": {"id": repo.id, "name": repo.name, "provider": repo.provider,
                           "classification": repo.classification},

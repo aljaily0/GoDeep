@@ -490,7 +490,10 @@ class EnterpriseAuditKeyBoundary(Base):
 class OutboxEvent(Base):
     """Transactional outbox: written in the same transaction as the state change."""
     __tablename__ = "outbox_events"
-    __table_args__ = (Index("ix_outbox_unpublished", "published_at", "created_at"),)
+    # uq_outbox_aggregate_seq (migration 0050) is the BACKSTOP of the per-aggregate ordering lock: a bypassed lock yields a duplicate
+    # version that fails instead of silently reordering.
+    __table_args__ = (Index("ix_outbox_unpublished", "published_at", "created_at"),
+                      UniqueConstraint("organization_id", "aggregate_type", "aggregate_id", "aggregate_seq", name="uq_outbox_aggregate_seq"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), index=True, nullable=False)
     event_type: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -505,6 +508,53 @@ class OutboxEvent(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # per-aggregate version 1,2,3... assigned under the aggregate lock (max+1). NULL only for rows written before migration 0050
+    # that the backfill could not reach (none after upgrade) or by older code.
+    aggregate_seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ConsumerAggregateCursor(Base):
+    """Consumer version check (migration 0050): the last aggregate_seq a consumer processed for one aggregate. Tenant table, FORCE RLS.
+    Updated in the SAME transaction as the handler's side effect and the inbox row."""
+    __tablename__ = "consumer_aggregate_cursors"
+    consumer_name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), primary_key=True)
+    aggregate_type: Mapped[str] = mapped_column(String(80), primary_key=True)
+    aggregate_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    last_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class ProcessedEvent(Base):
+    """Consumer inbox (migration 0050): ONE row per (consumer, event) whose handler side effect committed. Written in the same
+    transaction as that side effect, so a redelivered event finds the row and the handler never runs twice. Append-only."""
+    __tablename__ = "processed_events"
+    consumer_name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), index=True, nullable=False)
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class OutboxRequeueEvent(Base):
+    """Append-only evidence of every platform-operator attempt to requeue a dead-lettered outbox event (migration 0050). Platform-wide
+    (no RLS, like ai_platform_provider_events): only the platform router reads or writes it. Holds no event payload."""
+    __tablename__ = "outbox_requeue_events"
+    __table_args__ = (CheckConstraint("outcome IN ('applied','denied','failed')", name="ck_outbox_requeue_events_outcome"),
+                      UniqueConstraint("actor_user_id", "idempotency_key", name="uq_outbox_requeue_actor_key"))
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    outbox_event_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    organization_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(30), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(10), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    previous_attempts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    previous_last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    correlation_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
 
 
 class IdempotencyRecord(Base):
@@ -543,6 +593,10 @@ class KernelAgentExecution(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Execution identity (migration 0049): traceability only. NULL on rows that predate it / have no workflow.
+    workflow_instance_id: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
+    policy_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    correlation_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 # --- Task journey persistence (migration 0042, Phase 1; see docs/01-architecture/data-architecture/TASK_LIFECYCLE_PERSISTENCE.md) -------------------

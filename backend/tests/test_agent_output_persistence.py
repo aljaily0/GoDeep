@@ -78,7 +78,7 @@ def kenv(env):
         t = Task(company_id=org, title=f"task {name}", created_by=uid)
         db.add(t)
         db.flush()
-        transition(db, t, "APPROVED", actor_user_id=uid, operation="approve")
+        transition(db, t, "APPROVED", actor_user_id=uid, operation="approved")
         tasks[name] = t.id
     db.commit()
     db.close()

@@ -1,0 +1,27 @@
+# Engineering recovery worker (app.engineering_worker): advances durable engineering analyses and governed executions after
+# any API/worker crash. It is the backend image plus ONLY the Docker CLI, which it needs to start the hardened sandbox
+# containers (--network=none, read-only, cap-drop ALL, pinned image, --pull=never). The API image does NOT get the CLI.
+# Pin the CLI image by digest in production: --build-arg DOCKER_CLI_IMAGE=docker@sha256:<digest>
+ARG DOCKER_CLI_IMAGE=docker:27-cli
+FROM ${DOCKER_CLI_IMAGE} AS dockercli
+
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+
+WORKDIR /app
+RUN addgroup --system app && adduser --system --ingroup app app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+RUN chown -R app:app /app
+USER app
+
+# No HTTP port: a loop that only talks to PostgreSQL, the local model (loopback) and the Docker daemon.
+CMD ["python", "-m", "app.engineering_worker"]

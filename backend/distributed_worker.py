@@ -8,12 +8,13 @@ import socket
 import threading
 import time
 
+from app.observability import configure_worker_logging
 from app.distributed_runtime import (
     JOB_STREAM, CONSUMER_GROUP, claim_job, ensure_consumer_group,
     fail_job, finish_job, publish_outbox_once, redis_client, register_worker_heartbeat,
 )
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+configure_worker_logging()
 log = logging.getLogger("ai_business_os.distributed_worker")
 STOP = False
 

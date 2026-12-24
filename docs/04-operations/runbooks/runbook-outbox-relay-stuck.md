@@ -29,12 +29,11 @@ Also: `docker compose logs --tail 200 distributed-worker`, Redis health (`docker
 - **Worker alive, backlog growing, no "Outbox relay failed" logs, lock not held**: the relay thread may have died (the worker's main loop keeps heart-beating and `redis`/`DB` errors inside the thread are caught, but an unexpected exception kills it silently). Restart the worker. Record this: it is exactly the gap O5 in `required-instrumentation.md` closes.
 - **Backlog growing, "Outbox relay failed" with Redis errors**: this is a Redis outage; see `runbook-redis-failover.md`. After Redis returns the backlog drains in batches of 100 with no manual action; ordering is preserved per `seq`.
 - **Lock held by an old PID / dead connection**: a relay that lost its lock connection stops by design. A long-lived idle-in-transaction session holding the advisory lock blocks all relays: identify the PID above and `SELECT pg_terminate_backend(<pid>)` only after confirming it is a relay session (`application_name`/query text).
-- **Dead-lettered (poison) event**: do not delete rows. Read `last_error` (exception class only, by design) and reproduce with the event payload in a non-production environment. After fixing the cause (e.g. oversized/invalid field for the stream), re-enable by clearing the markers inside a transaction and with a second person's review:
-  `UPDATE outbox_events SET dead_lettered_at = NULL, attempts = 0, last_error = NULL WHERE id = '<id>' AND published_at IS NULL;`
-  Because ordering is by `seq`, re-enabled old events are published late, after newer ones: tell consumers.
+- **Dead-lettered (poison) event**: do not delete rows. Read `last_error` (exception class only, by design) and reproduce with the event payload in a non-production environment. After fixing the cause (e.g. oversized/invalid field for the stream), requeue through the AUDITED endpoint, never with manual SQL (Phase 6; `docs/01-architecture/platform-architecture/EVENTING.md`): `GET /api/v1/platform/outbox/dead-letters` (metadata only, cursor paged) then `POST /api/v1/platform/outbox/dead-letters/{event_id}/requeue` with `{"reason": "..."}` (>= 10 chars) and an `Idempotency-Key` header, as a Platform Operator (`AURORA_PLATFORM_OPERATOR_USER_IDS`). Every attempt is recorded in the append-only `outbox_requeue_events`.
+  While an event is dead-lettered, LATER events of the same aggregate are HELD (not skipped; gauge `aurora_outbox_held_events`, `aurora_outbox_dead_lettered_events`). The requeue releases them and they are published in order, so per-aggregate order is preserved.
 
 ## 4. Verify
 Backlog query returns 0 (or falling), `oldest_age_seconds` small, no new relay error logs for 15 minutes, a test consumer sees events on `aurora:events`.
 
 ## 5. Limits of this runbook
-Not exercised against a live broker failure. No automated dead-letter replay tool exists; building one (with audit event) is a follow-up.
+Not exercised against a live broker failure. The audited dead-letter requeue endpoint is covered by automated tests only, not rehearsed against a live broker failure.

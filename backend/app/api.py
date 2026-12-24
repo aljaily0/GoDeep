@@ -31,6 +31,7 @@ from app import task_lifecycle as lifecycle
 from app.ai_gateway_service import build_gateway, gateway_http_error, provenance_summary
 from app.ai_api import create_ai_router
 from app.ai_governance_api import create_ai_governance_router, create_ai_platform_router
+from app.outbox_admin_api import create_outbox_admin_router
 from aurora.ai_gateway.contracts import AIRequest, GatewayDenied, Message, Principal
 from aurora.retrieval import Classification
 from app.enterprise_core import TenantContext, append_audit_event, build_company_permission, set_rls_org
@@ -2888,4 +2889,5 @@ app.include_router(create_engineering_execution_router(current_user, _gateway_ke
 app.include_router(create_ai_router(current_user))
 app.include_router(create_ai_governance_router(current_user, _gateway_kernel))
 app.include_router(create_ai_platform_router(current_user))
+app.include_router(create_outbox_admin_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

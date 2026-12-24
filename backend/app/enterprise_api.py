@@ -22,6 +22,7 @@ from app.enterprise_core import (
     idempotency_lookup, idempotency_store, request_fingerprint, verify_audit_chain,
 )
 from app.models import EnterpriseApproval, EnterpriseAuditEvent, now_utc
+from app.api_contracts import validate_idempotency_key
 from app.problem import ProblemError
 
 # Engineering plan approvals (Phase 3) are created already decided by their dedicated endpoint, bound to the plan
@@ -129,10 +130,7 @@ def create_router(current_user: Callable) -> APIRouter:
     @router.post("/approvals", status_code=201)
     def request_approval(body: ApprovalRequestIn, ctx: TenantContext = Depends(require_permission("tasks.create")),
                          idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
-        if not idempotency_key:
-            raise ProblemError(428, "idempotency_key_required", "An Idempotency-Key header is required")
-        if not re.match(r"^[A-Za-z0-9._:-]{8,200}$", idempotency_key):
-            raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
+        validate_idempotency_key(idempotency_key)
         fp = request_fingerprint(body.model_dump())
         stored = idempotency_lookup(ctx.db, ctx, "approvals.request", idempotency_key, fp)
         if stored:

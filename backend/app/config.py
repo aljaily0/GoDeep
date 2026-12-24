@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -33,6 +34,9 @@ class Settings(BaseSettings):
     aurora_ai_codegen_timeout_seconds: int = 300
     # Platform Operators: comma separated user ids allowed to change GLOBAL provider state. Empty = nobody (fail closed).
     aurora_platform_operator_user_ids: str = ""
+    # Outbox relay: the events stream is trimmed to ~this many entries on every publish (approximate MAXLEN, never exact: cheap).
+    # Bounds Redis memory; a consumer group must keep up within this window. 1_000..100_000_000, validated at startup.
+    outbox_stream_maxlen: int = Field(default=1_000_000, ge=1_000, le=100_000_000)
     # Other provider keys: development convenience only (aurora_ai_env_secrets=true); production reads Vault.
     gemini_api_key: str = ""
     groq_api_key: str = ""

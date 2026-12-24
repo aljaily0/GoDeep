@@ -158,10 +158,10 @@ class PoisonRedis(FakeRedis):
     def __init__(self, poison_ids=(), exc=ValueError("bad"), fail=False):
         super().__init__(); self.poison, self.exc, self.fail = set(poison_ids), exc, fail
 
-    def xadd(self, stream, fields):
+    def xadd(self, stream, fields, **kw):
         if self.fail or fields["event_id"] in self.poison:
             raise self.exc
-        super().xadd(stream, fields)
+        super().xadd(stream, fields, **kw)
 
 
 def test_i3b5_poison_event_is_dead_lettered_and_does_not_block_others(kenv):
@@ -221,8 +221,8 @@ def test_i3b4_pg_relay_stops_when_lock_connection_dies_and_leaks_no_lock(kenv):
     ids_ = _enqueue(db, ids["a"], 3)
 
     class KillLockRedis(FakeRedis):
-        def xadd(self, stream, fields):
-            super().xadd(stream, fields)
+        def xadd(self, stream, fields, **kw):
+            super().xadd(stream, fields, **kw)
             if len(self.sent) == 1:           # the lock-holding backend dies (network drop / failover / admin kill)
                 with engine.connect() as c:
                     pid = c.execute(text("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=:k"),

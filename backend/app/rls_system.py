@@ -37,6 +37,7 @@ SYSTEM_REASONS = frozenset({
     "kernel_global_kill",       # the platform-wide kill switch row (scope 'global', tenant_id '')
     "software_worker",          # claims approved runs of any tenant, then works per run
     "engineering_worker",       # Phase 3: finds running engineering analyses of any tenant, then works per tenant
+    "platform_outbox_admin",    # Phase 6: platform-operator listing / requeue of dead-lettered outbox events (cross-tenant, audited)
     "software_test_service",    # CLI that records isolated test results for one run id
     "overdue_notifications",    # scheduler scanning every tenant's overdue tasks
     "idempotency_purge",        # TTL cleanup across tenants

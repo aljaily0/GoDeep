@@ -101,6 +101,100 @@ def parse_vitest(path: str, units, root: Path) -> dict:
     return res
 
 
+_CREATE_SUSPENDED = 0x00000004
+
+
+class _KillJob:
+    """Windows Job Object holding a test process and ALL its descendants. taskkill /T follows parent PIDs, and an MSYS
+    bash -> subshell -> python chain breaks that chain, so a grandchild could survive the deadline and keep the output pipe
+    (and a database session) open. Job membership is inherited by every child process, whatever its parent PID says.
+    The process is started suspended, assigned, then resumed, so no child can be created outside the job."""
+
+    def __init__(self, k32, handle):
+        self.k32, self.handle = k32, handle
+
+    @classmethod
+    def attach(cls, proc):
+        import ctypes
+        from ctypes import wintypes
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+            k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+            k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+            k32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                raise OSError("CreateJobObject failed")
+            info = _ExtendedLimits()
+            info.basic.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                k32.CloseHandle(job)
+                raise OSError("SetInformationJobObject failed")
+            if not k32.AssignProcessToJobObject(job, int(proc._handle)):
+                k32.CloseHandle(job)
+                raise OSError("AssignProcessToJobObject failed")
+            return cls(k32, job), ""
+        except Exception as e:  # noqa: BLE001 - fall back to taskkill /T only; the evidence note says so
+            return None, f"job object unavailable ({type(e).__name__}): tree kill falls back to taskkill /T"
+        finally:
+            _resume(proc)
+
+    def active(self) -> int:
+        import ctypes
+        acct = _BasicAccounting()
+        if self.k32.QueryInformationJobObject(self.handle, 1, ctypes.byref(acct), ctypes.sizeof(acct), None):
+            return int(acct.ActiveProcesses)
+        return 0
+
+    def terminate(self) -> str:
+        n = self.active()
+        ok = self.k32.TerminateJobObject(self.handle, 1)
+        return f"job object terminated ({n} process(es))" if ok else "job object termination failed"
+
+    def close(self) -> int:
+        left = self.active()
+        self.k32.CloseHandle(self.handle)  # KILL_ON_JOB_CLOSE: anything still in the job is killed here
+        self.handle = None
+        return left
+
+
+def _resume(proc):
+    import ctypes
+    try:
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.argtypes = (ctypes.c_void_p,)
+        ntdll.NtResumeProcess(int(proc._handle))
+    except Exception:  # noqa: BLE001 - a process that cannot be resumed is caught by the deadline
+        pass
+
+
+if os.name == "nt":
+    import ctypes as _ct
+    from ctypes import wintypes as _wt
+
+    class _BasicLimits(_ct.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", _ct.c_longlong), ("PerJobUserTimeLimit", _ct.c_longlong), ("LimitFlags", _wt.DWORD),
+                    ("MinimumWorkingSetSize", _ct.c_size_t), ("MaximumWorkingSetSize", _ct.c_size_t), ("ActiveProcessLimit", _wt.DWORD),
+                    ("Affinity", _ct.c_size_t), ("PriorityClass", _wt.DWORD), ("SchedulingClass", _wt.DWORD)]
+
+    class _IoCounters(_ct.Structure):
+        _fields_ = [(n, _ct.c_ulonglong) for n in ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                                                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _ExtendedLimits(_ct.Structure):
+        _fields_ = [("basic", _BasicLimits), ("io", _IoCounters), ("ProcessMemoryLimit", _ct.c_size_t), ("JobMemoryLimit", _ct.c_size_t),
+                    ("PeakProcessMemoryUsed", _ct.c_size_t), ("PeakJobMemoryUsed", _ct.c_size_t)]
+
+    class _BasicAccounting(_ct.Structure):
+        _fields_ = [("TotalUserTime", _ct.c_longlong), ("TotalKernelTime", _ct.c_longlong), ("ThisPeriodTotalUserTime", _ct.c_longlong),
+                    ("ThisPeriodTotalKernelTime", _ct.c_longlong), ("TotalPageFaultCount", _wt.DWORD), ("TotalProcesses", _wt.DWORD),
+                    ("ActiveProcesses", _wt.DWORD), ("TotalTerminatedProcesses", _wt.DWORD)]
+
+
 def _kill_tree(proc) -> str:
     """Terminate the process AND every descendant (a wrapper such as cmd -> bash -> pytest must not leave the real test
     process running). Returns a short note that is recorded in the evidence summary."""
@@ -126,8 +220,9 @@ def execute(argv, cwd, env, timeout):
     """Run argv with an ENFORCED deadline. Returns (returncode | None, output, timed_out, cleanup_note).
     subprocess.run(timeout=) kills only the direct child and then waits for the output pipe, which a surviving grandchild
     keeps open, so it could hang forever; here the whole tree is terminated and every wait is bounded."""
-    kw = {} if os.name == "nt" else {"start_new_session": True}
+    kw = {"creationflags": _CREATE_SUSPENDED} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    job, job_note = _KillJob.attach(proc) if os.name == "nt" else (None, "")
     chunks: list[bytes] = []
 
     def _read():
@@ -141,11 +236,17 @@ def execute(argv, cwd, env, timeout):
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out, rc = True, None
-        note = _kill_tree(proc)
+        note = (job.terminate() + "; " if job else "") + _kill_tree(proc)
         try:
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             note += "; the direct child did not exit"
+    if job:  # closing the job kills every descendant still inside it (KILL_ON_JOB_CLOSE): no orphaned test workers
+        left = job.close()
+        if left:
+            note = (note + "; " if note else "") + f"{left} leftover descendant process(es) terminated with the job"
+    if job_note:
+        note = (note + "; " if note else "") + job_note
     reader.join(timeout=30)
     if reader.is_alive():
         note = (note + "; " if note else "") + "output pipe still held by a descendant (not waited for)"

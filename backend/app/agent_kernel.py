@@ -578,7 +578,8 @@ def execute_agent_on_task(db: Session, kernel: AgentKernel, ctx: TenantContext, 
             problem = ("kill_switch_active", f"{scope} kill switch active")
     row = KernelAgentExecution(
         organization_id=ctx.organization_id, task_id=task.id, agent_id=agent_id, status="running",
-        requested_by_kind=principal.kind, requested_by_id=principal.id)
+        requested_by_kind=principal.kind, requested_by_id=principal.id,
+        policy_version=CURRENT_POLICY_VERSION, correlation_id=(get_correlation_id() or "")[:64] or None)   # inline run: no workflow instance
     db.add(row)
     db.flush()
     if problem is not None:

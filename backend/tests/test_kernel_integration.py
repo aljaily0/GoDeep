@@ -394,11 +394,11 @@ def test_relay_loop_backoff_idle_and_graceful_stop(kenv):
     class Flaky(FakeRedis):
         fails = 2
 
-        def xadd(self, stream, fields):
+        def xadd(self, stream, fields, **kw):
             if self.fails:
                 self.fails -= 1
                 raise ConnectionError("redis down")
-            super().xadd(stream, fields)
+            super().xadd(stream, fields, **kw)
 
     redis, delays, state = Flaky(), [], {"n": 0}
 

@@ -167,6 +167,68 @@ services:
     depends_on:
       db-provision:
         condition: service_completed_successfully
+  # Engineering recovery worker (owner-approved 2026-12-24; docs/04-operations/deployment/ENGINEERING_WORKER.md).
+  # Opt-in: `docker compose --profile engineering up -d engineering-worker`.
+  # SECURITY: the Docker socket is root-equivalent on this host. It is mounted ONLY here (never into the API), the container
+  # drops every capability, cannot gain privileges, has a read-only root filesystem, and the sandboxes it starts are
+  # hardened (--network=none, read-only, cap-drop ALL, pinned image, --pull=never). Prefer a dedicated execution host.
+  # Paths are mounted at the SAME absolute path as on the host: the daemon resolves the sandbox bind mounts on the host.
+  # The local model must be loopback (validated): run it in the ollama service whose network namespace this worker shares.
+  engineering-ollama:
+    image: ${AURORA_OLLAMA_IMAGE:?Set AURORA_OLLAMA_IMAGE to a digest-pinned ollama image}
+    profiles: [engineering]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434   # loopback only: reachable from this namespace (the worker), not from the networks
+    volumes:
+    - ${AURORA_OLLAMA_MODELS_DIR:?Set AURORA_OLLAMA_MODELS_DIR (pre-provisioned models)}:/root/.ollama
+    networks:
+    - internal
+    - aurora-ha
+  engineering-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.engineering-worker
+    profiles: [engineering]
+    restart: unless-stopped
+    network_mode: service:engineering-ollama
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
+      AURORA_LOCAL_AI_BASE_URL: http://127.0.0.1:11434/v1
+      AURORA_ENGINEERING_WORKSPACE_ROOT: ${AURORA_ENGINEERING_WORKSPACE_DIR:?Set AURORA_ENGINEERING_WORKSPACE_DIR (absolute host path)}
+      AURORA_ENGINEERING_DOCKER: docker
+      ENGINEERING_WORKER_INTERVAL_SECONDS: ${ENGINEERING_WORKER_INTERVAL_SECONDS:-5}
+    command:
+    - python
+    - -m
+    - app.engineering_worker
+    user: app
+    group_add:
+    - ${AURORA_DOCKER_SOCKET_GID:?Set AURORA_DOCKER_SOCKET_GID (group id owning /var/run/docker.sock)}
+    read_only: true
+    tmpfs:
+    - /tmp:size=64m
+    cap_drop:
+    - ALL
+    security_opt:
+    - no-new-privileges:true
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
+    - /var/run/docker.sock:/var/run/docker.sock
+    - ${AURORA_ENGINEERING_WORKSPACE_DIR}:${AURORA_ENGINEERING_WORKSPACE_DIR}
+    - ${AURORA_ENGINEERING_REPOS_DIR:?Set AURORA_ENGINEERING_REPOS_DIR (absolute host path of the registered repositories)}:${AURORA_ENGINEERING_REPOS_DIR}:ro
+    depends_on:
+      db-provision:
+        condition: service_completed_successfully
   backup:
     build:
       context: ./backend

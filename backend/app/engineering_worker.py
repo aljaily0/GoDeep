@@ -28,6 +28,8 @@ from sqlalchemy.orm import Session
 from app import engineering_execution_service as exe
 from app import engineering_service as svc
 from app.models import KernelAgentExecution
+from app.observability import configure_worker_logging
+from app.problem import correlation_scope
 from app.rls_system import system_session
 
 log = logging.getLogger("ai_business_os.engineering_worker")
@@ -51,6 +53,16 @@ def pending_executor_executions(session_factory: Callable[[], Session], *, limit
     return [(int(o), int(i)) for o, i in rows]
 
 
+def _correlation_of(db_factory: Callable[[], Session], org: int, execution_id: int) -> str | None:
+    """The correlation id recorded when the run was requested (None when unknown: the scope then mints a `wrk-` id)."""
+    try:
+        with system_session("engineering_worker", db_factory) as db:
+            return db.execute(select(KernelAgentExecution.correlation_id).where(
+                KernelAgentExecution.organization_id == org, KernelAgentExecution.id == execution_id)).scalar()
+    except Exception:                                                      # noqa: BLE001 - traceability must not block work
+        return None
+
+
 def advance_pending(db_factory: Callable[[], Session], *, limit: int = 10, kernel_provider: Callable | None = None,
                     runtime: svc.EngineeringRuntime | None = None, clock=None) -> int:
     """Advance up to `limit` running analyses and `limit` running executions once; returns how many were attempted. Never
@@ -62,13 +74,15 @@ def advance_pending(db_factory: Callable[[], Session], *, limit: int = 10, kerne
     done = 0
     for org, execution_id in pending_executions(db_factory, limit=limit):
         try:
-            svc.advance_execution(runtime, org, execution_id, clock=clock)
+            with correlation_scope(_correlation_of(db_factory, org, execution_id)):
+                svc.advance_execution(runtime, org, execution_id, clock=clock)
         except Exception:                                                  # noqa: BLE001 - isolate runs
             log.exception("engineering advance failed for execution %s", execution_id)
         done += 1
     for org, execution_id in pending_executor_executions(db_factory, limit=limit):
         try:
-            exe.advance_execution(runtime, org, execution_id, clock=clock)
+            with correlation_scope(_correlation_of(db_factory, org, execution_id)):
+                exe.advance_execution(runtime, org, execution_id, clock=clock)
         except Exception:                                                  # noqa: BLE001 - isolate runs
             log.exception("engineering execution advance failed for execution %s", execution_id)
         done += 1
@@ -80,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="run one pass and exit")
     parser.add_argument("--limit", type=int, default=10)
     args = parser.parse_args(argv)
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_worker_logging()
     from app.db import SessionLocal
     from app.agent_kernel import get_agent_kernel
     interval = max(1.0, float(os.getenv("ENGINEERING_WORKER_INTERVAL_SECONDS", "5")))

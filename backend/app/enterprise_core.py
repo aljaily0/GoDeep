@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, Request
-from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy import delete, event, exists, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.audit_keys import HASH_ALG_HMAC, HASH_ALG_LEGACY, get_keyring, hmac_hex
 from app.db import get_db
@@ -24,7 +24,8 @@ from app.models import (
     IdempotencyRecord, Membership,
     OutboxEvent, User, now_utc,
 )
-from app.metrics import OUTBOX_PUBLISH_FAILURES, OUTBOX_PUBLISHED, record_rls_check
+from app.metrics import (OUTBOX_DEAD_LETTERED, OUTBOX_HELD, OUTBOX_PUBLISH_FAILURES, OUTBOX_PUBLISHED,
+                         record_rls_check)
 from app.problem import ProblemError, get_correlation_id
 
 GENESIS_HASH = "0" * 64
@@ -506,16 +507,41 @@ def _monotonic_now() -> datetime:
         return t
 
 
+def _lock_outbox_aggregate(db: Session, organization_id: int, aggregate_type: str, aggregate_id: str) -> None:
+    """PostgreSQL only: serialise enqueues for ONE aggregate until commit/rollback (transaction-scoped advisory lock).
+
+    `seq` is drawn by the INSERT that follows, i.e. AFTER this lock is held; the lock is held until the transaction ends. So a
+    second transaction that enqueues for the same (organization, aggregate_type, aggregate_id) cannot draw its seq until the first
+    has committed or rolled back: within an aggregate, seq order == commit order, and the relay can never see a later-seq row of an
+    aggregate while an earlier-seq row of it is still uncommitted. (A 64-bit hash collision only over-serialises two aggregates.)
+    Cross-aggregate commit skew is NOT prevented and not promised (docs/01-architecture/platform-architecture/EVENTING.md).
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    key = f"outbox:{organization_id}:{aggregate_type}:{aggregate_id}"
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": key})
+
+
 def enqueue_outbox_event(db: Session, organization_id: int, event_type: str, aggregate_type: str,
                          aggregate_id, payload: dict) -> OutboxEvent:
-    """Write a versioned event (e.g. aurora.approval.requested.v1) in the caller's transaction."""
+    """Write a versioned event (e.g. aurora.approval.requested.v1) in the caller's transaction.
+
+    Fail closed: the type must be registered in app.event_contracts and the payload must carry the registered required keys,
+    otherwise EventContractError (a ValueError) is raised and nothing is written."""
     if not event_type.startswith("aurora.") or not event_type.rsplit(".", 1)[-1].startswith("v"):
         raise ValueError("event_type must look like aurora.<domain>.<name>.v<N>")
+    from app.event_contracts import validate_event
+    validate_event(event_type, aggregate_type, payload)
+    _lock_outbox_aggregate(db, organization_id, aggregate_type, str(aggregate_id))
+    db.flush()      # earlier rows of this transaction are visible to the max() below
+    next_seq = (db.execute(select(func.max(OutboxEvent.aggregate_seq)).where(
+        OutboxEvent.organization_id == organization_id, OutboxEvent.aggregate_type == aggregate_type,
+        OutboxEvent.aggregate_id == str(aggregate_id))).scalar() or 0) + 1     # under the lock; uq_outbox_aggregate_seq is the backstop
     row = OutboxEvent(
         id=str(uuid.uuid4()), organization_id=organization_id, event_type=event_type,
         aggregate_type=aggregate_type, aggregate_id=str(aggregate_id),
         payload=json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str),
-        correlation_id=get_correlation_id(), created_at=_monotonic_now(),
+        correlation_id=get_correlation_id(), created_at=_monotonic_now(), aggregate_seq=next_seq,
     )
     db.add(row)
     db.flush()
@@ -738,8 +764,46 @@ def _record_relay_failure(db: Session, event_id: str, exc: BaseException) -> boo
     return dead
 
 
+def _outbox_order_key(model):
+    """The relay's total order: seq (PostgreSQL), then (created_at, id) where there is no sequence (SQLite tests)."""
+    return tuple_(func.coalesce(model.seq, 0), model.created_at, model.id)
+
+
+def _held_by_dead_letter(model=OutboxEvent):
+    """SQL predicate: an EARLIER event of the same (organization_id, aggregate_type, aggregate_id) is dead-lettered and not
+    published, so this event must wait (per-aggregate order is never traded for progress; a requeue releases it)."""
+    d = aliased(OutboxEvent)
+    return exists().where(
+        d.organization_id == model.organization_id, d.aggregate_type == model.aggregate_type,
+        d.aggregate_id == model.aggregate_id, d.published_at.is_(None), d.dead_lettered_at.is_not(None),
+        _outbox_order_key(d) < _outbox_order_key(model))
+
+
+def outbox_backlog_stats(db: Session) -> dict[str, int]:
+    """{'dead_lettered', 'held'}: dead-lettered unpublished events, and live events held behind one of them."""
+    dead = db.execute(select(func.count()).select_from(OutboxEvent).where(
+        OutboxEvent.published_at.is_(None), OutboxEvent.dead_lettered_at.is_not(None))).scalar() or 0
+    held = 0
+    if dead:
+        held = db.execute(select(func.count()).select_from(OutboxEvent).where(
+            OutboxEvent.published_at.is_(None), OutboxEvent.dead_lettered_at.is_(None), _held_by_dead_letter())).scalar() or 0
+    return {"dead_lettered": int(dead), "held": int(held)}
+
+
+def _xadd_maxlen() -> int:
+    from app.config import settings
+    return int(settings.outbox_stream_maxlen)
+
+
 def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream: str | None = None) -> int:
     """Publish unpublished outbox_events to the Redis events stream (distributed_runtime.EVENT_STREAM), in order.
+
+    Per-aggregate order (Phase 6): an event is never published while an EARLIER event (lower seq) of the same aggregate is
+    unpublished. A dead-lettered earlier event HOLDS the aggregate's later events (not skipped; counted in
+    aurora_outbox_held_events and visible through outbox_backlog_stats) until an operator requeues it. Commit order (PostgreSQL):
+    enqueue takes a transaction-scoped advisory lock per aggregate BEFORE drawing seq (_lock_outbox_aggregate), so within an
+    aggregate seq order == commit order and the relay never sees a later row while an earlier one is uncommitted. There is NO
+    global order guarantee across aggregates or tenants.
 
     Ordering (I2B-5, I3B-5): a single PostgreSQL session-level advisory lock (held on a dedicated connection) lets
     only one relay publish at a time. Order is the DATABASE sequence `seq` (assigned at insert, so no cross-host
@@ -762,29 +826,33 @@ def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream
             if not got:
                 return 0
         rows = db.execute(select(OutboxEvent).where(OutboxEvent.published_at.is_(None),
-                                                    OutboxEvent.dead_lettered_at.is_(None))
+                                                    OutboxEvent.dead_lettered_at.is_(None),
+                                                    ~_held_by_dead_letter())
                           .order_by(OutboxEvent.seq, OutboxEvent.created_at, OutboxEvent.id).limit(limit)
                           ).scalars().all()
-        batch = [(r.id, {
-            "event_id": r.id, "event_type": r.event_type, "organization_id": str(r.organization_id),
-            "aggregate_type": r.aggregate_type, "aggregate_id": r.aggregate_id,
-            "correlation_id": r.correlation_id, "payload": r.payload}) for r in rows]
+        from app.event_contracts import build_envelope
+        batch = [(r.id, build_envelope(r), (r.organization_id, r.aggregate_type, r.aggregate_id)) for r in rows]
         db.commit()  # end the read transaction: nothing is held during network I/O
         done: list[str] = []
+        held_now: set[tuple] = set()      # aggregates whose event was dead-lettered in THIS batch: their later events wait
+        maxlen = _xadd_maxlen()
         try:
-            for event_id, fields in batch:
+            for event_id, fields, aggregate in batch:
+                if aggregate in held_now:
+                    continue
                 if lock_conn is not None:   # raises if the lock connection died: the lock is gone, stop publishing
                     lock_conn.execute(text("SELECT 1"))
                     lock_conn.commit()
                 try:
-                    redis_client.xadd(stream or EVENT_STREAM, fields)
+                    redis_client.xadd(stream or EVENT_STREAM, fields, maxlen=maxlen, approximate=True)
                 except Exception as exc:
                     if _is_transient_publish_error(exc):
                         OUTBOX_PUBLISH_FAILURES.labels("transient").inc()
                         raise
                     OUTBOX_PUBLISH_FAILURES.labels("poison").inc()
                     if _record_relay_failure(db, event_id, exc):
-                        continue            # dead-lettered: move on to the next event
+                        held_now.add(aggregate)     # dead-lettered: other aggregates go on, this one is HELD (not skipped)
+                        continue
                     raise
                 done.append(event_id)
         finally:
@@ -793,6 +861,13 @@ def relay_outbox_events_once(db: Session, redis_client, limit: int = 100, stream
                            .execution_options(synchronize_session=False))
                 db.commit()
                 OUTBOX_PUBLISHED.inc(len(done))   # counted once the published_at mark is committed
+            try:                                   # backlog gauges: dead-lettered / held counts after this pass (never fails the relay)
+                stats = outbox_backlog_stats(db)
+                OUTBOX_DEAD_LETTERED.set(stats["dead_lettered"])
+                OUTBOX_HELD.set(stats["held"])
+                db.commit()
+            except Exception:
+                db.rollback()
         return len(done)
     finally:
         if lock_conn is not None:
@@ -851,7 +926,9 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         # AI governance (migration 0047)
                         "ai_model_approvals", "ai_egress_policies", "ai_egress_audit",
                         # AI provider controls + public-query confirmations (migration 0048)
-                        "ai_provider_tenant_controls", "ai_public_query_confirmations")
+                        "ai_provider_tenant_controls", "ai_public_query_confirmations",
+                        # consumer inbox + per-aggregate version cursor (migration 0050, Phase 6)
+                        "processed_events", "consumer_aggregate_cursors")
 
 
 def is_strict_environment(environment: str | None) -> bool:

@@ -41,7 +41,7 @@ from aurora.agent_contract import (AgentCapability, AgentManifest, AutonomyLevel
 from aurora.ai_gateway.contracts import GatewayDenied
 from aurora.engineering.execution import (
     CHANGESET_SCHEMA, CODEGEN_AGENT_ID, CODEGEN_AGENT_REF, CODEGEN_AGENT_VERSION, CODEGEN_PROMPT_VERSION,
-    EXECUTION_WORKFLOW_NAME, RESULT_VERIFIER_PRINCIPAL, CodegenContext, CodegenError, ExecutionCancelled,
+    EXECUTION_WORKFLOW_NAME, PROFILES, RESULT_VERIFIER_PRINCIPAL, CodegenContext, CodegenError, ExecutionCancelled,
     GatewayCodingWorker, PlanScopeError, PreparedWorkspace, ProfileUnavailable, VerifierRefused, WorkspaceError,
     cleanup, engineering_execution_workflow, finalize_result, get_profile, kill_execution_containers, plan_coverage,
     prepare_workspace, profile_json, read_source_files, run_checks, scope_from_plan, verify_result)
@@ -57,7 +57,8 @@ from app.agent_kernel import engineering_agent_enabled
 from app.ai_gateway_service import _KernelKillSwitch
 from app.config import settings
 from app.engineering_repos import RepoAuthError, provider_for, source_dir
-from app.enterprise_core import append_audit_event, enqueue_outbox_event
+from app.enterprise_core import CURRENT_POLICY_VERSION, append_audit_event, enqueue_outbox_event
+from app.problem import get_correlation_id, get_trace_id
 from app.kernel_stores import PgWorkflowHistoryStore
 from app.models import (EngineeringRepository, KernelAgentExecution, Task, TaskPlan, VerificationRecord, now_utc)
 
@@ -313,9 +314,11 @@ def start_execution(db: Session, *, org: int, task: Task, user_id: int, kernel: 
         raise ExecutionRefused(exc.code, "The repository has no available execution profile") from None
     ex = KernelAgentExecution(
         organization_id=org, task_id=task.id, agent_id=EXECUTOR_AGENT_ID, agent_version=EXECUTOR_AGENT_VERSION,
-        status="running", trace_id=uuid.uuid4().hex, requested_by_kind="user", requested_by_id=str(user_id))
+        status="running", trace_id=get_trace_id() or uuid.uuid4().hex, requested_by_kind="user", requested_by_id=str(user_id),
+        policy_version=CURRENT_POLICY_VERSION, correlation_id=(get_correlation_id() or "")[:64] or None)
     db.add(ex)
     db.flush()
+    ex.workflow_instance_id = instance_id(task.id, ex.id)
     append_audit_event(db, org, user_id, "engineering.execution.started", "agent_execution", ex.id,
                        {"task_id": task.id, "execution_id": ex.id, "agent": EXECUTOR_REF, "trace_id": ex.trace_id,
                         "plan_version": plan.version, "plan_digest": plan.content_digest, "repository_id": repo.id,
@@ -939,13 +942,22 @@ class ExecutionActivities:
 
 
 # ---------------------------------------------------------------------------------------------------- advancement
+def execution_leases(config: Any) -> dict[str, float]:
+    """Per-activity leases above each activity's hard deadline (see engineering_service.analysis_leases)."""
+    sandbox = max(p.timeout_seconds for p in PROFILES.values())
+    checks = 2 * sandbox + svc.LEASE_MARGIN_SECONDS                     # build + tests, one container start each
+    gen = svc.ai_activity_bound(config, config.aurora_ai_codegen_timeout_seconds) + svc.LEASE_MARGIN_SECONDS
+    return {"exe.generate": max(svc.DEFAULT_LEASE_SECONDS, gen), "exe.build_test": checks, "exe.verify": checks}
+
+
 def build_engine(rt: svc.EngineeringRuntime, org: int, *, clock=None, worker_id: str | None = None) -> InProcessWorkflowEngine:
     acts = ExecutionActivities(rt)
     return InProcessWorkflowEngine(
         PgWorkflowHistoryStore(rt.session_factory, str(org)), {EXECUTION_WORKFLOW_NAME: engineering_execution_workflow},
         acts.registry(), worker_id=worker_id or rt.worker_id, clock=clock or rt.clock,
         kill_switches=_KernelKillSwitch(rt.session_factory, rt.kernel_provider),   # fail closed (engine + gateway)
-        history_key=svc.history_key(rt.config), lease_seconds=300.0)
+        history_key=svc.history_key(rt.config), lease_seconds=svc.DEFAULT_LEASE_SECONDS,
+        activity_leases=execution_leases(rt.config))
 
 
 def advance_execution(rt: svc.EngineeringRuntime, org: int, execution_id: int, *, clock=None):

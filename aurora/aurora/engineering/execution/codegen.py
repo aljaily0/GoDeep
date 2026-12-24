@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import contextvars
 import hashlib
 import json
 import threading
@@ -488,7 +489,8 @@ class GatewayCodingWorker:
                 box["res"] = self.gateway.infer(req, cancel=token)
             except BaseException as exc:                       # noqa: BLE001 - handed to the caller thread
                 box["exc"] = exc
-        t = threading.Thread(target=work, name="aurora-codegen-infer", daemon=True)
+        ctx = contextvars.copy_context()                      # the gateway audit keeps the caller's correlation id
+        t = threading.Thread(target=ctx.run, args=(work,), name="aurora-codegen-infer", daemon=True)
         t.start()
         exc: BaseException | None = None
         try:

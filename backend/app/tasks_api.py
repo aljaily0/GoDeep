@@ -24,6 +24,7 @@ from app.enterprise_core import (
 )
 from app import task_lifecycle as lifecycle
 from app.models import Membership, Task
+from app.api_contracts import validate_idempotency_key, validate_optional_idempotency_key
 from app.problem import ProblemError
 
 STATUSES = ("pending", "approved", "rejected", "in_progress", "completed")
@@ -61,10 +62,7 @@ def create_tasks_router(current_user: Callable) -> APIRouter:
     @router.post("", status_code=201)
     def create_task(body: TaskCreateIn, ctx: TenantContext = Depends(require_permission("tasks.create")),
                     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
-        if not idempotency_key:
-            raise ProblemError(428, "idempotency_key_required", "An Idempotency-Key header is required")
-        if not re.match(r"^[A-Za-z0-9._:-]{8,200}$", idempotency_key):
-            raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
+        validate_idempotency_key(idempotency_key)
         fp = request_fingerprint(body.model_dump(mode="json"))
         stored = idempotency_lookup(ctx.db, ctx, "tasks.create", idempotency_key, fp)
         if stored:
@@ -149,8 +147,7 @@ def create_tasks_router(current_user: Callable) -> APIRouter:
             raise ProblemError(422, "reason_required", f"A reason is required for this operation ({operation})")
         fp = None
         if idempotency_key:
-            if not re.match(r"^[A-Za-z0-9._:-]{8,200}$", idempotency_key):
-                raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
+            validate_optional_idempotency_key(idempotency_key)
             fp = request_fingerprint({"task_id": task_id, "operation": operation, "reason": reason})
             stored = idempotency_lookup(ctx.db, ctx, scope, idempotency_key, fp)
             if stored:

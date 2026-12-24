@@ -43,6 +43,7 @@ from aurora.retrieval import Classification
 
 from app.ai_gateway_service import (
     _KernelKillSwitch, build_gateway, gateway_http_error, get_health_registry, pinned_destination, session_factory_for)
+from app.api_contracts import decode_int_cursor_compat, encode_cursor
 from app.config import settings
 from app.db import get_db
 from app.enterprise_core import TenantContext, append_audit_event, build_tenant_dependencies
@@ -471,7 +472,7 @@ def create_ai_governance_router(current_user: Callable, kernel_provider: Callabl
 
     # ---------------------------------------------------------------------------------------------- egress audit
     @router.get("/ai-egress-audit")
-    def list_egress_audit(cursor: int | None = Query(None, ge=1, le=2**31 - 1), limit: int = Query(50, ge=1, le=200),
+    def list_egress_audit(cursor: str | None = Query(None, max_length=300), limit: int = Query(50, ge=1, le=200),
                           kind: str | None = Query(None, pattern=r"^(query|retrieval)$"),
                           decision: str | None = Query(None, pattern=r"^[a-z_]{1,30}$"),
                           ctx: TenantContext = Depends(require_permission("security.read"))):
@@ -480,8 +481,9 @@ def create_ai_governance_router(current_user: Callable, kernel_provider: Callabl
             q = q.where(AIEgressAudit.kind == kind)
         if decision:
             q = q.where(AIEgressAudit.decision == decision)
-        if cursor:
-            q = q.where(AIEgressAudit.id < cursor)
+        after = decode_int_cursor_compat(cursor)           # opaque cursor; the legacy raw-integer form is still accepted
+        if after:
+            q = q.where(AIEgressAudit.id < after)
         rows = list(ctx.db.execute(q.order_by(AIEgressAudit.id.desc()).limit(limit + 1)).scalars())
         page = rows[:limit]
         return {"items": [{
@@ -491,7 +493,7 @@ def create_ai_governance_router(current_user: Callable, kernel_provider: Callabl
             "url": r.url, "final_url": r.final_url, "resolved_ip": r.resolved_ip, "content_sha256": r.content_sha256,
             "license": json.loads(r.license) if r.license else None, "policy_version": r.policy_version,
             "actor_user_id": r.actor_user_id, "created_at": r.created_at.isoformat() if r.created_at else None}
-            for r in page], "next_cursor": page[-1].id if len(rows) > limit else None}
+            for r in page], "next_cursor": encode_cursor(page[-1].id) if len(rows) > limit else None}
 
     # -------------------------------------------------------------------------------------------- public query
     # Two steps, no exceptions: PREPARE never transmits; CONFIRM transmits only the exact query to the exact destination the
