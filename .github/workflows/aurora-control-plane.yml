@@ -38,7 +38,15 @@ jobs:
       - name: Static analysis
         run: ruff check .
       - name: Unit and policy tests
-        run: python -m pytest -q
+        shell: bash   # enables pipefail, so a pytest failure still fails the step
+        run: python -m pytest -q -rfE --tb=short 2>&1 | tee pytest.log
+      - name: Summarise failed tests
+        if: failure()
+        shell: bash
+        run: |
+          [ -f pytest.log ] || exit 0
+          summary=$(grep -E '^(FAILED|ERROR) |^[0-9]+ (passed|failed)|^=+ .*(passed|failed)' pytest.log | cut -c1-240 | tail -n 150 || true)
+          echo "::error title=Failed tests::${summary//$'\n'/%0A}"
       - name: Dependency vulnerability audit
         run: pip-audit
       - name: Static security analysis

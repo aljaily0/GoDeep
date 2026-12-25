@@ -43,7 +43,15 @@ jobs:
           # Disposable CI service container (not a real credential); tests create scratch databases on it.
           TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only-postgres-password@localhost:5432/aurora_ci
           DATABASE_URL: postgresql+psycopg://postgres:ci-only-postgres-password@localhost:5432/aurora_ci
-        run: python -m pytest -q
+        shell: bash   # enables pipefail, so a pytest failure still fails the step
+        run: python -m pytest -q -rfE --tb=short 2>&1 | tee pytest.log
+      - name: Summarise failed tests
+        if: failure()
+        shell: bash
+        run: |
+          [ -f pytest.log ] || exit 0
+          summary=$(grep -E '^(FAILED|ERROR) |^[0-9]+ (passed|failed)|^=+ .*(passed|failed)' pytest.log | cut -c1-240 | tail -n 150 || true)
+          echo "::error title=Failed tests::${summary//$'\n'/%0A}"
 
   frontend-build:
     runs-on: ubuntu-latest
