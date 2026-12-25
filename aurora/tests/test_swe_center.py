@@ -15,7 +15,7 @@ from aurora.execution import HumanApproval, HumanApprovalGate
 from aurora.execution_guard import ExecutionGuard, ListEventSink, StaticRequesterPolicy
 from aurora.platform_registry import ManifestRegistry
 from aurora.swe_contract import (
-    EvidenceBundle, EvidenceItem, LocalizationResult, PatchProposal, PatchScope, WorkOrder,
+    EvidenceBundle, PatchProposal, PatchScope, WorkOrder,
     WorkerIdentity, WorkerOutcome, WorkerStatus, sha256_text,
 )
 from aurora.swe_localize import localize
@@ -28,10 +28,10 @@ from aurora.swe_pipeline import (
     TOOL_READ, TOOL_REPAIR, TOOL_TESTS, evaluate_delivery, swe_center_manifest,
 )
 from aurora.swe_verifiers import (
-    ALL_VERIFIER_IDS, DEFAULT_REQUIRED_L2, DockerTestRunner, SubprocessTestRunner, V_APPLIES, V_BUDGET, V_DEPS,
+    DEFAULT_REQUIRED_L2, DockerTestRunner, SubprocessTestRunner, V_APPLIES, V_BUDGET, V_DEPS,
     V_SCOPE, V_TESTS, is_dependency_path, is_protected_path,
 )
-from aurora.swe_workers import OpenHandsWorker, PatchReplayWorker, WorkerContext
+from aurora.swe_workers import OpenHandsWorker, PatchReplayWorker
 from aurora.taint import Provenance, system, untrusted
 from aurora.tool_gateway import InjectionBlocked, ToolGateway
 from aurora.trust import Verdict

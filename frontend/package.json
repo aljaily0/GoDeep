@@ -25,5 +25,8 @@
     "node": ">=20 <23",
     "npm": ">=10"
   },
-  "packageManager": "npm@10.9.2"
+  "packageManager": "npm@10.9.2",
+  "overrides": {
+    "postcss": "^8.5.23"
+  }
 }

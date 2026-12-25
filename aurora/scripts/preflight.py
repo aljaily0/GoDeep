@@ -1,5 +1,4 @@
 import importlib
-import sys
 REQUIRED=("pydantic","fastapi","pytest")
 def main() -> int:
     missing=[]

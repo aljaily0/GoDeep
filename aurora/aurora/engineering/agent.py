@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from aurora.agent_contract import (AgentCapability, AgentManifest, AutonomyLevel, ExecutionEnvironment,
                                    ModelRequirements, SecurityPolicy)

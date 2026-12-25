@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from aurora.engineering.execution import (RESULT_VERIFIER_PRINCIPAL, VerifierRefused, ExecutionCancelled, get_profile,
-                                          run_checks, verify_result)
-from test_engineering_execution_runner import (AWS, BAD_OUT, CALC, CALC_FIXED, FIX, OK_OUT, PLAN, PROFILE, UT, FakeDocker,
+from aurora.engineering.execution import (RESULT_VERIFIER_PRINCIPAL, VerifierRefused, ExecutionCancelled, run_checks, verify_result)
+from test_engineering_execution_runner import (AWS, BAD_OUT, CALC, CALC_FIXED, FIX, PLAN, PROFILE, UT, FakeDocker,
                                                docker, make_proposal, make_ws)
 
 PRODUCER = "agent:engineering-codegen"

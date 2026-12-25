@@ -71,7 +71,7 @@ def live(tmp_path):
     from aurora.ai_gateway.providers.local_adapter import LocalOpenAICompatibleAdapter
     from aurora.ai_gateway.purposes import DEFAULT_PURPOSES, PurposeSpec
     from aurora.engineering.execution import (CHANGESET_SCHEMA, CODEGEN_AGENT_ID, CODEGEN_AGENT_VERSION,
-                                              GatewayCodingWorker, scope_from_plan)
+                                              GatewayCodingWorker)
     from test_ai_gateway_pipeline import build, policy
     from test_engineering_execution_codegen import APP, PLAN, ctx_for
 

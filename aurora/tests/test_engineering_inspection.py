@@ -11,10 +11,9 @@ from aurora.ai_gateway.providers.openai_adapter import OpenAIAdapter
 from aurora.ai_gateway.validation import check_schema
 from aurora.engineering.inspection import (INSPECTION_TOOLS, ContextCollector, ContextLimits, InspectionPolicy,
                                            ToolCall, recompute_evidence, sanitize_text)
-from aurora.engineering.plan_validation import plan_digest
 from aurora.engineering.repository import LocalDirectoryProvider
 from aurora.engineering.schemas import INTERPRETATION_SCHEMA, PLAN_SCHEMA
-from test_engineering_repository import SECRET_LINE, make_repo
+from test_engineering_repository import make_repo
 
 
 def collector(tmp_path, git="ref", limits=ContextLimits(), allowed=None):

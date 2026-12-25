@@ -16,7 +16,7 @@ from .agent_contract import (
 )
 from .ports import EventSink, ListEventSink   # noqa: F401  (re-exported: public import path)
 from .principals import is_agent_principal, normalize_principal
-from .platform_registry import ManifestRegistry, NotExecutableError, RegistryError
+from .platform_registry import ManifestRegistry, RegistryError
 
 
 class GuardViolation(Exception):

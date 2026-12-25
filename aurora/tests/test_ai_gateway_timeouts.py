@@ -2,13 +2,12 @@
 and cooperative cancellation of an in-flight inference (kernel gateway + local adapter)."""
 from __future__ import annotations
 
-import json
 import threading
 
 import httpx
 import pytest
 
-from aurora.ai_gateway.contracts import (CAP_STRUCTURED, CAP_TEXT, CancelToken, ErrorCategory, GatewayDenied, Message,
+from aurora.ai_gateway.contracts import (CAP_STRUCTURED, CAP_TEXT, CancelToken, ErrorCategory, Message,
                                          ModelDescriptor, ProviderCall, ProviderError, ProviderResult, Usage)
 from aurora.ai_gateway.providers.local_adapter import LocalOpenAICompatibleAdapter
 from aurora.ai_gateway.purposes import ABSOLUTE_MAX_TIMEOUT, DEFAULT_PURPOSES, PurposeSpec

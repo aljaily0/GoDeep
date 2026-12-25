@@ -12,7 +12,7 @@ from aurora.contracts import utc_now
 from aurora.ports import DecisionLedger, DecisionLedgerStore, InMemoryDecisionLedger
 from aurora.release import ReleaseController
 from aurora.taint import (
-    Allowance, DECLASSIFY_TOOL, Provenance, TaintError, TaintPolicy, Tainted, declassify,
+    Allowance, DECLASSIFY_TOOL, Provenance, TaintError, TaintPolicy, declassify,
     declassify_allowance, declassification_log, derive, is_trusted, matches_laundered,
     set_declassification_hook, system, untrusted, unwrap, user, _clear_laundered,
 )

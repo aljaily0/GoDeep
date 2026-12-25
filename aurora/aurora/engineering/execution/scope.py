@@ -59,7 +59,7 @@ def scope_from_plan(plan_doc: dict) -> PatchScope:
     allowed = [p for p, _ in planned]
     has_test_change = any(t == "test" for _, t in planned)
     if has_test_change:       # exact, derived test-file names of planned sources (still no globs)
-        for p, t in planned:
+        for p, _ in planned:
             for cand in _test_candidates(p):
                 if cand not in allowed:
                     allowed.append(cand)

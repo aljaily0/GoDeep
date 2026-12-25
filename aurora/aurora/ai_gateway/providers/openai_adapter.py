@@ -22,7 +22,7 @@ import email.utils
 import json
 import math
 import time
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from aurora.ai_gateway.contracts import (
     CancelToken, ErrorCategory, HealthStatus, ModelDescriptor, ProposedToolCall, ProviderCall,

@@ -196,7 +196,7 @@ class _WorkspaceGuard:
                 try:
                     self.on_exceed()
                 finally:
-                    return
+                    return  # noqa: B012 - the watchdog thread ends here even if the callback fails
 
     def __enter__(self) -> "_WorkspaceGuard":
         self._thread.start()

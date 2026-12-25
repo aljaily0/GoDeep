@@ -32,7 +32,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        # backend imports the `aurora` kernel package (ADR-0008), which lives in ./aurora and is not on PyPI.
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt ../aurora
       - name: Readiness and migration-history checks
         run: python check_readiness.py
       - name: Run backend tests

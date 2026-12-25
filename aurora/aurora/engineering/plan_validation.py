@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from aurora.ai_gateway.validation import validate
 from aurora.swe_patch import UnsafePath, safe_relpath

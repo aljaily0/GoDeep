@@ -158,6 +158,6 @@ def test_purpose_not_allowed_externally_routes_to_local_even_when_external_exist
     from test_ai_gateway_pipeline import FakeProvider
     ext, loc = FakeProvider(location="external"), _RecordingLocal()
     env = _env([ext, loc])
-    out = env.gw.infer(_req())
+    env.gw.infer(_req())
     assert len(ext.calls) == 0 and len(loc.calls) == 1
     assert "PRIVATE-SOURCE-MARKER" in loc.calls[0].messages[-1].content   # private context stays on the local path

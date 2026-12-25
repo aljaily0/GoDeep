@@ -1,4 +1,3 @@
-from uuid import uuid4
 import pytest
 from aurora.agent import Agent, AgentContext
 from aurora.contracts import AgentResult, TaskSpec, TaskStatus, VerificationEvidence, VerificationStatus

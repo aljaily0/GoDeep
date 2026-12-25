@@ -519,7 +519,7 @@ def test_retries_bounded_and_only_retryable():
     env = build()
     p = env.providers["ext1"]
     p.script = [ProviderError(ErrorCategory.UNAVAILABLE, "x", retry_after=999)] * 10
-    e = denied(env, req(), "provider_error")
+    denied(env, req(), "provider_error")
     assert len(p.calls) == 3 and env.sleeps and max(env.sleeps) <= 10.0
     assert env.usage.records[-1].outcome == "failed" and env.usage.records[-1].attempts == 3
     env2 = build()
@@ -686,7 +686,7 @@ def test_gateway_uses_only_approved_prompt_versions():
     assert sent[0].role == "system" and sent[0].content == "You are polite."
     assert res.provenance["prompt"]["name"] == "greet" and res.provenance["prompt"]["digest"] == v.digest
     assert res.provenance["classification"]["effective"] == "CONFIDENTIAL"      # prompt floor
-    v2 = reg.register("greet", "v2 text", "m1", "user:owner", "user:owner")
+    reg.register("greet", "v2 text", "m1", "user:owner", "user:owner")
     assert env.gw.infer(req(prompt_name="greet")).provenance["prompt"]["version"] == 1   # draft v2 never used
     denied(env, req(prompt_name="greet", prompt_version=2), "prompt_not_approved")
 

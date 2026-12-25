@@ -83,7 +83,6 @@ def test_only_approved_versions_usable_and_immutable():
         reg.amend_draft("p", 2, "user:boss", text="evil")                           # text is not amendable
     assert reg.amend_draft("p", 2, "user:boss", classification_floor="restricted").classification_floor == "restricted"
     with pytest.raises(AttributeError):
-        import dataclasses
         reg.get("p", 1).status = "draft"                                            # frozen
     with pytest.raises(ApprovalDenied):
         reg.retire("p", 1, "agent:x")

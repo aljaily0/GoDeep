@@ -16,7 +16,7 @@ import ssl
 import threading
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Iterator, Protocol
 from urllib.parse import SplitResult, quote, urljoin, urlsplit
 

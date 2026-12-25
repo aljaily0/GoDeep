@@ -14,7 +14,6 @@ import pytest
 from aurora.execution import (
     BoundedCompleted,
     DockerSandboxRunner,
-    SandboxResult,
     run_bounded,
 )
 

@@ -10,7 +10,7 @@ def test_principal_is_immutable_and_validated():
     assert str(p) == "user:42" and p.tenant_id == "7"
     with pytest.raises(dataclasses.FrozenInstanceError):
         p.kind = "agent"
-    for bad in (("robot", "1"), ("user", ""), ("user", " 1"), ("user", "a:b"), ("user", "x​")):
+    for bad in (("robot", "1"), ("user", ""), ("user", " 1"), ("user", "a:b"), ("user", "x\u200b")):
         with pytest.raises(ValueError):
             Principal(*bad)
     with pytest.raises(ValueError):
@@ -35,7 +35,7 @@ def test_kind_is_not_inferred_from_id():
 
 
 @pytest.mark.parametrize("spoof", ["agent͏:x", "agent⠀:x", "agentㅤ:x", "age️nt:x",
-                                   "ágent:x", "agent​:x", "agentᅟ:x"])
+                                   "ágent:x", "agent\u200b:x", "agentᅟ:x"])
 def test_invisible_characters_do_not_evade_agent_detection(spoof):
     assert is_agent_principal(spoof)
     assert normalize_principal(spoof) == "agent:x"

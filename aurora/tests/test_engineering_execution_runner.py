@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -249,7 +248,6 @@ def test_cancel_before_start_runs_nothing(tmp_path):
 def test_cancel_after_build_stops_before_the_tests(tmp_path):
     ws = make_ws(tmp_path)
     fd = FakeDocker()
-    state = {"n": 0}
 
     def cancel():
         return any(c[1] == "run" for c in fd.cmds)                       # becomes true once the build container ran
@@ -275,7 +273,6 @@ def test_cancel_while_a_container_runs_kills_it(tmp_path):
         if cmd[1] == "kill":
             killed.set()
         return orig(fd, cmd, timeout)
-    fd_call = fd.__class__.__call__
     fd.__class__ = type("FD2", (FakeDocker,), {"__call__": lambda self, c, t: call(c, t)})
     t0 = time.monotonic()
     with pytest.raises(ExecutionCancelled):

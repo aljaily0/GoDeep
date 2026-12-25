@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import subprocess
-import sys
 
 import pytest
 
@@ -16,10 +14,10 @@ from aurora.ai_gateway.purposes import PurposeSpec
 from aurora.engineering.agent import (AGENT_ID, AGENT_REF, PROMPTS, PURPOSE, AgentOutputInvalid, AgentRunContext,
                                       EngineeringIntelligenceAgent, build_manifest, classify_claims,
                                       parse_inspection_requests)
-from aurora.engineering.inspection import INSPECTION_TOOLS, ContextCollector, InspectionPolicy, ToolCall
+from aurora.engineering.inspection import INSPECTION_TOOLS, ContextCollector, InspectionPolicy
 from aurora.engineering.plan_validation import validate_plan
 from aurora.engineering.repository import LocalDirectoryProvider
-from aurora.engineering.schemas import INTERPRETATION_SCHEMA, PLAN_SCHEMA
+from aurora.engineering.schemas import INTERPRETATION_SCHEMA
 from aurora.retrieval import Classification
 from test_ai_gateway_pipeline import FakeProvider, build, manifest, policy
 from test_engineering_plan_validation import good_plan

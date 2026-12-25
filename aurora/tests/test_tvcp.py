@@ -1,6 +1,5 @@
 import json
 import subprocess
-from pathlib import Path
 
 from aurora.contracts import VerificationStatus
 from aurora.tvcp import AuditLog, TVCPVerifier, artifact_digest

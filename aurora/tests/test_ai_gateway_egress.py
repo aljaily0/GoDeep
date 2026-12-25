@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from aurora.ai_gateway.contracts import (CAP_STRUCTURED, CAP_TEXT, AIRequest, ErrorCategory, GatewayDenied, Message,
+from aurora.ai_gateway.contracts import (CAP_STRUCTURED, CAP_TEXT, ErrorCategory, GatewayDenied, Message,
                                          Pricing, Principal, ProviderCall, ProviderError, ProviderResult, Usage)
 from aurora.ai_gateway.egress import (CATEGORIES, PUBLIC_SYSTEM_PROMPT, EgressFirewall, EgressPolicy,
                                       OutboundPublicQuery, QueryNormalizer, build_public_request, canonical)

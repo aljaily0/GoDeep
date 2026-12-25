@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping
 
 from .principals import normalize_principal
 from .trust_deploy import SecretStoreError, SecretValue

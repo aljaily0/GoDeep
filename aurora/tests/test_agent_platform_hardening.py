@@ -1,5 +1,4 @@
 """Regression tests for verifier findings A1-A9 (docs/03-validation/increment-reviews/INCREMENT_1_REVIEW.md)."""
-import math
 
 import pytest
 from pydantic import ValidationError
@@ -114,7 +113,7 @@ def test_a2_no_step_floor_for_child_when_parent_exhausted():
 
 # ---- A3: principal spoofing
 @pytest.mark.parametrize("who", ["Agent:x", "AGENT:x", " agent:x", "agent:x ", "agent :x",
-                                 "​agent:x", "ａｇｅｎｔ:x", "agent/x", "other_agent", "demo",
+                                 "\u200bagent:x", "ａｇｅｎｔ:x", "agent/x", "other_agent", "demo",
                                  "", None])
 def test_a3_spoofed_agent_principals_are_agents(who):
     assert is_agent_principal(who, ["other_agent", "demo"])
