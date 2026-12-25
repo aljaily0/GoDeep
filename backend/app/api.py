@@ -2254,12 +2254,12 @@ def list_agent_executions(company_id:int,limit:int=Query(50,ge=1,le=100),offset:
 
 @app.get("/api/companies/{company_id}/notifications")
 def list_notifications(company_id:int,limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0),user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,ROLES,user,db); q=db.query(Notification).filter_by(company_id=company_id,user_id=user.id); total=q.count(); rows=q.order_by(Notification.id.desc()).offset(offset).limit(limit).all()
+    require_company(company_id,ROLES,user,db); set_rls_org(db,company_id); q=db.query(Notification).filter_by(company_id=company_id,user_id=user.id); total=q.count(); rows=q.order_by(Notification.id.desc()).offset(offset).limit(limit).all()
     return {"items":[{"id":x.id,"title":x.title,"body":x.body,"is_read":x.is_read,"created_at":_row_time(x.created_at)} for x in rows],"total":total,"limit":limit,"offset":offset}
 
 @app.post("/api/companies/{company_id}/notifications/{notification_id}/read")
 def mark_notification_read(company_id:int,notification_id:int,user:User=Depends(current_user),db:Session=Depends(get_db)):
-    require_company(company_id,ROLES,user,db); x=db.query(Notification).filter_by(company_id=company_id,user_id=user.id,id=notification_id).first()
+    require_company(company_id,ROLES,user,db); set_rls_org(db,company_id); x=db.query(Notification).filter_by(company_id=company_id,user_id=user.id,id=notification_id).first()
     if not x: raise HTTPException(404,"الإشعار غير موجود")
     x.is_read=True; db.commit(); return {"id":x.id,"is_read":True}
 

@@ -1,6 +1,14 @@
-.venv
-__pycache__
-.pytest_cache
-.env
-*.pyc
+# Only used if the backend is built with ./backend as context (not supported: the aurora package is outside it).
+# The supported build uses the repository root and the root .dockerignore.
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.env
+**/.env.*
+**/sed[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]
+**/*.log
 tests

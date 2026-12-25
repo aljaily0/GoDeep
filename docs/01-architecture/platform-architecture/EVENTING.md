@@ -37,9 +37,21 @@ Poison events are dead-lettered after 5 failed publishes. Requeue (Platform Oper
 
 ## 5. Not guaranteed / known gaps
 - Exactly-once delivery; global (cross-aggregate) ordering; ordering for rows written without the aggregate lock (SQLite, pre-0050 code).
-- No production consumer, no consumer process, no retention/pruning of `processed_events` (append-only; growth is unbounded until a reviewed archive procedure exists). `consumer_aggregate_cursors` is mutable and not guarded against TRUNCATE.
+- No retention/pruning of `processed_events` (append-only; growth is unbounded until a reviewed archive procedure exists). `consumer_aggregate_cursors` is mutable and not guarded against TRUNCATE.
 - A consumer that starts after the stream was trimmed sees gaps for aggregates it never saw from version 1 (poison `sequence_gap`); seed its cursors deliberately if that is intended.
 - Requeue attempts for an unknown event id (404) have no tenant, so only the platform record exists.
 - `verify_origin` requires the outbox row to still exist; adding outbox pruning requires revisiting it.
 - Stream trimming can drop entries a lagging consumer group has not read; recover from `outbox_events`.
 - Migration 0050 also adds TRUNCATE guards to the append-only tables (`task_events`, `execution_artifacts`, `verification_records`, `workflow_history_events`, `workflow_activity_results`, `ai_usage_records`, `ai_egress_audit`, `ai_platform_provider_events`) and the two new tables; maintenance that truncates them must disable user triggers inside its own transaction.
+
+## 6. Consumer runtime (Phase 7, work package 1)
+The consumer framework runs as its own process, `python -m app.event_consumer_worker` (compose service `event-consumer`, same image and application DB role as `distributed-worker`). Operational detail and failure handling: `docs/04-operations/runbooks/runbook-event-consumer.md`.
+- **Handlers**: `backend/app/event_handlers.py`. `aurora.approval.requested.v1` creates one in-app `Notification` per active owner/admin of the organization (same recipient rule as the synchronous `notify_admin` automation, which is unchanged) inside the handler's transaction; no external I/O. Duplicate or redelivered events are absorbed by the inbox (`processed_events`, consumer name `inapp-notifications`).
+- **Startup fails closed**: Redis and the database must answer within bounded retries (`AURORA_EVENT_CONSUMER_STARTUP_RETRIES` x `STARTUP_DELAY_SECONDS`), else exit 3 (Redis) / 4 (database). Bad configuration exits 2. All settings are `AURORA_EVENT_CONSUMER_*` with validated bounds (`BATCH`, `BLOCK_MS`, `CLAIM_MIN_IDLE_MS`, `MAX_DELIVERIES`, `DRAIN_SECONDS`, `HEALTH_PORT`, `METRICS_PORT`, ...).
+- **Graceful shutdown**: SIGTERM/SIGINT stop the loop between messages; the message in flight finishes and commits. The drain is bounded (`DRAIN_SECONDS`, exit 5 on timeout); an unfinished message is never acknowledged, so it is redelivered and deduplicated.
+- **Crash recovery**: `XAUTOCLAIM` re-claims entries idle longer than `CLAIM_MIN_IDLE_MS` for the same or another consumer id; the scan continues from the returned `next_id` (page by page) and restarts at `0-0` at the end of the pending list.
+- **Health**: `/health` (liveness) and `/health/ready` (database `SELECT 1`, Redis `PING`, group exists, last loop iteration fresh) on `HEALTH_PORT`, stdlib HTTP server; the worker heartbeat is registered in `aurora:workers` (`event-consumer`).
+- **Metrics** (job `aurora-event-consumer`): `aurora_event_consumer_results_total{consumer,result}` (processed, duplicate, skipped, rejected, failed, gap, dead), `aurora_event_consumer_processing_seconds`, `aurora_event_consumer_redeliveries_total`, `aurora_event_consumer_pending_messages`, `aurora_event_consumer_oldest_pending_age_seconds`, `aurora_event_consumer_lag_messages` (XINFO GROUPS lag, pending count when unavailable), `aurora_event_poison_stream_length`, `aurora_event_consumer_last_success_timestamp_seconds`, `aurora_event_consumer_loop_failures_total`. Alerts: stalled, poison growing, pending too old.
+- **Logs**: structured JSON; every message logs `event_id`, `event_type`, `organization_id`, `aggregate_type`, `aggregate_id` and carries the event's `correlation_id`. Never payloads.
+- **RLS**: `notifications` is FORCE-RLS since migration 0051 (strict `tenant_isolation`); the consumer writes it under the envelope tenant's scope.
+- Operational evidence so far: unit and PostgreSQL tests with an in-memory stream. Not yet proven against a real Redis (next work package).

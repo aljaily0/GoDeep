@@ -4,8 +4,8 @@ name: ai-business-os-ha
 services:
   migrate:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: 'no'
     env_file:
     - ./backend/.env
@@ -23,8 +23,8 @@ services:
     - aurora-ha
   db-provision:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: 'no'
     environment:
       PGHOST: haproxy
@@ -47,8 +47,8 @@ services:
     - aurora-ha
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
     - ./backend/.env
@@ -91,8 +91,8 @@ services:
     - aurora-ha
   worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
     - ./backend/.env
@@ -111,6 +111,12 @@ services:
     - python
     - -m
     - worker
+    healthcheck:   # no HTTP port: the overdue-sweep heartbeat in Redis (aurora:workers) must be fresh
+      test: ['CMD-SHELL', 'python -c "import json,os,socket,time; from app.distributed_runtime import redis_client; v=redis_client().hget(''aurora:workers'', os.getenv(''WORKER_ID'', socket.gethostname())); raise SystemExit(0 if v and time.time()-json.loads(v)[''last_seen''] < 180 else 1)"']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     volumes:
     - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
@@ -121,8 +127,8 @@ services:
         condition: service_completed_successfully
   distributed-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
     - ./backend/.env
@@ -158,6 +164,12 @@ services:
     - python
     - -m
     - distributed_worker
+    healthcheck:   # the image HEALTHCHECK probes the API port, which this service does not serve
+      test: ['CMD-SHELL', 'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:9201/metrics'', timeout=3).read()"']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     volumes:
     - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     - audit_anchors:/audit-anchors
@@ -167,6 +179,50 @@ services:
     depends_on:
       db-provision:
         condition: service_completed_successfully
+  # Event consumer (Phase 7 WP1; docs/04-operations/runbooks/runbook-event-consumer.md): reads aurora:events through the consumer group,
+  # runs the registered handlers (app/event_handlers.py) in the event tenant's RLS scope. Same image as the other workers, app DB role.
+  # Health /health/ready and metrics are served inside the compose network only (never published); metrics are scraped by job aurora-event-consumer.
+  event-consumer:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file:
+    - ./backend/.env
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${AURORA_APP_DB_USER:-aurora_app}:${AURORA_APP_DB_PASSWORD:?Set AURORA_APP_DB_PASSWORD in the root .env}@haproxy:5432/ai_business_os?sslmode=verify-full&sslrootcert=/etc/aurora-tls/ca.crt
+      EVENT_STREAM: aurora:events
+      REDIS_SENTINEL_NODES: redis-sentinel1:26379,redis-sentinel2:26380,redis-sentinel3:26381
+      REDIS_SENTINEL_MASTER: aurora-redis
+      REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:?Set REDIS_SENTINEL_PASSWORD in the root .env}
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Redis/Sentinel are TLS only (docs/04-operations/high-availability/HA_TLS.md); backend/app/distributed_runtime.py reads these
+      REDIS_TLS: '1'
+      REDIS_TLS_CA_FILE: /etc/aurora-tls/ca.crt
+      AURORA_EVENT_CONSUMER_METRICS_PORT: "9202"
+      AURORA_EVENT_CONSUMER_HEALTH_PORT: "9203"
+      AURORA_EVENT_CONSUMER_DRAIN_SECONDS: "20"
+    command:
+    - python
+    - -m
+    - app.event_consumer_worker
+    volumes:
+    - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
+    networks:
+    - internal
+    - aurora-ha
+    depends_on:
+      db-provision:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9203/health/ready', timeout=3).read()"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
   # Engineering recovery worker (owner-approved 2026-12-24; docs/04-operations/deployment/ENGINEERING_WORKER.md).
   # Opt-in: `docker compose --profile engineering up -d engineering-worker`.
   # SECURITY: the Docker socket is root-equivalent on this host. It is mounted ONLY here (never into the API), the container
@@ -187,8 +243,8 @@ services:
     - aurora-ha
   engineering-worker:
     build:
-      context: ./backend
-      dockerfile: Dockerfile.engineering-worker
+      context: .
+      dockerfile: backend/Dockerfile.engineering-worker
     profiles: [engineering]
     restart: unless-stopped
     network_mode: service:engineering-ollama
@@ -231,8 +287,8 @@ services:
         condition: service_completed_successfully
   backup:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
     - ./backend/.env
@@ -244,10 +300,28 @@ services:
       BACKUP_DIR: /backups
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    # The image has no /backups directory, so a fresh named volume is root-owned and the non-root job could not
+    # write to it. Fix the mount point's ownership, then drop to the unprivileged "app" user.
+    user: "0:0"
+    entrypoint:
+    - sh
+    - -c
+    - chown app:app /backups && exec setpriv --reuid=app --regid=app --clear-groups "$$@"
+    - --
     command:
     - python
     - -m
     - scheduled_backup
+    # The image's HTTP healthcheck does not apply (this job serves no HTTP). Healthy = a dump finished within
+    # the backup interval plus one hour. It does not replace an alert on stale backups.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - find /backups -name 'ai-business-os-*.dump.sha256' -mmin -$$(( ($${BACKUP_INTERVAL_SECONDS:-86400} + 3600) / 60 )) | grep -q .
+      interval: 5m
+      timeout: 10s
+      start_period: 10m
+      retries: 1
     volumes:
     - postgres_backups:/backups
     - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
@@ -293,8 +367,8 @@ services:
     - internal
   worker-metrics-exporter:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     env_file:
     - ./backend/.env
@@ -311,6 +385,12 @@ services:
     - python
     - -m
     - worker_metrics_exporter
+    healthcheck:   # the image HEALTHCHECK probes the API port, which this service does not serve
+      test: ['CMD-SHELL', 'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:9200/metrics'', timeout=3).read()"']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     volumes:
     - ./ha/tls/certs/ca.crt:/etc/aurora-tls/ca.crt:ro
     networks:
@@ -324,6 +404,11 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD
         in root .env}
       GF_USERS_ALLOW_SIGN_UP: 'false'
+      # no phone-home (egress policy): update checks, usage stats and the news feed contact grafana.com
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
     volumes:
     - grafana_data:/var/lib/grafana
     - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -341,6 +426,7 @@ services:
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        BACKEND_INTERNAL_URL: ${BACKEND_INTERNAL_URL:-http://backend:8000}
     restart: unless-stopped
     ports:
     - 3000:3000

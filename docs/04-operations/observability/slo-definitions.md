@@ -1,6 +1,6 @@
 # SLO definitions and alert catalogue
 
-All targets are **proposals** to be agreed with the organization; none is derived from measured baselines (no production traffic data exists in this repository). Rule files: `observability/prometheus/rules/`. Validation commands and results are in the observability agent report; unit test: `observability/prometheus/tests/slo-burn-tests.yml`.
+All targets are **proposals** to be agreed with the organization. No production traffic data exists; a measured single-node development baseline (Phase 7) and the targets proposed from it are in `MEASURED_BASELINE_PHASE7.md`. Rule files: `observability/prometheus/rules/`. Validation commands and results are in the observability agent report; unit test: `observability/prometheus/tests/slo-burn-tests.yml`.
 
 ## 1. API SLOs (implementable today from `ai_business_os_http_*`)
 
@@ -48,4 +48,4 @@ Route groups are regexes over the route template label (`observability/prometheu
 - Mount the dashboards: the existing mount of `./observability/grafana/provisioning` already covers `provisioning/dashboards/` (provider `dashboards.yml` plus the five JSON files); no compose change is required.
 
 ## 5. Validation status
-`promtool check rules` and `check config` pass for all three rule files (see report). The unit test `observability/prometheus/tests/slo-burn-tests.yml` is NOT validated (did not complete in this environment); run it in CI before relying on the burn-rate alerts firing.
+`promtool check rules` and `check config` pass for all three rule files (see report). `promtool test rules` passes for `slo-burn-tests.yml`, `aurora-domain-alerts-tests.yml` and `aurora-platform-alerts-tests.yml` (Phase 7, prom/prometheus:v2.55.1). The rules were loaded and evaluated by a live Prometheus in the Phase 7 compose run, where `AuroraApiTargetDown` fired and reached Alertmanager.

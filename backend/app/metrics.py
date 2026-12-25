@@ -33,14 +33,40 @@ OUTBOX_RELAY_LOOP_FAILURES = Counter("aurora_outbox_relay_loop_failures_total",
                                      "Relay loop iterations that raised (the loop backs off and retries)")
 OUTBOX_RELAY_LAST_SUCCESS = Gauge("aurora_outbox_relay_last_success_timestamp_seconds",
                                   "Unix time of the last relay loop iteration that completed without error")
-OUTBOX_DEAD_LETTERED = Gauge("aurora_outbox_dead_lettered_events",
+OUTBOX_DEAD_LETTERED = Gauge("aurora_outbox_relay_dead_lettered_events",
                              "Dead-lettered, unpublished outbox events as of the last relay pass (requeue to retry)")
 OUTBOX_HELD = Gauge("aurora_outbox_held_events",
                     "Live outbox events held back (not skipped) behind a dead-lettered earlier event of the same aggregate")
 EVENT_CONSUMER_RESULTS = Counter(
     "aurora_event_consumer_results_total",
     "Event consumer outcomes: processed, duplicate, skipped (no handler), rejected (malformed/forged envelope), failed "
-    "(handler error, redelivered), dead (max deliveries exceeded)", ("consumer", "result"))
+    "(handler error, redelivered), gap (earlier aggregate version missing, left pending), dead (max deliveries or "
+    "sequence gap exceeded: poison stream)", ("consumer", "result"))
+EVENT_CONSUMER_DURATION = Histogram(
+    "aurora_event_consumer_processing_seconds",
+    "Wall time of one delivered message (envelope check, tenant transaction, handler, commit, ack)", ("consumer",),
+    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30))
+EVENT_CONSUMER_REDELIVERIES = Counter(
+    "aurora_event_consumer_redeliveries_total",
+    "Deliveries of a message that had already been delivered before (crash/failure recovery via XAUTOCLAIM)", ("consumer",))
+EVENT_CONSUMER_PENDING = Gauge(
+    "aurora_event_consumer_pending_messages", "Entries in the consumer group's pending list (delivered, not yet acknowledged)",
+    ("consumer",))
+EVENT_CONSUMER_OLDEST_PENDING_AGE = Gauge(
+    "aurora_event_consumer_oldest_pending_age_seconds",
+    "Age (from the stream entry id) of the oldest pending entry of the consumer group; 0 when nothing is pending", ("consumer",))
+EVENT_CONSUMER_LAG = Gauge(
+    "aurora_event_consumer_lag_messages",
+    "Entries of the stream not yet delivered to the group (XINFO GROUPS lag; pending count when the server does not report it)",
+    ("consumer",))
+EVENT_POISON_STREAM_LENGTH = Gauge(
+    "aurora_event_poison_stream_length", "Entries in the poison stream of the event stream (metadata-only records)", ("consumer",))
+EVENT_CONSUMER_LAST_SUCCESS = Gauge(
+    "aurora_event_consumer_last_success_timestamp_seconds",
+    "Unix time of the last consumer loop iteration that completed without error", ("consumer",))
+EVENT_CONSUMER_LOOP_FAILURES = Counter(
+    "aurora_event_consumer_loop_failures_total", "Consumer loop iterations that raised (the loop backs off and retries)",
+    ("consumer",))
 
 # ---- agent executions ------------------------------------------------------------------------------------------
 AGENT_EXECUTIONS = Counter("aurora_agent_executions_total", "Governed agent executions by outcome",

@@ -8,7 +8,7 @@ Evidence status: the logical dump -> restore -> verify path is exercised by `ha/
 3. Need a point in time between backups: WAL-based PITR (`scripts/dr/restore_pitr.sh`; unproven here). Logical dumps only give the dump instant.
 
 ## Preconditions
-- Backups of the HA cluster are taken as `aurora_backup` (see Known risks). Pick the newest backup that **verifies**: `python backend/backup_database.py verify <file>` (runs `pg_restore --list`), and compare `sha256` (note: `backend/scheduled_backup.py:30-32` writes the checksum file with a literal `\n`; compare the hex digest manually).
+- Backups of the HA cluster are taken as `aurora_backup` (see Known risks). Pick the newest backup that **verifies**: `python backend/backup_database.py verify <file>` (checks `<file>.sha256`, decrypts, runs `pg_restore --list`). `restore` requires the checksum file and rejects a mismatch. Encrypted archives need `BACKUP_ENCRYPTION_KEY_FILE` or `BACKUP_ENCRYPTION_KEY`; see `../backup/BACKUP_AND_RESTORE.md`.
 - Stop writers (API, workers, relay) or point them away: `docker compose stop backend worker distributed-worker` so nothing writes to the old database during cutover.
 - Keep the damaged database untouched until the restored one is accepted (forensics, audit chain comparison).
 

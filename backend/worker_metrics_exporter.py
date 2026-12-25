@@ -2,6 +2,8 @@
 import json
 import logging
 import os
+import signal
+import threading
 import time
 from prometheus_client import Counter, Gauge, start_http_server
 from app.distributed_runtime import redis_client
@@ -31,10 +33,22 @@ def collect(client):
         except (KeyError, TypeError, ValueError):
             continue
 
-def main():
+def install_stop_handlers(stop: threading.Event) -> None:
+    """SIGTERM/SIGINT end the loop. Needed in a container: as PID 1 the process has no default SIGTERM action, so
+    without a handler `docker stop` waits the whole grace period and then SIGKILLs it (exit 137)."""
+    def _stop(signum, _frame):
+        log.info("stop signal %s received", signum)
+        stop.set()
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+def main(stop: threading.Event | None = None):
+    if stop is None:
+        stop = threading.Event()
+        install_stop_handlers(stop)
     client = redis_client()
     start_http_server(int(os.getenv("WORKER_METRICS_PORT", "9200")))
-    while True:
+    while not stop.is_set():
         try:
             collect(client)
             EXPORTER_REDIS_UP.set(1)
@@ -42,7 +56,7 @@ def main():
             EXPORTER_ERRORS.inc()
             EXPORTER_REDIS_UP.set(0)
             log.exception("Worker heartbeat collection failed")
-        time.sleep(5)
+        stop.wait(5)
 
 if __name__ == "__main__":
     main()

@@ -27,7 +27,7 @@ def test_the_worker_is_hardened_and_opt_in(name):
     assert w["profiles"] == ["engineering"]                                   # never started by a default `up`
     assert w["cap_drop"] == ["ALL"] and "no-new-privileges:true" in w["security_opt"]
     assert w["read_only"] is True and w["user"] == "app"
-    assert w["build"]["dockerfile"] == "Dockerfile.engineering-worker"
+    assert w["build"] == {"context": ".", "dockerfile": "backend/Dockerfile.engineering-worker"}   # repo-root context: the image installs aurora/
     assert "privileged" not in w and "pid" not in w and "ports" not in w
     assert w["command"] == ["python", "-m", "app.engineering_worker"]
     env = w["environment"]

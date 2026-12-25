@@ -272,3 +272,48 @@ tests:
       - eval_time: 150m
         alertname: AuroraAuditAnchorStale
         exp_alerts: []
+
+  # Event consumer rules (group aurora_domain_event_consumer)
+  - interval: 1m
+    input_series:
+      - series: 'aurora_event_consumer_last_success_timestamp_seconds{consumer="inapp-notifications"}'
+        values: '0+0x40'
+      - series: 'aurora_event_poison_stream_length{consumer="inapp-notifications"}'
+        values: '0+1x40'
+      - series: 'aurora_event_consumer_oldest_pending_age_seconds{consumer="inapp-notifications"}'
+        values: '700+0x40'
+      - series: 'aurora_event_consumer_results_total{consumer="inapp-notifications",result="processed"}'
+        values: '0+90x40'
+      - series: 'aurora_event_consumer_results_total{consumer="inapp-notifications",result="failed"}'
+        values: '0+30x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AuroraEventConsumerStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: events, consumer: inapp-notifications}
+            exp_annotations:
+              summary: "The event consumer has not completed a loop iteration in over 5 minutes"
+              description: "aurora_event_consumer_last_success_timestamp_seconds is stale (or missing) for consumer 'inapp-notifications'. The process is down, cannot reach Redis/PostgreSQL, or its loop is stuck; events (for example approval notifications) are not being processed. Check job aurora-event-consumer and the container health."
+              runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md
+      - eval_time: 30m
+        alertname: AuroraEventConsumerPoisonGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: events, consumer: inapp-notifications}
+            exp_annotations:
+              summary: "Events are being moved to the consumer poison stream"
+              description: "Consumer 'inapp-notifications' rejected or gave up on events in the last 15m (aurora:events:poison grew or result=\"dead\" increased). Inspect the metadata-only poison records; they are never retried automatically."
+              runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md
+      - eval_time: 30m
+        alertname: AuroraEventConsumerPendingTooOld
+        exp_alerts:
+          - exp_labels: {severity: warning, notify: ticket, component: events, consumer: inapp-notifications}
+            exp_annotations:
+              summary: "An event has been pending (delivered, not acknowledged) for over 10 minutes"
+              description: "The oldest pending entry of consumer 'inapp-notifications' is older than 10m. Either a handler keeps failing (result=failed), an aggregate version gap holds an event (result=gap), or the consumer is not reclaiming (XAUTOCLAIM)."
+              runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md
+    promql_expr_test:
+      - expr: aurora:event_consumer_failure_ratio:rate5m
+        eval_time: 30m
+        exp_samples:
+          - labels: 'aurora:event_consumer_failure_ratio:rate5m{consumer="inapp-notifications"}'
+            value: 0.25

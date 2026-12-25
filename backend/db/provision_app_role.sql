@@ -8,6 +8,8 @@
 -- the audit event table (append-only); the audit head table keeps UPDATE (the head advances on every append) but
 -- loses DELETE/TRUNCATE. Safe to re-run; also the upgrade path for databases initialised with a superuser app role.
 \set ON_ERROR_STOP on
+-- psql 16 ignores the exit status of \quit, so every refusal below raises an SQL error instead: with ON_ERROR_STOP the
+-- psql process then exits 3 (a plain \quit 3 would exit 0 and let the one-shot service look successful).
 \getenv app_user AURORA_APP_DB_USER
 \getenv app_password AURORA_APP_DB_PASSWORD
 -- Optional (V6-18; generate with `python db/scram_verifier.py AURORA_APP_DB_PASSWORD`, stdlib only, password read from
@@ -24,7 +26,7 @@
 \if :{?app_password}
 \else
   \echo 'AURORA_APP_DB_PASSWORD is not set; refusing to provision the application role'
-  \quit 3
+  DO $$ BEGIN RAISE EXCEPTION 'AURORA_APP_DB_PASSWORD is not set; refusing to provision the application role'; END $$;
 \endif
 -- V6-18: keep the password out of the server log. log_statement / log_min_error_statement are superuser-only
 -- settings, so this is best effort: applied when the provisioning role is a superuser, skipped otherwise (then use the
@@ -37,14 +39,14 @@ SELECT 'SET log_min_error_statement = ''panic''' WHERE (SELECT rolsuper FROM pg_
     \set app_password :app_scram
   \else
     \echo 'AURORA_APP_DB_PASSWORD_SCRAM is not a SCRAM-SHA-256 verifier; refusing'
-    \quit 3
+    DO $$ BEGIN RAISE EXCEPTION 'AURORA_APP_DB_PASSWORD_SCRAM is not a SCRAM-SHA-256 verifier; refusing'; END $$;
   \endif
 \endif
 
 SELECT (:'app_user' = '' OR :'app_password' = '' OR :'app_user' = current_user) AS bad \gset
 \if :bad
   \echo 'AURORA_APP_DB_USER/PASSWORD empty, or app role equals the owner role; refusing'
-  \quit 3
+  DO $$ BEGIN RAISE EXCEPTION 'AURORA_APP_DB_USER/PASSWORD empty, or app role equals the owner role; refusing'; END $$;
 \endif
 
 SELECT format('CREATE ROLE %I LOGIN', :'app_user')

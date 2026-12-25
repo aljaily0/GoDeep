@@ -26,6 +26,7 @@ class FakeStreamRedis:
         self.groups: dict[tuple[str, str], dict] = {}
         self.n = 0
         self.xadd_kwargs: list[dict] = []
+        self.autoclaim_calls: list[str] = []
 
     def xadd(self, stream, fields, maxlen=None, approximate=None, **kw):
         self.n += 1
@@ -56,14 +57,37 @@ class FakeStreamRedis:
         return out
 
     def xautoclaim(self, stream, group, consumer, min_idle_time, start_id="0-0", count=None):
+        """Like Redis: scans the pending list from `start_id`, claims up to `count` idle entries, returns the id to continue from
+        ("0-0" when the end was reached)."""
         g = self.groups[(stream, group)]
         data = dict(self.streams.get(stream, []))
+        start = int(start_id.split("-")[0])
+        eligible = [(i, p) for i, p in g["pending"].items()
+                    if int(i.split("-")[0]) >= start and (time.monotonic() - p["ts"]) * 1000 >= min_idle_time]
+        page = eligible if count is None else eligible[:count]
         claimed = []
-        for entry_id, p in list(g["pending"].items())[:count]:
-            if (time.monotonic() - p["ts"]) * 1000 >= min_idle_time:
-                p.update(consumer=consumer, ts=time.monotonic(), delivered=p["delivered"] + 1)
-                claimed.append((entry_id, data.get(entry_id)))
-        return "0-0", claimed, []
+        for entry_id, p in page:
+            p.update(consumer=consumer, ts=time.monotonic(), delivered=p["delivered"] + 1)
+            claimed.append((entry_id, data.get(entry_id)))
+        more = eligible[len(page):]
+        self.autoclaim_calls.append(start_id)
+        return (more[0][0] if more else "0-0"), claimed, []
+
+    def xpending(self, stream, group):
+        pend = self.groups[(stream, group)]["pending"]
+        ids = sorted(pend, key=lambda i: int(i.split("-")[0]))
+        return {"pending": len(ids), "min": ids[0] if ids else None, "max": ids[-1] if ids else None, "consumers": []}
+
+    def xinfo_groups(self, stream):
+        return [{"name": g, "consumers": 1, "pending": len(v["pending"]), "last-delivered-id": "0-0",
+                 "entries-read": v["next"], "lag": len(self.streams.get(stream, [])) - v["next"]}
+                for (s, g), v in self.groups.items() if s == stream]
+
+    def xlen(self, stream):
+        return len(self.streams.get(stream, []))
+
+    def ping(self):
+        return True
 
     def xpending_range(self, stream, group, min, max, count):
         p = self.groups[(stream, group)]["pending"].get(min)

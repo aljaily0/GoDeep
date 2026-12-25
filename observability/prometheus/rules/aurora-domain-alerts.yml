@@ -218,3 +218,42 @@ groups:
           summary: "No successful audit anchoring sweep in over 2 hours"
           description: "aurora_audit_anchor_last_success_timestamp_seconds is older than 2h (or missing). Check that the worker runs with AUDIT_ANCHOR_INTERVAL_SECONDS > 0, that the anchor sink is writable and that job aurora-relay is up; truncation of the audit tail is undetectable beyond the last anchor while this fires."
           runbook_url: docs/04-operations/runbooks/runbook-audit-chain-verification-failure.md
+
+  # Event consumer (Phase 7 WP1; metrics of app/event_consumer.py, exported by the event-consumer process, scrape job
+  # "aurora-event-consumer"). Recording rules first, then the alerts.
+  - name: aurora_domain_event_consumer
+    rules:
+      - record: aurora:event_consumer_results:rate5m
+        expr: sum by (consumer, result) (rate(aurora_event_consumer_results_total[5m]))
+      - record: aurora:event_consumer_failure_ratio:rate5m
+        expr: |
+          sum by (consumer) (rate(aurora_event_consumer_results_total{result=~"failed|dead"}[5m]))
+          / clamp_min(sum by (consumer) (rate(aurora_event_consumer_results_total[5m])), 1e-9)
+      - alert: AuroraEventConsumerStalled
+        expr: |
+          (time() - max by (consumer) (aurora_event_consumer_last_success_timestamp_seconds) > 300)
+          or absent(aurora_event_consumer_last_success_timestamp_seconds)
+        for: 5m
+        labels: {severity: warning, notify: ticket, component: events}
+        annotations:
+          summary: "The event consumer has not completed a loop iteration in over 5 minutes"
+          description: "aurora_event_consumer_last_success_timestamp_seconds is stale (or missing) for consumer '{{ $labels.consumer }}'. The process is down, cannot reach Redis/PostgreSQL, or its loop is stuck; events (for example approval notifications) are not being processed. Check job aurora-event-consumer and the container health."
+          runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md
+      - alert: AuroraEventConsumerPoisonGrowing
+        expr: |
+          max by (consumer) (delta(aurora_event_poison_stream_length[15m])) > 0
+          or sum by (consumer) (increase(aurora_event_consumer_results_total{result="dead"}[15m])) > 0
+        for: 1m
+        labels: {severity: warning, notify: ticket, component: events}
+        annotations:
+          summary: "Events are being moved to the consumer poison stream"
+          description: "Consumer '{{ $labels.consumer }}' rejected or gave up on events in the last 15m (aurora:events:poison grew or result=\"dead\" increased). Inspect the metadata-only poison records; they are never retried automatically."
+          runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md
+      - alert: AuroraEventConsumerPendingTooOld
+        expr: max by (consumer) (aurora_event_consumer_oldest_pending_age_seconds) > 600
+        for: 10m
+        labels: {severity: warning, notify: ticket, component: events}
+        annotations:
+          summary: "An event has been pending (delivered, not acknowledged) for over 10 minutes"
+          description: "The oldest pending entry of consumer '{{ $labels.consumer }}' is older than 10m. Either a handler keeps failing (result=failed), an aggregate version gap holds an event (result=gap), or the consumer is not reclaiming (XAUTOCLAIM)."
+          runbook_url: docs/04-operations/runbooks/runbook-event-consumer.md

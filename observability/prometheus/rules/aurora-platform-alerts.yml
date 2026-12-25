@@ -19,7 +19,9 @@ groups:
           description: "Prometheus cannot scrape /metrics. The process is down, restarting (an RLS startup-check failure in a strict environment also ends here, see docs/04-operations/runbooks/runbook-rls-role-misconfiguration.md) or unreachable."
           runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraAllApiInstancesDown
-        expr: count(up{job="ai-business-os-api"} == 1) == 0 or absent(up{job="ai-business-os-api"})
+        # sum, not count(up == 1): count() over an empty vector is empty (not 0), so the old expression never fired
+        # while every instance was down (found by stopping the API in the Phase 7 compose run).
+        expr: sum(up{job="ai-business-os-api"}) == 0 or absent(up{job="ai-business-os-api"})
         for: 1m
         labels: {severity: critical, notify: page, component: api}
         annotations:

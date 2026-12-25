@@ -1,11 +1,15 @@
 # Engineering recovery worker (app.engineering_worker): advances durable engineering analyses and governed executions after
 # any API/worker crash. It is the backend image plus ONLY the Docker CLI, which it needs to start the hardened sandbox
 # containers (--network=none, read-only, cap-drop ALL, pinned image, --pull=never). The API image does NOT get the CLI.
-# Pin the CLI image by digest in production: --build-arg DOCKER_CLI_IMAGE=docker@sha256:<digest>
-ARG DOCKER_CLI_IMAGE=docker:27-cli
+#
+# BUILD CONTEXT = REPOSITORY ROOT (the `aurora` kernel package is installed from ./aurora):
+#   docker build -f backend/Dockerfile.engineering-worker -t aurora/engineering-worker:dev .
+# Both base images are pinned by digest; override with --build-arg PYTHON_IMAGE=... / DOCKER_CLI_IMAGE=...
+ARG DOCKER_CLI_IMAGE=mirror.gcr.io/library/docker:27-cli@sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c
+ARG PYTHON_IMAGE=mirror.gcr.io/library/python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 FROM ${DOCKER_CLI_IMAGE} AS dockercli
 
-FROM python:3.12-slim-bookworm
+FROM ${PYTHON_IMAGE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,9 +21,13 @@ COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 
 WORKDIR /app
 RUN addgroup --system app && adduser --system --ingroup app app
-COPY requirements.txt ./
+COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY . .
+COPY aurora/pyproject.toml aurora/README.md /tmp/aurora-src/
+COPY aurora/aurora /tmp/aurora-src/aurora
+RUN pip install --no-cache-dir /tmp/aurora-src && rm -rf /tmp/aurora-src
+COPY aurora/agent_catalog.json /opt/aurora/agent_catalog.json
+COPY backend/ ./
 RUN chown -R app:app /app
 USER app
 

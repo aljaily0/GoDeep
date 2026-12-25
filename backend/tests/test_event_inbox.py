@@ -182,12 +182,15 @@ def test_event_without_a_registered_handler_is_acknowledged_and_skipped(env):
     assert c.run_once() == {"skipped": 1} and inbox(Session) == [] and r.pending(STREAM, "aurora-consumers") == []
 
 
-def test_consumer_registers_no_production_handler_and_is_not_started_by_the_application():
+def test_only_the_consumer_worker_imports_the_framework_and_the_framework_registers_no_handler():
+    """Phase 7: the framework is started by exactly one module (app/event_consumer_worker.py). Nothing else in app/ or the other
+    entrypoints imports it, and event_consumer.py itself contains no handler registration."""
     import pathlib
     app_dir = pathlib.Path(__file__).resolve().parents[1]
-    users = [p.name for p in list((app_dir / "app").glob("*.py")) + [app_dir / "worker.py", app_dir / "distributed_worker.py"]
-             if "app.event_consumer" in p.read_text(encoding="utf-8") and p.name != "event_consumer.py"]
-    assert users == []
+    users = sorted(p.name for p in list((app_dir / "app").glob("*.py")) + [app_dir / "worker.py", app_dir / "distributed_worker.py"]
+                   if "app.event_consumer import" in p.read_text(encoding="utf-8") and p.name != "event_consumer.py")
+    assert users == ["event_consumer_worker.py"]
+    assert "HANDLERS" not in (app_dir / "app" / "event_consumer.py").read_text(encoding="utf-8")
 
 
 def _three_in_order(Session, r, org):
