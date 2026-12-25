@@ -253,15 +253,15 @@ def state(x, tid):
 
 
 def exec_of(x, tid):
-    db = x.Session()
-    return db.execute(select(KernelAgentExecution).where(
-        KernelAgentExecution.task_id == tid, KernelAgentExecution.agent_id == exe.EXECUTOR_AGENT_ID
-    ).order_by(KernelAgentExecution.id.desc())).scalars().first()
+    with x.Session() as db:               # closed at once: a leaked session holds one of the 15 pooled connections
+        return db.execute(select(KernelAgentExecution).where(
+            KernelAgentExecution.task_id == tid, KernelAgentExecution.agent_id == exe.EXECUTOR_AGENT_ID
+        ).order_by(KernelAgentExecution.id.desc())).scalars().first()
 
 
 def ops_of(x, tid):
-    db = x.Session()
-    return [e.operation for e in db.execute(select(TaskEvent).where(TaskEvent.task_id == tid).order_by(TaskEvent.seq)).scalars()]
+    with x.Session() as db:
+        return [e.operation for e in db.execute(select(TaskEvent).where(TaskEvent.task_id == tid).order_by(TaskEvent.seq)).scalars()]
 
 
 def exec_ops(x, tid):
@@ -269,8 +269,8 @@ def exec_ops(x, tid):
 
 
 def artifacts(x, ex_id):
-    db = x.Session()
-    return [a.kind for a in db.execute(select(ExecutionArtifact).where(ExecutionArtifact.execution_id == ex_id)).scalars()]
+    with x.Session() as db:
+        return [a.kind for a in db.execute(select(ExecutionArtifact).where(ExecutionArtifact.execution_id == ex_id)).scalars()]
 
 
 def rt_for(x):

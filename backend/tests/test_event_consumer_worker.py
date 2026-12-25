@@ -257,6 +257,7 @@ def test_gauges_duration_and_redelivery_metrics(env, monkeypatch):
     c = EventConsumer(r, Session, name="metrics-test", stream=STREAM, claim_min_idle_ms=0, consumer_id="m1",
                       handlers={TASK_TYPE: handler})
     count0 = sample("aurora_event_consumer_processing_seconds_count", consumer="metrics-test")
+    redelivered0 = sample("aurora_event_consumer_redeliveries_total", consumer="metrics-test")   # process-wide counter
     assert c.run_once() == {"failed": 1}                                    # first delivery fails: stays pending
     monkeypatch.setattr(time, "time", lambda: 1_000_010.0)
     r.xpending = lambda stream, group: {"pending": 1, "min": "1000000000-0", "max": "1000000000-0", "consumers": []}
@@ -269,7 +270,7 @@ def test_gauges_duration_and_redelivery_metrics(env, monkeypatch):
     del r.xpending
     fail["on"] = False
     assert c.run_once() == {"processed": 1}                                 # redelivery succeeds
-    assert sample("aurora_event_consumer_redeliveries_total", consumer="metrics-test") == 1
+    assert sample("aurora_event_consumer_redeliveries_total", consumer="metrics-test") == redelivered0 + 1
     assert sample("aurora_event_consumer_processing_seconds_count", consumer="metrics-test") == count0 + 2
     c.refresh_gauges()
     assert sample("aurora_event_consumer_pending_messages", consumer="metrics-test") == 0

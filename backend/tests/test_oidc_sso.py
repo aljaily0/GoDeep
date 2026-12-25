@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, text
+from sqlalchemy import create_engine, func
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -90,17 +90,9 @@ class FakeIssuer:
 @pytest.fixture
 def db_engine(request):
     if os.getenv("TEST_DATABASE_URL"):
-        # Migrated scratch database (Alembic head, incl. 0040); clean only the tables these tests touch with DELETE (a
-        # full TRUNCATE of every table per test is very slow on a busy disk).
-        eng = create_engine(request.getfixturevalue("pg_migrated_url"))
-        def clean():
-            with eng.begin() as conn:
-                for t in ("oidc_login_codes", "oidc_auth_requests", "auth_sessions", "revoked_tokens", "audit_logs",
-                          "memberships", "companies", "users"):
-                    conn.execute(text(f"DELETE FROM {t}"))
-        clean()
-        yield eng
-        eng.dispose()
+        # Shared migrated scratch database: other modules leave rows that reference companies (e.g. the append-only audit
+        # chain), so a partial DELETE cannot clean it. pg_engine truncates every table.
+        yield request.getfixturevalue("pg_engine")
     else:
         eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         Base.metadata.create_all(eng)

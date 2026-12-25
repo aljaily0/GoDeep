@@ -315,16 +315,21 @@ def test_provenance_fields_and_digests():
 
 
 # ------------------------------------------------------------------- slow-trickle peer: wall-clock watchdog (review fix)
-def test_pinned_transport_watchdog_bounds_a_slow_trickle_peer(monkeypatch):
-    """A peer that keeps every recv alive (one byte at a time) must still be cut at the total budget."""
+@pytest.mark.parametrize("prefix", [
+    b"HTTP/1.1 200 OK\r\nX-Slow: ",                                              # never-ending header
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",   # never-ending body, no length
+])
+def test_pinned_transport_watchdog_bounds_a_slow_trickle_peer(monkeypatch, prefix):
+    """A peer that keeps every recv alive (one byte at a time) is cut at the total budget, and the truncated exchange is
+    reported as a timeout: a cut stream must never pass for a complete response."""
     import threading
     import time
     server, client = socket.socketpair()
     stop = threading.Event()
 
-    def trickle():                                   # sends a never-ending header, one byte per 0.05 s
+    def trickle():                                   # one byte per 0.05 s, for ever
         try:
-            server.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            server.sendall(prefix)
             while not stop.is_set():
                 server.sendall(b"a")
                 time.sleep(0.05)
@@ -341,8 +346,8 @@ def test_pinned_transport_watchdog_bounds_a_slow_trickle_peer(monkeypatch):
                         connect_timeout=1.0, read_timeout=5.0, total_timeout=0.5)
     t0 = time.monotonic()
     try:
-        with pytest.raises(Exception):               # the reader fails closed once the watchdog kills the socket
-            net.pinned_transport(req)
+        with pytest.raises(TimeoutError):            # the reader fails closed once the watchdog kills the socket
+            list(net.pinned_transport(req).iter_raw())
         assert time.monotonic() - t0 < 3.0           # bounded by total_timeout, not by read_timeout x bytes
     finally:
         stop.set()

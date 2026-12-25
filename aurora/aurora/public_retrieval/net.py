@@ -152,6 +152,8 @@ Transport = Callable[[PinnedRequest], RawResponse]
 class PinnedHTTPSConnection(http.client.HTTPSConnection):
     """HTTPS connection whose TCP target is a pre-validated IP while SNI/verification use the hostname."""
 
+    watched_sock: socket.socket | None = None
+
     def __init__(self, req: PinnedRequest, context: ssl.SSLContext | None = None) -> None:
         super().__init__(req.host, req.port, timeout=req.connect_timeout,
                          context=context or ssl.create_default_context())
@@ -169,15 +171,23 @@ class PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 class _HttpResponse:
     def __init__(self, conn: http.client.HTTPSConnection, resp: http.client.HTTPResponse,
-                 watchdog: threading.Timer | None = None) -> None:
+                 watchdog: threading.Timer | None = None, expired: threading.Event | None = None) -> None:
         self._conn, self._resp, self._watchdog = conn, resp, watchdog
+        self._expired = expired or threading.Event()
         self.status = resp.status
         self.headers = [(k.lower(), v) for k, v in resp.getheaders()]
         self.tls_verified = True            # a completed handshake with CERT_REQUIRED + check_hostname
 
     def iter_raw(self, chunk: int = 16384) -> Iterator[bytes]:
         while True:
-            data = self._resp.read(chunk)
+            try:
+                data = self._resp.read(chunk)
+            except Exception as exc:
+                if self._expired.is_set():
+                    raise TimeoutError("total timeout") from exc
+                raise
+            if self._expired.is_set():      # the cut looks like a normal end of stream: never accept a truncated body
+                raise TimeoutError("total timeout")
             if not data:
                 return
             yield data
@@ -191,9 +201,11 @@ class _HttpResponse:
             self._conn.close()
 
 
-def _abort_connection(conn: http.client.HTTPSConnection) -> None:
-    """Watchdog action: unblock any pending recv by shutting the socket down (the reader then fails closed)."""
-    sock = conn.sock
+def _abort_connection(conn: http.client.HTTPSConnection, expired: threading.Event) -> None:
+    """Watchdog action: unblock any pending recv by shutting the socket down. ``expired`` is set first, because on POSIX
+    the reader sees a clean EOF after the shutdown and must be told to fail closed instead of accepting partial data."""
+    expired.set()
+    sock = conn.watched_sock or conn.sock
     try:
         if sock is not None:
             sock.shutdown(socket.SHUT_RDWR)
@@ -210,12 +222,16 @@ def pinned_transport(req: PinnedRequest) -> RawResponse:
     # Per-recv timeouts cannot bound a slow-trickle peer (one byte every few seconds keeps every recv alive), so a
     # wall-clock watchdog closes the socket when the total budget is spent - for headers AND body.
     watchdog = None
+    expired = threading.Event()
     if req.total_timeout is not None:
-        watchdog = threading.Timer(max(0.05, req.total_timeout), _abort_connection, args=(conn,))
+        watchdog = threading.Timer(max(0.05, req.total_timeout), _abort_connection, args=(conn, expired))
         watchdog.daemon = True
         watchdog.start()
     try:
         conn.connect()
+        conn.watched_sock = conn.sock       # http.client drops conn.sock for "Connection: close"; the watchdog needs it
+        if expired.is_set():                # fired while connecting, when there was no socket to cut yet
+            raise TimeoutError("total timeout")
         if conn.sock is not None:
             conn.sock.settimeout(req.read_timeout)
         conn.putrequest("GET", req.path_query, skip_host=True, skip_accept_encoding=True)
@@ -224,11 +240,16 @@ def pinned_transport(req: PinnedRequest) -> RawResponse:
         for k, v in req.headers.items():
             conn.putheader(k, v)
         conn.endheaders()
-        return _HttpResponse(conn, conn.getresponse(), watchdog)
-    except BaseException:
+        resp = conn.getresponse()
+        if expired.is_set():                # headers cut by the watchdog parse as complete headers
+            raise TimeoutError("total timeout")
+        return _HttpResponse(conn, resp, watchdog, expired)
+    except BaseException as exc:
         if watchdog is not None:
             watchdog.cancel()
         conn.close()
+        if expired.is_set() and isinstance(exc, Exception) and not isinstance(exc, TimeoutError):
+            raise TimeoutError("total timeout") from exc
         raise
 
 

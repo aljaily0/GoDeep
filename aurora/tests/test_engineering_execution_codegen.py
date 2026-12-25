@@ -12,7 +12,7 @@ from aurora.engineering.execution import (CHANGESET_SCHEMA, CODEGEN_AGENT_ID, CO
                                           read_source_files, scope_from_plan)
 from aurora.retrieval import Classification
 from aurora.swe_contract import PatchScope, WorkOrder, WorkerStatus
-from aurora.swe_patch import apply_diff, diff_paths, parse_unified_diff, tree_digest
+from aurora.swe_patch import SnapshotError, apply_diff, diff_paths, parse_unified_diff, tree_digest
 from aurora.swe_workers import WorkerContext
 from aurora.swe_contract import LocalizationResult
 
@@ -242,8 +242,10 @@ def test_symlink_and_missing_sources_are_skipped(repo, tmp_path):
         (repo / "util.py").symlink_to(outside)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks not permitted")
-    c = ctx_for(repo)
-    assert "util.py" not in c.source.texts and c.source.shown == {"app.py"}
+    source = read_source_files(repo, scope_from_plan(PLAN))
+    assert "util.py" not in source.texts and source.shown == {"app.py"}
+    with pytest.raises(SnapshotError):                      # and a checkout holding a symlink is refused as a whole
+        tree_digest(repo)
 
 
 @pytest.mark.parametrize("bad,code", [

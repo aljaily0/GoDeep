@@ -50,8 +50,9 @@ jobs:
         shell: bash
         run: |
           [ -f pytest.log ] || exit 0
-          summary=$(grep -E '^(FAILED|ERROR) |^[0-9]+ (passed|failed)|^=+ .*(passed|failed)' pytest.log | cut -c1-240 | tail -n 150 || true)
-          echo "::error title=Failed tests::${summary//$'\n'/%0A}"
+          # one annotation is limited to about 4 KB: emit the list in blocks of 25 short lines
+          grep -E '^(FAILED|ERROR) [a-z0-9_/]+\.py|^[0-9]+ (passed|failed)' pytest.log | cut -c1-150 | sort -r -k1,1 -s | split -l 25 - failed- || true
+          for f in failed-*; do [ -f "$f" ] || continue; summary=$(cat "$f"); echo "::error title=Failed tests::${summary//$'\n'/%0A}"; done
 
   frontend-build:
     runs-on: ubuntu-latest

@@ -99,7 +99,7 @@ def test_digest_tampering_is_detected(tmp_path):
 
 def test_diff_that_cannot_apply_or_base_drift_fails(tmp_path):
     ws, prop, out = produce(tmp_path)
-    (ws.checkout / "calc.py").write_text(CALC + "# drift\n")
+    (ws.checkout / "calc.py").write_text(CALC.replace("a - b", "a * b"))     # drifts the very line the diff edits
     v = verify(ws, prop, out)
     assert v.verdict == "fail" and {"base_changed", "patch_does_not_apply"} <= codes(v)
 
