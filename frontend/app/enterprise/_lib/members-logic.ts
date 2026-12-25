@@ -124,3 +124,36 @@ export function memberFailureKey(status: number): string | null {
   if (status === 422) return "mb_err_422";
   return null;
 }
+
+/* ---------- "why can't I" explanations (display only; the backend enforces every rule) ---------- */
+export type MemberActionBlock = "self" | "owner" | "permission";
+/** Why no suspend/reactivate button is offered for this member; null when it is offered. */
+export function memberActionBlock(can: (p: string) => boolean, meId: number | null | undefined, m: Pick<MemberRow, "user_id" | "role">): MemberActionBlock | null {
+  if (canChangeStatus(can, meId, m)) return null;
+  if (m.user_id === meId) return "self";
+  if (m.role === "owner") return "owner";
+  return "permission";
+}
+export type RevokeBlock = "permission" | "admin_permission" | "not_pending";
+export function revokeBlock(can: (p: string) => boolean, inv: Pick<InvitationRow, "role" | "status">): RevokeBlock | null {
+  if (canRevoke(can, inv)) return null;
+  if (inv.status !== "pending") return "not_pending";
+  if (!can("members.manage")) return "permission";
+  return "admin_permission";
+}
+export const MEMBER_RIGHTS = [
+  { id: "invite", permission: "members.manage" },
+  { id: "invite_admin", permission: "members.manage_admin" },
+  { id: "suspend", permission: "members.suspend" },
+] as const;
+export const memberRights = (can: (p: string) => boolean) => MEMBER_RIGHTS.map((r) => ({ ...r, allowed: can(r.permission) }));
+export const memberStatusTone = (s: "active" | "suspended" | "other"): "success" | "warning" | "neutral" =>
+  s === "active" ? "success" : s === "suspended" ? "warning" : "neutral";
+export function directoryCounts(members: MemberRow[], invites: InvitationRow[] | null) {
+  return {
+    total: members.length,
+    active: members.filter((m) => memberStatusOf(m) === "active").length,
+    suspended: members.filter((m) => memberStatusOf(m) === "suspended").length,
+    pending: invites ? invites.filter((i) => i.status === "pending").length : null,
+  };
+}

@@ -15,7 +15,7 @@ export function loginFormBody(email: string, password: string, mfaCode = ""): UR
   return p;
 }
 
-export type AuthFailureKind = "credentials" | "rate_limited" | "service" | "network" | "no_company" | "invalid_request" | "other";
+export type AuthFailureKind = "suspended" | "credentials" | "rate_limited" | "service" | "network" | "no_company" | "invalid_request" | "other";
 export interface AuthFailure { kind: AuthFailureKind; status: number; title?: string; detail?: string; correlationId?: string }
 
 /**
@@ -48,10 +48,40 @@ export function resetTokenFromSearch(search: string): string {
   return new URLSearchParams(search).get("token") || "";
 }
 
-/** The login is allowed to proceed only when the account belongs to at least one company. */
-export function pickFirstCompany<T extends { id: number; role: string }>(companies: T[] | undefined | null): T | null {
-  return companies && companies.length ? companies[0] : null;
+/** `status` is the per-company membership state of GET /api/me. Only "active" (or a server that sends none) is usable. */
+export function isSelectableMembership(c: { status?: string | null }): boolean {
+  return c.status === undefined || c.status === null || c.status === "active";
 }
+
+export type MembershipChoice<T> =
+  | { kind: "ok"; company: T; skipped: number }   // `skipped` memberships are suspended and were not picked
+  | { kind: "suspended"; count: number }          // every membership is suspended: the backend would deny all of them
+  | { kind: "none" };
+
+/** Which company the sign-in enters. A suspended membership is never picked (the backend remains the authority). */
+export function chooseSignInCompany<T extends { id: number; role: string; status?: string | null }>(companies: T[] | undefined | null): MembershipChoice<T> {
+  if (!companies || companies.length === 0) return { kind: "none" };
+  const usable = companies.filter(isSelectableMembership);
+  if (usable.length === 0) return { kind: "suspended", count: companies.length };
+  return { kind: "ok", company: usable[0], skipped: companies.length - usable.length };
+}
+
+/** Which company a restored session enters: the saved one if still selectable, else the first selectable one.
+ *  Falls back to the first membership only when none is selectable (the backend then denies, as before). */
+export function pickSessionCompany<T extends { id: number; status?: string | null }>(companies: T[], savedOrg: string): T | null {
+  const usable = companies.filter(isSelectableMembership);
+  return usable.find((c) => String(c.id) === savedOrg) ?? usable[0] ?? companies[0] ?? null;
+}
+
+/** The login is allowed to proceed only when the account belongs to at least one company it is not suspended in. */
+export function pickFirstCompany<T extends { id: number; role: string; status?: string | null }>(companies: T[] | undefined | null): T | null {
+  const c = chooseSignInCompany(companies);
+  return c.kind === "ok" ? c.company : null;
+}
+
+export type PasswordField = "password" | "confirm";
+/** Which field gets focus and the error text for a local password problem. */
+export const passwordProblemField = (p: Exclude<PasswordProblem, null>): PasswordField => (p === "mismatch" ? "confirm" : "password");
 
 /** Public SSO configuration from GET /api/auth/oidc/config; anything unexpected means "disabled" (fail closed). */
 export function parseOidcConfig(body: unknown): { enabled: boolean; displayName: string | null } {

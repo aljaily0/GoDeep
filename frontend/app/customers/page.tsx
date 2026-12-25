@@ -12,12 +12,14 @@ import { EmptyState, LoadingState } from "../_design-system/components/States";
 import { useToast } from "../_design-system/components/Toast";
 import { companyPath } from "../enterprise/_lib/api-client";
 import { BizProblem } from "../enterprise/_lib/biz-ui";
+import { BeyondCap, CenterHeader, CenterSplit, SidePanel } from "../enterprise/_centers/CenterShell";
+import { customerFigures, missingContact, newest } from "../enterprise/_centers/figures";
 import { CUSTOMER_STAGES, canBiz, countInOrder, groupInOrder, stageShares } from "../enterprise/_lib/business-logic";
 import type { Customer } from "../enterprise/_lib/business-logic";
 import { Ltr } from "../enterprise/_lib/centre-ui";
 import { formatDate, formatNumber } from "../enterprise/_lib/i18n";
 import { useSession } from "../enterprise/_lib/session";
-import { PageHeader, RequirePermission } from "../enterprise/_lib/ui";
+import { RequirePermission } from "../enterprise/_lib/ui";
 import { useAction } from "../enterprise/_lib/use-action";
 import { useOffsetList } from "../enterprise/_lib/use-offset-list";
 import type { OffsetPage } from "../enterprise/_lib/use-offset-list";
@@ -34,7 +36,7 @@ function useDebounced<T>(value: T, ms = 350): T {
 }
 
 function CustomersView() {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
   const toast = useToast();
   const [stage, setStage] = useState("");
   const [query, setQuery] = useState("");
@@ -43,7 +45,8 @@ function CustomersView() {
 
   const fetchPage = useCallback((offset: number) =>
     client.get<OffsetPage<Customer>>(companyPath(orgId as number, "/customers"), { query: { limit: PAGE, offset, stage, search } }), [client, orgId, stage, search]);
-  const list = useOffsetList<Customer>(fetchPage, orgId !== null, { auto: true, cap: CAP });
+  const [cap, setCap] = useState(CAP);
+  const list = useOffsetList<Customer>(fetchPage, orgId !== null, { auto: true, cap });
 
   const [openId, setOpenId] = useState<number | null>(null);
   const [mode, setMode] = useState<"view" | "edit">("view");
@@ -53,7 +56,7 @@ function CustomersView() {
   const [confirmDel, setConfirmDel] = useState<Customer | null>(null);
   const create = useAction(), save = useAction(), move = useAction(), del = useAction();
 
-  const canCreate = canBiz(role, "customers", "create"), canEdit = canBiz(role, "customers", "edit"), canDelete = canBiz(role, "customers", "delete");
+  const canCreate = canBiz(can, "customers", "create"), canEdit = canBiz(can, "customers", "edit"), canDelete = canBiz(can, "customers", "delete");
   const selected = openId !== null ? list.items.find((c) => c.id === openId) ?? null : null;
   const stageName = (s: string) => { const k = `bz_cu_stage_${s}`; const v = t(k); return v === k ? s : v; };
   const counts = useMemo(() => countInOrder(list.items, (c) => c.stage), [list.items]);
@@ -61,6 +64,11 @@ function CustomersView() {
   const grouped = useMemo(() => groupInOrder(list.items, CUSTOMER_STAGES, (c) => c.stage), [list.items]);
   const filtered = stage !== "" || query.trim() !== "";
   const partial = list.loaded && list.total > list.items.length;
+  const fig = useMemo(() => customerFigures(list.items), [list.items]);
+  const recent = useMemo(() => newest(list.items, 5), [list.items]);
+  const unreachable = useMemo(() => missingContact(list.items), [list.items]);
+  const num = (n: number) => formatNumber(lang, n);
+  const recordLink = (c: Customer) => <button type="button" className="au-linkbtn" aria-haspopup="dialog" onClick={() => openCustomer(c)}>{c.name}</button>;
 
   function openCustomer(c: Customer) { setOpenId(c.id); setMode("view"); move.clear(); del.clear(); save.clear(); }
   function beginEdit(c: Customer) { setEditForm({ name: c.name, email: c.email ?? "", stage: c.stage }); setMode("edit"); save.clear(); }
@@ -103,14 +111,34 @@ function CustomersView() {
 
   return (
     <>
-      <PageHeader title={t("nav_customers")} description={t("bz_cu_sub")}>
+      <CenterHeader title={t("nav_customers")} purpose={t("bz_cu_sub")} figuresLabel={t("CT_figures")}
+        note={partial ? t("bz_partial", { n: num(list.items.length), m: num(list.total) }) : undefined}
+        figures={list.loaded && !filtered ? [
+          { id: "total", label: t("CT_cu_relationships"), value: num(list.total) },
+          { id: "open", label: t("CT_cu_open"), value: num(fig.open), foot: t("CT_cu_openFoot"), tone: "info" },
+          { id: "won", label: t("CT_cu_won"), value: num(fig.won), tone: "success" },
+          { id: "rate", label: t("CT_cu_winRate"), value: fig.winRate === null ? t("CT_notYet") : `${num(fig.winRate)}%`, foot: t("CT_cu_winRateFoot") },
+        ] : undefined}>
         <div className="au-inline" role="group" aria-label={t("bz_viewLabel")}>
           <button type="button" className="au-chip" aria-pressed={view === "board"} onClick={() => setView("board")}><Icon name="columns" size={14} />{t("bz_viewBoard")}</button>
           <button type="button" className="au-chip" aria-pressed={view === "list"} onClick={() => setView("list")}><Icon name="list" size={14} />{t("bz_viewList")}</button>
         </div>
         <Button onClick={() => void list.reload()} loading={list.loading && list.loaded} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
         {canCreate && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => { setNewOpen(true); create.clear(); }}>{t("bz_cu_new")}</Button>}
-      </PageHeader>
+      </CenterHeader>
+
+      <CenterSplit asideLabel={t("CT_cu_side")} aside={<>
+        <SidePanel id="ct-cu-recent" title={t("CT_cu_recent")}>
+          {recent.length === 0 ? <p className="au-note">{t("CT_noRecords")}</p>
+            : <ul className="ct-list">{recent.map((c) => <li key={c.id}>{recordLink(c)}<span className="au-note">{formatDate(lang, c.created_at)}</span></li>)}</ul>}
+        </SidePanel>
+        <SidePanel id="ct-cu-reach" title={t("CT_cu_noContact")} hint={t("CT_cu_noContactHint")}>
+          {unreachable.length === 0 ? <p className="au-note">{t("CT_cu_allReachable")}</p> : <>
+            <ul className="ct-list">{unreachable.slice(0, 5).map((c) => <li key={c.id}>{recordLink(c)}<Badge tone={STAGE_TONE[c.stage] ?? "neutral"}>{stageName(c.stage)}</Badge></li>)}</ul>
+            {unreachable.length > 5 && <p className="au-note">{t("CT_more", { n: num(unreachable.length - 5) })}</p>}
+          </>}
+        </SidePanel>
+      </>}>
 
       {list.loaded && list.items.length > 0 && (
         <section className="bz-funnel" aria-label={t("bz_cu_funnel")}>
@@ -165,7 +193,8 @@ function CustomersView() {
             </table>
           </div>
         )}
-      {list.capped && <p className="au-note" role="status">{t("bz_moreOnServer", { n: formatNumber(lang, list.items.length) })}</p>}
+      <BeyondCap capped={list.capped} loaded={list.items.length} onMore={() => setCap((c) => c + CAP)} />
+      </CenterSplit>
 
       {selected && (
         <Drawer open onClose={() => setOpenId(null)} size="lg" title={selected.name} closeLabel={t("ui_closePanel")}

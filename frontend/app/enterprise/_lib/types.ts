@@ -7,7 +7,7 @@
  */
 export type Role = "owner" | "admin" | "manager" | "operator" | "viewer";
 
-export interface Membership { id: number; name: string; role: Role | string }
+export interface Membership { id: number; name: string; role: Role | string; status?: string | null }
 export interface Me { id: number; email: string; full_name: string; mfa_enabled: boolean; companies: Membership[] }
 
 export interface Page<T> { items: T[]; next_cursor: string | null }

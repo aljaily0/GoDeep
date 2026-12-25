@@ -1,5 +1,5 @@
 /** Pure derivations for the Audit evidence timeline. The API has no server-side filters: everything here works on loaded events. */
-import type { AuditEvent } from "./types";
+import type { AuditEvent, AuditVerifyResult } from "./types";
 import { dayKey } from "./time";
 
 export interface AuditFilters { category: string; action: string; actor: string; resource: string; query: string }
@@ -57,3 +57,15 @@ export function auditTone(action: string): "neutral" | "warning" | "error" | "su
   if (/(granted|approved|created|completed|consumed)$/.test(action)) return "success";
   return "neutral";
 }
+
+export type VerifyState = "idle" | "busy" | "intact" | "broken" | "failed";
+/** The integrity status shown at the top of the explorer. "intact" only when the server said `valid: true`. */
+export function verifyState(busy: boolean, result: AuditVerifyResult | null, error: unknown): VerifyState {
+  if (busy) return "busy";
+  if (error) return "failed";
+  if (!result) return "idle";
+  return result.valid === true ? "intact" : "broken";
+}
+export const VERIFY_TONE: Record<VerifyState, "neutral" | "info" | "success" | "error" | "warning"> = {
+  idle: "neutral", busy: "info", intact: "success", broken: "error", failed: "warning",
+};

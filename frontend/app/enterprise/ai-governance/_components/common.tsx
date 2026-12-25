@@ -1,13 +1,14 @@
 "use client";
 import type { ReactNode } from "react";
-import { Badge } from "../../../_design-system/components/Badge";
+import { StatusPill } from "../../../_design-system/components/StatusPill";
 import type { Tone } from "../../_lib/ai-governance-logic";
 import { reasonLabel } from "../../_lib/ai-governance-logic";
 import { Ltr } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
 
-export function ToneBadge({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
-  return <Badge tone={tone} title={title}>{children}</Badge>;
+/** Status as icon + text + colour. */
+export function ToneBadge({ tone, children, title }: { tone: Tone; children: string; title?: string }) {
+  return <StatusPill tone={tone} title={title} label={children} />;
 }
 
 /** Reason / detection codes as chips: translated when the code is a known stable one, otherwise the raw code (LTR). */
@@ -31,5 +32,5 @@ export function Kv({ rows }: { rows: { label: string; value: ReactNode }[] }) {
 export function ServerErrors({ map, field }: { map: Record<string, string[]>; field: string }) {
   const m = map[field];
   if (!m || m.length === 0) return null;
-  return <span className="au-field-error" role="alert">{m.join(" \u00b7 ")}</span>;
+  return <span className="au-field-error" role="alert" id={`aig-se-${field}`}>{m.join(" \u00b7 ")}</span>;
 }

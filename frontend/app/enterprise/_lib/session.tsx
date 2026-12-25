@@ -5,6 +5,7 @@ import { LANG_STORAGE_KEY, Lang, translate } from "./i18n";
 import { PERMS_IDLE, hasPermission, parsePermissions, permsError, permsLoading, permsReady } from "./permissions";
 import type { PermState } from "./permissions";
 import type { Me, Membership } from "./types";
+import { pickSessionCompany } from "./auth-logic";
 
 
 // Same sessionStorage keys as the existing app (app/page.tsx) so the login there carries over.
@@ -77,7 +78,7 @@ export function SessionProvider({ children, apiBase }: { children: React.ReactNo
     client.get<Me>("/api/me").then((m) => {
       if (cancelled) return;
       setMe(m);
-      const pick = m.companies.find((c) => String(c.id) === savedOrg) ?? m.companies[0];
+      const pick = pickSessionCompany(m.companies, savedOrg);
       setOrgId(pick ? pick.id : null);
       setPhase("ready");
     }).catch((e) => {

@@ -4,7 +4,8 @@ import { Button } from "../../../_design-system/components/Button";
 import { Drawer } from "../../../_design-system/components/Drawer";
 import { FilterBar, FilterSelect } from "../../../_design-system/components/FilterBar";
 import { Icon } from "../../../_design-system/components/Icon";
-import { EmptyState, LoadingState, UnavailableState } from "../../../_design-system/components/States";
+import { SkeletonGroup } from "../../../_design-system/components/Skeleton";
+import { EmptyState, UnavailableState } from "../../../_design-system/components/States";
 import {
   AUDIT_DECISIONS, AUDIT_KINDS, NO_AUDIT_FILTERS, auditQuery, auditTarget, classifyGovProblem, decisionLabelKey, decisionTone, kindLabelKey, licenseSummary, shortHash,
 } from "../../_lib/ai-governance-logic";
@@ -12,7 +13,8 @@ import type { AuditFilters, EgressAuditRecord } from "../../_lib/ai-governance-l
 import { orgPath } from "../../_lib/api-client";
 import { ListFooter, Ltr, UserRef } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
-import { stamp } from "../../_lib/time";
+import { localDateTime } from "../../_governance/format";
+import { localeOf } from "../../_lib/i18n";
 import type { Page } from "../../_lib/types";
 import { ProblemAlert } from "../../_lib/ui";
 import { usePagedList } from "../../_lib/use-paged-list";
@@ -21,7 +23,7 @@ import { CodeChips, Kv, ToneBadge } from "./common";
 const orDash = (v: unknown) => (v === null || v === undefined || v === "" ? "\u2014" : String(v));
 
 export function AuditTab() {
-  const { t, client, orgId, me } = useSession();
+  const { t, lang, client, orgId, me } = useSession();
   const [f, setF] = useState<AuditFilters>(NO_AUDIT_FILTERS);
   const [open, setOpen] = useState<EgressAuditRecord | null>(null);
   const fetchPage = useCallback((cursor: string | null) => client.get<Page<EgressAuditRecord>>(orgPath(orgId as number, "/ai-egress-audit"), { query: auditQuery(f, cursor) }), [client, orgId, f]);
@@ -39,7 +41,7 @@ export function AuditTab() {
 
       {problem === "unavailable" ? <UnavailableState title={t("AIG_unavailableTitle")}>{t("AIG_unavailableBody")}</UnavailableState>
         : <ProblemAlert error={list.error} onRetry={() => void list.reload()} />}
-      {!list.loaded && list.loading ? <LoadingState label={t("loading")} />
+      {!list.loaded && list.loading ? <SkeletonGroup label={t("loading")} lines={5} />
         : list.loaded && list.items.length === 0 ? <EmptyState icon="audit" title={filtered ? t("AIG_aud_emptyFiltered") : t("AIG_aud_empty")} action={filtered ? <Button size="sm" onClick={() => setF(NO_AUDIT_FILTERS)}>{t("ui_clear")}</Button> : undefined} />
         : list.loaded && (
           <div className="au-table-wrap" role="region" aria-label={t("AIG_aud_title")} tabIndex={0}>
@@ -51,7 +53,7 @@ export function AuditTab() {
                 const hash = r.content_sha256 || r.query_sha256;
                 return (
                   <tr key={String(r.id)}>
-                    <td><span className="au-cell-label">{t("AIG_colTime")}</span>{r.created_at ? <bdi dir="ltr">{stamp(r.created_at)}</bdi> : "\u2014"}</td>
+                    <td><span className="au-cell-label">{t("AIG_colTime")}</span>{r.created_at ? <bdi>{localDateTime(localeOf(lang), r.created_at)}</bdi> : "\u2014"}</td>
                     <td><span className="au-cell-label">{t("AIG_colKind")}</span>{t(kindLabelKey(r.kind))}</td>
                     <td><span className="au-cell-label">{t("AIG_colDecision")}</span><ToneBadge tone={decisionTone(r.decision)}>{t(decisionLabelKey(r.decision))}</ToneBadge></td>
                     <td><span className="au-cell-label">{t("AIG_colCategory")}</span>{r.category ? <Ltr>{r.category}</Ltr> : "\u2014"}</td>
@@ -72,7 +74,7 @@ export function AuditTab() {
           <div className="aig-result">
             <div className="aig-caps"><ToneBadge tone={decisionTone(open.decision)}>{t(decisionLabelKey(open.decision))}</ToneBadge><span className="au-chip-static">{t(kindLabelKey(open.kind))}</span></div>
             <Kv rows={[
-              { label: t("AIG_colTime"), value: open.created_at ? <bdi dir="ltr">{stamp(open.created_at)}</bdi> : "\u2014" },
+              { label: t("AIG_colTime"), value: open.created_at ? <bdi>{localDateTime(localeOf(lang), open.created_at)}</bdi> : "\u2014" },
               { label: t("AIG_colCategory"), value: open.category ? <Ltr>{open.category}</Ltr> : "\u2014" },
               { label: t("AIG_colQuery"), value: open.normalized_query ? <span className="aig-q" style={{ maxWidth: "none" }}>{open.normalized_query}</span> : "\u2014" },
               { label: t("AIG_f_queryChars"), value: orDash(open.query_chars) },

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../../../_design-system/components/Button";
 import { Icon } from "../../../_design-system/components/Icon";
 import { Input } from "../../../_design-system/components/Field";
@@ -12,7 +12,9 @@ import type { ApiProblemError } from "../../_lib/api-client";
 import { orgPath } from "../../_lib/api-client";
 import { Ltr } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
-import { stamp } from "../../_lib/time";
+import { localDateTime } from "../../_governance/format";
+import { localeOf } from "../../_lib/i18n";
+import { focusFirstInvalid } from "../../_governance/parts";
 import { ProblemAlert } from "../../_lib/ui";
 import { useAction } from "../../_lib/use-action";
 import { useNow } from "../../_lib/use-now";
@@ -48,6 +50,7 @@ function Failure({ error }: { error: ApiProblemError }) {
 
 function QueryPanel() {
   const { t, client, orgId } = useSession();
+  const formRef = useRef<HTMLFormElement>(null);
   const prepAct = useAction();
   const sendAct = useAction();
   const now = useNow(1000);
@@ -67,7 +70,8 @@ function QueryPanel() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setTouched(true); setResult(null); setPrep(null); setPrepared(null); sendAct.clear();
-    if (errs.length > 0 || orgId === null) return;
+    if (errs.length > 0) { focusFirstInvalid(formRef.current); return; }
+    if (orgId === null) return;
     const res = await prepAct.run(() => client.post<PreparedQuery>(orgPath(orgId, "/knowledge/public-query/prepare"), { body: queryBody(category, query) }));
     if (res) { setPrep(res); setPrepared({ category, query }); }
   }
@@ -82,17 +86,19 @@ function QueryPanel() {
   return (
     <section className="au-panel" aria-label={t("AIG_tst_queryTitle")}>
       <h2 className="aig-h">{t("AIG_tst_queryTitle")}</h2>
-      <form className="au-stack" onSubmit={(e) => void submit(e)} noValidate>
+      <form ref={formRef} className="au-stack" onSubmit={(e) => void submit(e)} noValidate>
         <div className="au-field">
           <label htmlFor="aig-t-cat">{t("AIG_tst_category")}</label>
-          <select id="aig-t-cat" className="au-select au-select--field" value={category} onChange={(e) => edit(e.target.value, query)} aria-invalid={touched && errs.includes("category") ? true : undefined}>
+          <select id="aig-t-cat" className="au-select au-select--field" value={category} onChange={(e) => edit(e.target.value, query)} aria-invalid={touched && errs.includes("category") ? true : undefined} aria-describedby={touched && errs.includes("category") ? "aig-t-cat-e" : undefined}>
             <option value="">{t("AIG_tst_pickCategory")}</option>
             {POLICY_CATEGORIES.map((c) => <option key={c} value={c}>{t(`AIG_cat_${c}`)}</option>)}</select>
+          {touched && errs.includes("category") && <span id="aig-t-cat-e" className="au-field-error" role="alert">{t("AIG_tst_pickCategory")}</span>}
         </div>
         <div className="au-field">
           <label htmlFor="aig-t-q">{t("AIG_tst_query")}</label>
-          <textarea id="aig-t-q" className="au-textarea aig-ta" dir="ltr" value={query} maxLength={ANSWER_MAX_QUERY} onChange={(e) => edit(category, e.target.value)} aria-describedby="aig-t-q-h" aria-invalid={touched && errs.includes("query") ? true : undefined} />
+          <textarea id="aig-t-q" className="au-textarea aig-ta" dir="ltr" value={query} maxLength={ANSWER_MAX_QUERY} onChange={(e) => edit(category, e.target.value)} aria-describedby={touched && errs.includes("query") ? "aig-t-q-h aig-t-q-e" : "aig-t-q-h"} aria-invalid={touched && errs.includes("query") ? true : undefined} />
           <span id="aig-t-q-h" className="au-field-hint">{t("AIG_tst_queryHint")}</span>
+          {touched && errs.includes("query") && <span id="aig-t-q-e" className="au-field-error" role="alert">{t("AIG_tst_invalidTitle")}</span>}
         </div>
         <div><Button variant="primary" type="submit" loading={prepAct.busy} disabled={(touched && errs.length > 0) || sendAct.busy}>{prepAct.busy ? t("AIG_tst_preparing") : t("AIG_tst_prepare")}</Button></div>
       </form>
@@ -137,7 +143,8 @@ function QueryPanel() {
 }
 
 function RetrievePanel() {
-  const { t, client, orgId } = useSession();
+  const { t, lang, client, orgId } = useSession();
+  const formRef = useRef<HTMLFormElement>(null);
   const act = useAction();
   const [url, setUrl] = useState("");
   const [purpose, setPurpose] = useState<string>("documentation");
@@ -147,7 +154,8 @@ function RetrievePanel() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setTouched(true); setR(null);
-    if (errs.length > 0 || orgId === null) return;
+    if (errs.length > 0) { focusFirstInvalid(formRef.current); return; }
+    if (orgId === null) return;
     const res = await act.run(() => client.post<RetrieveResult>(orgPath(orgId, "/knowledge/retrieve"), { body: retrieveBody(url, purpose) }));
     if (res) setR(res);
   }
@@ -156,7 +164,7 @@ function RetrievePanel() {
   return (
     <section className="au-panel" aria-label={t("AIG_tst_retrieveTitle")}>
       <h2 className="aig-h">{t("AIG_tst_retrieveTitle")}</h2>
-      <form className="au-stack" onSubmit={(e) => void submit(e)} noValidate>
+      <form ref={formRef} className="au-stack" onSubmit={(e) => void submit(e)} noValidate>
         <Input label={t("AIG_tst_url")} hint={t("AIG_tst_urlHint")} dir="ltr" type="url" value={url} spellCheck={false} placeholder="https://docs.example.org/page" onChange={(e) => setUrl(e.target.value)}
           error={touched && errs.includes("url") ? t("AIG_tst_invalidTitle") : undefined} />
         <div className="au-field">
@@ -187,7 +195,7 @@ function RetrievePanel() {
             { label: t("AIG_tst_redirects"), value: r.redirects?.length ? <Ltr mono>{r.redirects.join(" \u2192 ")}</Ltr> : "\u2014" },
             { label: t("AIG_tst_ip"), value: r.resolved_ip ? <Ltr mono>{r.resolved_ip}</Ltr> : "\u2014" },
             { label: t("AIG_tst_tls"), value: yn(r.tls_verified) },
-            { label: t("AIG_tst_retrievedAt"), value: r.retrieved_at ? <bdi dir="ltr">{stamp(r.retrieved_at)}</bdi> : "\u2014" },
+            { label: t("AIG_tst_retrievedAt"), value: r.retrieved_at ? <bdi>{localDateTime(localeOf(lang), r.retrieved_at)}</bdi> : "\u2014" },
             { label: t("AIG_tst_contentType"), value: r.content_type ? <Ltr mono>{r.content_type}</Ltr> : "\u2014" },
             { label: t("AIG_tst_size"), value: r.size != null ? <Ltr mono>{r.size}</Ltr> : "\u2014" },
             { label: t("AIG_tst_sha"), value: r.sha256 ? <Ltr mono>{r.sha256}</Ltr> : "\u2014" },

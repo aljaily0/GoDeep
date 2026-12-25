@@ -13,6 +13,7 @@ import {
 } from "../../_lib/engineering-logic";
 import type { ChangesDoc, ExecutionObj, Journey, TaskEvent } from "../../_lib/engineering-logic";
 import { stamp } from "../../_lib/time";
+import { formatDate } from "../../_lib/i18n";
 import { useSession } from "../../_lib/session";
 import { ProblemAlert } from "../../_lib/ui";
 import { useAsync } from "../../_lib/use-async";
@@ -28,7 +29,11 @@ function useGet<T>(path: string | null, key: string): Res<T> {
   return useAsync(fn, path !== null && orgId !== null);
 }
 const eidOf = (j: Journey) => j.execution?.execution_id ?? j.latest_execution_id ?? null;
-const when = (iso: string | null | undefined) => (iso ? <bdi dir="ltr">{stamp(iso)}</bdi> : "\u2014");
+function When({ iso }: { iso: string | null | undefined }) {
+  const { lang } = useSession();
+  return <>{formatDate(lang, iso)}</>;
+}
+const when = (iso: string | null | undefined) => <When iso={iso} />;
 const asStr = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 

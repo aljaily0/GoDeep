@@ -7,34 +7,36 @@ import {
 import type { Project, SoftwareRun, SoftwareTask } from "../business-logic";
 import { companyPath, createApiClient } from "../api-client";
 import { DICTS } from "../i18n";
+import { PERMS_BY_ROLE, canFor } from "./centers-access.fixture";
 
-describe("role gating (same lists as the classic page)", () => {
+describe("permission gating (server permissions per role)", () => {
   it("customers: operator may create/edit but not delete", () => {
-    expect(canBiz("operator", "customers", "create")).toBe(true);
-    expect(canBiz("operator", "customers", "edit")).toBe(true);
-    expect(canBiz("operator", "customers", "delete")).toBe(false);
-    expect(canBiz("manager", "customers", "delete")).toBe(true);
-    expect(canBiz("viewer", "customers", "create")).toBe(false);
+    expect(canBiz(canFor("operator"), "customers", "create")).toBe(true);
+    expect(canBiz(canFor("operator"), "customers", "edit")).toBe(true);
+    expect(canBiz(canFor("operator"), "customers", "delete")).toBe(false);
+    expect(canBiz(canFor("manager"), "customers", "delete")).toBe(true);
+    expect(canBiz(canFor("viewer"), "customers", "create")).toBe(false);
+    expect(canBiz(canFor("viewer"), "customers", "read")).toBe(true);
   });
-  it("projects/products: manager yes, operator no", () => {
+  it("projects/products: manager yes, operator read only", () => {
     for (const m of ["projects", "products"] as const) {
-      expect(canBiz("manager", m, "create") && canBiz("manager", m, "edit") && canBiz("manager", m, "delete")).toBe(true);
-      expect(canBiz("operator", m, "create")).toBe(false);
+      expect(["create", "edit", "delete"].every((a) => canBiz(canFor("manager"), m, a as "create"))).toBe(true);
+      expect(canBiz(canFor("operator"), m, "create")).toBe(false);
+      expect(canBiz(canFor("operator"), m, "read")).toBe(true);
     }
   });
-  it("finance: only owner/admin create; no edit/delete exists", () => {
-    expect(canBiz("owner", "finance", "create")).toBe(true);
-    expect(canBiz("admin", "finance", "create")).toBe(true);
-    expect(canBiz("manager", "finance", "create")).toBe(false);
-    expect(canBiz("owner", "finance", "edit")).toBe(false);
-    expect(canBiz("owner", "finance", "delete")).toBe(false);
+  it("finance: read owner/admin/manager, create owner/admin; no edit/delete exists", () => {
+    expect(Object.keys(PERMS_BY_ROLE).filter((r) => canBiz(canFor(r), "finance", "read"))).toEqual(["owner", "admin", "manager"]);
+    expect(Object.keys(PERMS_BY_ROLE).filter((r) => canBiz(canFor(r), "finance", "create"))).toEqual(["owner", "admin"]);
+    expect(canBiz(() => true, "finance", "edit")).toBe(false);
+    expect(canBiz(() => true, "finance", "delete")).toBe(false);
   });
-  it("software: owner/admin/manager manage; unknown or empty role never", () => {
-    expect(canBiz("manager", "software", "create")).toBe(true);
-    expect(canBiz("operator", "software", "create")).toBe(false);
-    expect(canBiz("", "software", "create")).toBe(false);
-    expect(canBiz(undefined, "customers", "create")).toBe(false);
-    expect(canBiz("hacker", "customers", "create")).toBe(false);
+  it("software: every member reads, owner/admin/manager manage; nothing without the permission", () => {
+    expect(canBiz(canFor("manager"), "software", "create")).toBe(true);
+    expect(canBiz(canFor("operator"), "software", "create")).toBe(false);
+    expect(canBiz(canFor("operator"), "software", "read")).toBe(true);
+    expect(canBiz(canFor("hacker"), "customers", "create")).toBe(false);
+    expect(canBiz(() => false, "software", "read")).toBe(false);
   });
 });
 

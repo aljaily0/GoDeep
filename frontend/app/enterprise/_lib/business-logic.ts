@@ -3,24 +3,25 @@
  * No React, no I/O: unit-tested in node. Shapes mirror backend/app/api.py (legacy /api/companies/{id}/... endpoints).
  */
 
-// ---------- role gating (UI only; the backend enforces) ----------
+// ---------- permission gating (UI only; the backend enforces) ----------
 export type BizModule = "customers" | "projects" | "products" | "finance" | "software";
-export type BizAction = "create" | "edit" | "delete";
+export type BizAction = "read" | "create" | "edit" | "delete";
 
 /**
- * The same role lists the classic business page used. They are a UI mirror: a hidden or disabled button is a convenience,
- * the backend answers 403 for anything the role may not do.
+ * The server permission each classic endpoint requires (backend/app/api.py). `can` is the session's server-backed check,
+ * so a control is shown, and a list is fetched, only when the backend would accept the request. An action without an entry
+ * has no endpoint and is never offered.
  */
-const MGMT = ["owner", "admin", "manager"] as const;
-const ROLE_RULES: Record<BizModule, Partial<Record<BizAction, readonly string[]>>> = {
-  customers: { create: [...MGMT, "operator"], edit: [...MGMT, "operator"], delete: MGMT },
-  projects: { create: MGMT, edit: MGMT, delete: MGMT },
-  products: { create: MGMT, edit: MGMT, delete: MGMT },
-  finance: { create: ["owner", "admin"] },
-  software: { create: MGMT, edit: MGMT },
+export const BIZ_PERMS: Record<BizModule, Partial<Record<BizAction, string>>> = {
+  customers: { read: "crm.read", create: "crm.write", edit: "crm.write", delete: "crm.delete" },
+  projects: { read: "projects.read", create: "projects.write", edit: "projects.write", delete: "projects.delete" },
+  products: { read: "products.read", create: "products.write", edit: "products.write", delete: "products.delete" },
+  finance: { read: "finance.read", create: "finance.write" },
+  software: { read: "software.read", create: "software.write", edit: "software.write" },
 };
-export function canBiz(role: string | null | undefined, module: BizModule, action: BizAction): boolean {
-  return !!role && (ROLE_RULES[module][action] ?? []).includes(role);
+export function canBiz(can: (permission: string) => boolean, module: BizModule, action: BizAction): boolean {
+  const perm = BIZ_PERMS[module][action];
+  return !!perm && can(perm);
 }
 
 // ---------- vocabularies (values accepted by the backend) ----------

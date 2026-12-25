@@ -11,6 +11,8 @@ import { EmptyState, LoadingState } from "../_design-system/components/States";
 import { useToast } from "../_design-system/components/Toast";
 import { companyPath } from "../enterprise/_lib/api-client";
 import { BizProblem } from "../enterprise/_lib/biz-ui";
+import { CenterHeader, Distribution, SidePanel } from "../enterprise/_centers/CenterShell";
+import { awaitingApproval, segments } from "../enterprise/_centers/figures";
 import {
   SOFTWARE_PRIORITIES, SOFTWARE_ROLES, SOFTWARE_STATUSES, canBiz, groupInOrder, isValidApprovalNote, newRunRequestId, runsByTask,
   softwareProgress, sortSoftwareTasks, unfinishedDependencies,
@@ -19,29 +21,35 @@ import type { SoftwareProject, SoftwareRun, SoftwareTask } from "../enterprise/_
 import { Ltr } from "../enterprise/_lib/centre-ui";
 import { formatDate, formatNumber } from "../enterprise/_lib/i18n";
 import { useSession } from "../enterprise/_lib/session";
-import { PageHeader, RequirePermission } from "../enterprise/_lib/ui";
+import { RequirePermission } from "../enterprise/_lib/ui";
 import { useAction } from "../enterprise/_lib/use-action";
 import { useAsync } from "../enterprise/_lib/use-async";
 
 interface TestResult { run_id: number; status: string; tests_executed?: boolean; reason?: string; message?: string; stdout?: string; stderr?: string; return_code?: number; recorded_at?: string }
+const RUN_PAGE = 100, RUN_CAP = 1000;
 const PRIORITY_TONE: Record<string, Tone> = { low: "neutral", medium: "info", high: "warning", critical: "error" };
 
 function SoftwareFactoryView() {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
   const toast = useToast();
-  const canManage = canBiz(role, "software", "create");
+  const canRead = canBiz(can, "software", "read"), canManage = canBiz(can, "software", "create");
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
-  const projectsQ = useAsync(useCallback(async () => (await client.get<{ items: SoftwareProject[] }>(companyPath(orgId as number, "/software-projects"))).items ?? [], [client, orgId]), orgId !== null);
+  const projectsQ = useAsync(useCallback(async () => (await client.get<{ items: SoftwareProject[] }>(companyPath(orgId as number, "/software-projects"))).items ?? [], [client, orgId]), orgId !== null && canRead);
   const projects = projectsQ.data ?? [];
   const project = projects.find((p) => p.id === selectedId) ?? null;
 
   const workQ = useAsync(useCallback(async () => {
     const base = companyPath(orgId as number, `/software-projects/${selectedId}`);
     const tasks = (await client.get<{ items: SoftwareTask[] }>(`${base}/tasks`)).items ?? [];
-    const runs = (await client.get<{ items: SoftwareRun[] }>(`${base}/runs`)).items ?? [];
+    const runs: SoftwareRun[] = [];
+    for (let more = true; more && runs.length < RUN_CAP;) {
+      const page = await client.get<{ items: SoftwareRun[]; pagination?: { has_more?: boolean } }>(`${base}/runs`, { query: { limit: RUN_PAGE, offset: runs.length } });
+      runs.push(...(page.items ?? []));
+      more = !!page.pagination?.has_more && (page.items?.length ?? 0) > 0;
+    }
     return { projectId: selectedId as number, tasks, runs };
-  }, [client, orgId, selectedId]), orgId !== null && selectedId !== null);
+  }, [client, orgId, selectedId]), orgId !== null && canRead && selectedId !== null);
   const work = workQ.data && workQ.data.projectId === selectedId ? workQ.data : null;
   const tasks = work?.tasks ?? [], runs = work?.runs ?? [];
 
@@ -128,12 +136,23 @@ function SoftwareFactoryView() {
   };
 
   const taskRuns = task ? byTask.get(task.id) ?? [] : [];
+  const waitingRuns = awaitingApproval(runs);
+  const num = (n: number) => formatNumber(lang, n);
+  if (!canRead) return <div className="ent-alert ent-alert-info" role="note">{t("noPermission")} (<code>software.read</code>)</div>;
   return (
     <>
-      <PageHeader title={t("nav_software_factory")} description={t("bz_sf_sub")}>
+      <CenterHeader title={t("nav_software_factory")} purpose={t("bz_sf_sub")} figuresLabel={t("CT_figures")}
+        figures={[
+          { id: "projects", label: t("bz_sf_projects"), value: projectsQ.data === null ? "—" : num(projects.length) },
+          ...(project && work ? [
+            { id: "done", label: t("bz_sf_st_done"), value: `${num(progress.done)} / ${num(progress.total)}`, foot: project.name, tone: "success" as const },
+            { id: "blocked", label: t("bz_sf_st_blocked"), value: num(tasks.filter((x) => x.status === "blocked").length), tone: "warning" as const },
+            { id: "gate", label: t("CT_sf_awaiting"), value: num(waitingRuns.length), tone: waitingRuns.length > 0 ? ("warning" as const) : undefined },
+          ] : []),
+        ]}>
         <Button onClick={() => { void projectsQ.reload(); if (selectedId !== null) void workQ.reload(); }} loading={(projectsQ.status === "loading" && projectsQ.data !== null) || (workQ.status === "loading" && workQ.data !== null)} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
         {canManage && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => { setNewProjectOpen(true); createProject.clear(); setNameErr(""); }}>{t("bz_sf_newProject")}</Button>}
-      </PageHeader>
+      </CenterHeader>
       <div className="au-banner au-banner--info" role="note"><Icon name="shield" size={18} /><div><strong>{t("bz_sf_gateTitle")}</strong><small>{t("bz_sf_gateBody")}</small></div></div>
       {!canManage && <p className="au-note" style={{ marginTop: 8 }}><Icon name="lock" size={14} /> {t("bz_sf_viewOnly")}</p>}
 
@@ -175,6 +194,13 @@ function SoftwareFactoryView() {
                       <div className="cc-bar"><span style={{ width: `${progress.pct}%` }} /></div>
                       <span className="au-note">{t("bz_sf_progress", { done: formatNumber(lang, progress.done), total: formatNumber(lang, progress.total) })} · {tasks.length >= 200 ? t("bz_sf_tasksCap") : ""}</span>
                     </div>
+                    <Distribution segments={segments(SOFTWARE_STATUSES, tasks.map((x) => x.status))} label={t("CT_sf_pipeline")} name={(k) => t(`bz_sf_st_${k}`)} />
+                    <SidePanel id="ct-sf-gate" title={t("CT_sf_queue")} hint={t("CT_sf_queueHint")}>
+                      {waitingRuns.length === 0 ? <p className="au-note">{t("CT_sf_queueEmpty")}</p> : (
+                        <ul className="ct-list">{waitingRuns.map((r) => (
+                          <li key={r.id}><button type="button" className="au-linkbtn" aria-haspopup="dialog" onClick={() => { setTaskId(r.task_id); statusA.clear(); runA.clear(); approve.clear(); testA.clear(); }}>{t("bz_sf_runN", { id: r.id })} — {tasks.find((x) => x.id === r.task_id)?.title ?? `#${r.task_id}`}</button>
+                            <span className="au-note">{formatDate(lang, r.created_at)}</span></li>))}</ul>)}
+                    </SidePanel>
                     <div className="bz-sfboard" role="list" aria-label={t("bz_sf_tasksTitle")}>
                       {grouped.groups.map(({ key, items }) => (
                         <section key={key} className={`bz-lane bz-lane--${laneTone(key)}`} role="listitem" aria-labelledby={`sf-lane-${key}`}>

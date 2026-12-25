@@ -12,12 +12,14 @@ import { EmptyState, LoadingState } from "../_design-system/components/States";
 import { useToast } from "../_design-system/components/Toast";
 import { companyPath } from "../enterprise/_lib/api-client";
 import { BizProblem } from "../enterprise/_lib/biz-ui";
+import { BeyondCap, CenterHeader } from "../enterprise/_centers/CenterShell";
+import { monogram, productFigures } from "../enterprise/_centers/figures";
 import { PRODUCT_STAGES, PRODUCT_TYPES, canBiz, countInOrder, filterByType, groupInOrder, priceText } from "../enterprise/_lib/business-logic";
 import type { Product } from "../enterprise/_lib/business-logic";
 import { Ltr } from "../enterprise/_lib/centre-ui";
 import { formatDate, formatNumber } from "../enterprise/_lib/i18n";
 import { useSession } from "../enterprise/_lib/session";
-import { PageHeader, RequirePermission } from "../enterprise/_lib/ui";
+import { RequirePermission } from "../enterprise/_lib/ui";
 import { useAction } from "../enterprise/_lib/use-action";
 import { useOffsetList } from "../enterprise/_lib/use-offset-list";
 import type { OffsetPage } from "../enterprise/_lib/use-offset-list";
@@ -34,7 +36,8 @@ function useDebounced<T>(value: T, ms = 350): T {
 }
 
 function ProductsView() {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
+  const canRead = canBiz(can, "products", "read");
   const toast = useToast();
   const [stage, setStage] = useState("");
   const [type, setType] = useState("");
@@ -43,7 +46,9 @@ function ProductsView() {
 
   const fetchPage = useCallback((offset: number) =>
     client.get<OffsetPage<Product>>(companyPath(orgId as number, "/products"), { query: { limit: PAGE, offset, status: stage, search } }), [client, orgId, stage, search]);
-  const list = useOffsetList<Product>(fetchPage, orgId !== null, { auto: true, cap: CAP });
+  const [cap, setCap] = useState(CAP);
+  const [view, setView] = useState<"catalogue" | "lifecycle">("catalogue");
+  const list = useOffsetList<Product>(fetchPage, orgId !== null && canRead, { auto: true, cap });
 
   const [openId, setOpenId] = useState<number | null>(null);
   const [mode, setMode] = useState<"view" | "edit">("view");
@@ -52,7 +57,7 @@ function ProductsView() {
   const [form, setForm] = useState<Form>(EMPTY);
   const [confirmDel, setConfirmDel] = useState<Product | null>(null);
   const create = useAction(), save = useAction(), del = useAction();
-  const canCreate = canBiz(role, "products", "create"), canEdit = canBiz(role, "products", "edit"), canDelete = canBiz(role, "products", "delete");
+  const canCreate = canBiz(can, "products", "create"), canEdit = canBiz(can, "products", "edit"), canDelete = canBiz(can, "products", "delete");
 
   const stageName = (s: string) => { const k = `bz_pd_stage_${s}`; const v = t(k); return v === k ? s : v; };
   const typeName = (s: string) => { const k = `bz_pd_type_${s}`; const v = t(k); return v === k ? s : v; };
@@ -99,13 +104,43 @@ function ProductsView() {
     );
   };
   const rail = grouped.groups.filter((g) => stage === "" || g.key === stage);
+  const num = (n: number) => formatNumber(lang, n);
+  const fig = productFigures(list.items);
+  const tile = (p: Product) => {
+    const price = priceText(p.monthly_price);
+    const at = PRODUCT_STAGES.indexOf(p.status as (typeof PRODUCT_STAGES)[number]);
+    return (
+      <li key={p.id}>
+        <button type="button" className="bz-card" aria-haspopup="dialog" onClick={() => openProduct(p)}>
+          <span className="ct-tile-head"><span className="ct-mono" aria-hidden="true">{monogram(p.name)}</span>
+            <span><span className="bz-card-title">{p.name}</span><br /><span className="bz-card-sub">{typeName(p.product_type)} · <bdi dir="ltr">#{p.id}</bdi></span></span></span>
+          <span className="bz-card-sub bz-clamp">{p.description || t("bz_pj_noDesc")}</span>
+          {price ? <span className="ct-price"><Ltr>{price}</Ltr> <span className="au-note">{t("bz_pd_price")}</span></span> : <span className="ct-price ct-price--none">{t("bz_pd_noPrice")}</span>}
+          <span className="ct-life" aria-hidden="true">{PRODUCT_STAGES.map((s, i) => <span key={s} className={i <= at ? "is-on" : ""} />)}</span>
+          <span className="bz-card-meta"><Badge tone={STAGE_TONE[p.status] ?? "neutral"}>{stageName(p.status)}</Badge></span>
+        </button>
+      </li>
+    );
+  };
+  if (!canRead) return <div className="ent-alert ent-alert-info" role="note">{t("noPermission")} (<code>products.read</code>)</div>;
 
   return (
     <>
-      <PageHeader title={t("nav_products")} description={t("bz_pd_sub")}>
+      <CenterHeader title={t("nav_products")} purpose={t("bz_pd_sub")} figuresLabel={t("CT_figures")}
+        note={partial ? t("bz_partial", { n: num(list.items.length), m: num(list.total) }) : undefined}
+        figures={list.loaded && !filtered ? [
+          { id: "total", label: t("CT_pd_total"), value: num(list.total) },
+          { id: "pipe", label: t("CT_pd_pipeline"), value: num(fig.pipeline), tone: "info" },
+          { id: "live", label: stageName("launched"), value: num(fig.launched), tone: "success" },
+          { id: "retired", label: stageName("retired"), value: num(fig.retired) },
+        ] : undefined}>
+        <div className="au-inline" role="group" aria-label={t("bz_viewLabel")}>
+          <button type="button" className="au-chip" aria-pressed={view === "catalogue"} onClick={() => setView("catalogue")}><Icon name="box" size={14} />{t("CT_pd_viewCatalogue")}</button>
+          <button type="button" className="au-chip" aria-pressed={view === "lifecycle"} onClick={() => setView("lifecycle")}><Icon name="list" size={14} />{t("bz_pd_lifecycle")}</button>
+        </div>
         <Button onClick={() => void list.reload()} loading={list.loading && list.loaded} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
         {canCreate && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => { setNewOpen(true); create.clear(); }}>{t("bz_pd_new")}</Button>}
-      </PageHeader>
+      </CenterHeader>
 
       <FilterBar label={t("ui_filters")} summary={list.loaded ? <>{t("bz_loadedOfTotal", { n: formatNumber(lang, shown.length), m: formatNumber(lang, list.total) })} · {t("bz_pd_clientFilterNote")} {t("bz_searchNote")}</> : undefined}
         actions={filtered ? <Button size="sm" variant="ghost" onClick={clear}>{t("ui_clear")}</Button> : undefined}>
@@ -119,12 +154,14 @@ function ProductsView() {
         </div>
         <FilterSearch label={t("bz_search")} value={query} onChange={setQuery} placeholder={t("bz_searchPh")} />
       </FilterBar>
-      {partial && <p className="au-note" role="status">{t("bz_partial", { n: formatNumber(lang, list.items.length), m: formatNumber(lang, list.total) })}</p>}
 
       <BizProblem error={list.error} onRetry={() => void list.reload()} />
       {!list.loaded && list.loading ? <LoadingState label={t("loading")} />
         : list.loaded && list.items.length === 0 ? <EmptyState icon="box" title={filtered ? t("bz_noMatch") : t("bz_pd_empty")} action={filtered ? <Button size="sm" onClick={clear}>{t("ui_clear")}</Button> : undefined} />
-        : list.loaded && (
+        : list.loaded && view === "catalogue" ? (
+          shown.length === 0 ? <EmptyState icon="filter" title={t("bz_noMatch")} action={<Button size="sm" onClick={clear}>{t("ui_clear")}</Button>} />
+            : <ul className="ct-catalogue" aria-label={t("CT_pd_viewCatalogue")}>{shown.map(tile)}</ul>
+        ) : list.loaded && (
           <ol className="bz-life" aria-label={t("bz_pd_lifecycle")}>
             {rail.map(({ key, items }) => (
               <li key={key} className={`bz-life-node bz-life-node--${key}${items.length === 0 ? " is-empty" : ""}`} aria-labelledby={`pd-st-${key}`}>
@@ -135,7 +172,7 @@ function ProductsView() {
               <li className="bz-life-node"><div className="bz-life-head"><span className="bz-life-marker" aria-hidden="true" /><h2>{t("bz_cu_other")}</h2><span className="au-tab-count">{grouped.other.length}</span></div><div className="bz-grid">{grouped.other.map(card)}</div></li>)}
           </ol>
         )}
-      {list.capped && <p className="au-note" role="status">{t("bz_moreOnServer", { n: formatNumber(lang, list.items.length) })}</p>}
+      <BeyondCap capped={list.capped} loaded={list.items.length} onMore={() => setCap((c) => c + CAP)} />
 
       {selected && (
         <Drawer open onClose={() => setOpenId(null)} size="lg" title={selected.name} closeLabel={t("ui_closePanel")}

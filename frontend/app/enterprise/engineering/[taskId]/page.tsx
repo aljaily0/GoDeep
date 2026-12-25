@@ -6,20 +6,22 @@ import { buttonClass, Button } from "../../../_design-system/components/Button";
 import { Icon } from "../../../_design-system/components/Icon";
 import { ErrorState, LoadingState, UnavailableState, EmptyState } from "../../../_design-system/components/States";
 import { TabPanel, Tabs, useTabsId } from "../../../_design-system/components/Tabs";
-import { classifyProblem, isTerminalStage, stageHintKey } from "../../_lib/engineering-logic";
+import { classifyProblem, isTerminalStage, phaseSteps, stageEvidenceTab, stageHintKey } from "../../_lib/engineering-logic";
 import type { Journey } from "../../_lib/engineering-logic";
 import { Ltr } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
-import { stamp } from "../../_lib/time";
+import { formatDate } from "../../_lib/i18n";
 import { PageHeader, ProblemAlert, RequirePermission } from "../../_lib/ui";
 import { ActionBar } from "../_components/ActionBar";
-import { StageBadge } from "../_components/common";
 import { StageRail } from "../_components/StageRail";
 import {
   AnalysisSection, ApprovalsSection, ChangesSection, ChecksSection, ContextSection, ExecutionSection, HistorySection, OverviewSection, PlanSection,
   VerificationSection,
 } from "../_components/sections";
 import { useEvents, useJourney } from "../_components/use-journey";
+import { JourneySteps } from "../../_journey/JourneySteps";
+import { StagePill } from "../../_journey/pills";
+import "../../_journey/journey.css";
 import "../engineering.css";
 
 const TABS = ["overview", "analysis", "context", "plan", "approvals", "execution", "changes", "checks", "verification", "history"] as const;
@@ -28,14 +30,14 @@ type Tab = (typeof TABS)[number];
 function LiveIndicator({ polling, visible, stale, age, interval, terminal, lastOk, onRetry, failed }: {
   polling: boolean; visible: boolean; stale: boolean; age: number; interval: number; terminal: boolean; lastOk: number | null; onRetry: () => void; failed: boolean;
 }) {
-  const { t } = useSession();
+  const { t, lang } = useSession();
   const msg = terminal ? t("ENG_pollingDone") : !visible ? t("ENG_pollingHidden") : polling ? t("ENG_polling", { n: interval }) : "";
   return (
     <div className="au-stack">
       <span className={`eng-live${stale ? " eng-live--stale" : ""}`} role="status" aria-live="polite">
         <Icon name={terminal ? "check" : "refresh"} size={14} />
         {msg}
-        {lastOk !== null && <> · {t("ENG_updated", { t: stamp(new Date(lastOk).toISOString()) })}</>}
+        {lastOk !== null && <> · {t("ENG_updated", { t: formatDate(lang, new Date(lastOk).toISOString()) })}</>}
       </span>
       {(stale || failed) && (
         <div className="eng-banner eng-banner--warn" role="alert">
@@ -76,6 +78,12 @@ function JourneyView({ taskId }: { taskId: number }) {
   const terminal = isTerminalStage(j.stage);
   const refreshKey = `${j.stage}|${j.plan?.version ?? ""}|${j.execution?.execution_id ?? j.latest_execution_id ?? ""}|${j.execution?.status ?? ""}`;
   const tabs = TABS.map((id) => ({ id, label: t(`ENG_tab_${id}`) }));
+  const evidence = stageEvidenceTab(j.stage);
+  const showEvidence = () => {
+    if (!evidence) return;
+    setTab(evidence);
+    document.getElementById("jr-evidence")?.scrollIntoView({ block: "start" });
+  };
 
   return (
     <div className="eng-page">
@@ -84,24 +92,30 @@ function JourneyView({ taskId }: { taskId: number }) {
         <Button onClick={() => void jr.refresh()} loading={jr.loading} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
       </PageHeader>
 
-      <section className="eng-head" aria-label={t("ENG_ov_state")}>
-        <div className="eng-head-top">
-          <StageBadge stage={j.stage} />
-          <span className="eng-head-hint" aria-live="polite">{t(stageHintKey(j.stage))}</span>
-        </div>
-        <div className="eng-head-meta">
-          <span>ID <Ltr mono>#{j.task_id}</Ltr></span>
-          {j.repository && <span>{t("ENG_ov_repo")}: {j.repository.name}</span>}
-          {j.plan && <span>{t("ENG_ov_plan")}: <Ltr mono>v{j.plan.version}</Ltr></span>}
-        </div>
-        <LiveIndicator polling={jr.polling} visible={jr.visible} stale={jr.stale} age={jr.ageSeconds} interval={jr.intervalS} terminal={terminal} lastOk={jr.lastOk}
-          failed={jr.error !== null} onRetry={() => void jr.refresh()} />
-        {jr.error && <ProblemAlert error={jr.error} onRetry={() => void jr.refresh()} />}
-      </section>
+      <JourneySteps label={t("JR_eng_phases")} steps={phaseSteps(j.stages ?? [])} />
 
-      <StageRail journey={j} />
-      <ActionBar journey={j} onDone={() => void jr.refresh()} />
+      <div className="jr-workspace">
+        <aside className="jr-side" aria-label={t("ENG_railLabel")}><StageRail journey={j} /></aside>
+        <div className="jr-main">
+          <section className="eng-head jr-current" aria-labelledby="jr-current-title">
+            <h2 id="jr-current-title">{t("JR_eng_current")}</h2>
+            <div className="eng-head-top">
+              <StagePill stage={j.stage} />
+              <span className="eng-head-hint" aria-live="polite">{t(stageHintKey(j.stage))}</span>
+            </div>
+            <div className="eng-head-meta">
+              <span>ID <Ltr mono>#{j.task_id}</Ltr></span>
+              {j.repository && <span>{t("ENG_ov_repo")}: {j.repository.name}</span>}
+              {j.plan && <span>{t("ENG_ov_plan")}: <Ltr mono>v{j.plan.version}</Ltr></span>}
+            </div>
+            <LiveIndicator polling={jr.polling} visible={jr.visible} stale={jr.stale} age={jr.ageSeconds} interval={jr.intervalS} terminal={terminal} lastOk={jr.lastOk}
+              failed={jr.error !== null} onRetry={() => void jr.refresh()} />
+            {jr.error && <ProblemAlert error={jr.error} onRetry={() => void jr.refresh()} />}
+            {evidence && <div><Button size="sm" onClick={showEvidence}>{t("JR_eng_openEvidence")}</Button></div>}
+          </section>
+          <ActionBar journey={j} onDone={() => void jr.refresh()} />
 
+          <section id="jr-evidence" className="jr-main" aria-label={t("JR_eng_evidence")}>
       <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as Tab)} label={t("ENG_tabsLabel")} dir={lang === "ar" ? "rtl" : "ltr"} idBase={idBase} />
       <TabPanel idBase={idBase} id="overview" active={tab === "overview"}><OverviewSection journey={j} /></TabPanel>
       <TabPanel idBase={idBase} id="analysis" active={tab === "analysis"}><AnalysisSection journey={j} /></TabPanel>
@@ -115,6 +129,9 @@ function JourneyView({ taskId }: { taskId: number }) {
       <TabPanel idBase={idBase} id="history" active={tab === "history"}>
         <HistorySection events={events.events} error={events.error} loading={events.loading} loaded={events.loaded} reload={() => void events.reload()} />
       </TabPanel>
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

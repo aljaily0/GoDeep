@@ -4,24 +4,27 @@ import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { Button } from "../../_design-system/components/Button";
 import { Drawer } from "../../_design-system/components/Drawer";
-import { FilterBar, FilterSelect } from "../../_design-system/components/FilterBar";
+import { FilterBar, FilterSearch, FilterSelect } from "../../_design-system/components/FilterBar";
 import { Input } from "../../_design-system/components/Field";
 import { Icon } from "../../_design-system/components/Icon";
 import { EmptyState, LoadingState, UnavailableState } from "../../_design-system/components/States";
 import { useToast } from "../../_design-system/components/Toast";
 import { orgPath } from "../_lib/api-client";
 import { Ltr, ListFooter } from "../_lib/centre-ui";
-import { STAGE_FILTER_OPTIONS, classifyProblem, listQuery, newRequestBody, selectableRepositories, stageLabelKey, validateNewRequest } from "../_lib/engineering-logic";
+import { STAGE_FILTER_OPTIONS, classifyProblem, listQuery, newRequestBody, phaseStepsForStage, searchJourneys, selectableRepositories, stageLabelKey, validateNewRequest } from "../_lib/engineering-logic";
 import type { JourneySummary, RepositoryLite } from "../_lib/engineering-logic";
 import { useSession } from "../_lib/session";
-import { stamp } from "../_lib/time";
+import { formatDate } from "../_lib/i18n";
 import type { Page } from "../_lib/types";
 import { PageHeader, ProblemAlert, RequirePermission } from "../_lib/ui";
 import { useAction } from "../_lib/use-action";
 import { useAsync } from "../_lib/use-async";
 import { useIdempotencyKey } from "../_lib/use-idem";
 import { usePagedList } from "../_lib/use-paged-list";
-import { StageBadge } from "./_components/common";
+import type { JourneyStep } from "../_journey/model";
+import { STEP_STATE_KEYS } from "../_journey/model";
+import { StagePill } from "../_journey/pills";
+import "../_journey/journey.css";
 import "./engineering.css";
 
 const PAGE = 25;
@@ -90,8 +93,21 @@ function NewRequestDrawer({ open, onClose }: { open: boolean; onClose: () => voi
   );
 }
 
+/** Five-phase summary of a row. The bars are decorative: the sentence beside them says the same in text. */
+function PhaseMini({ steps }: { steps: JourneyStep[] }) {
+  const { t } = useSession();
+  const at = steps.find((s) => s.state === "current" || s.state === "blocked" || s.state === "failed") ?? [...steps].reverse().find((s) => s.state === "done");
+  return (
+    <span>
+      <ol className="jr-mini" aria-hidden="true">{steps.map((s) => <li key={s.id} className={`is-${s.state}`} />)}</ol>
+      {at && <span className="jr-mini-text">{t(at.labelKey)}: {t(STEP_STATE_KEYS[at.state])}</span>}
+    </span>
+  );
+}
+
 function EngineeringList() {
-  const { t, client, orgId } = useSession();
+  const { t, lang, client, orgId } = useSession();
+  const [query, setQuery] = useState("");
   const [stage, setStage] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const fetchPage = useCallback(
@@ -100,6 +116,7 @@ function EngineeringList() {
   );
   const list = usePagedList<JourneySummary>(fetchPage, orgId !== null);
   const problem = list.error ? classifyProblem(list.error.status, list.error.code) : null;
+  const shown = searchJourneys(list.items, query);
 
   return (
     <div className="eng-page">
@@ -112,6 +129,7 @@ function EngineeringList() {
       <FilterBar label={t("ui_filters")}>
         <FilterSelect label={t("ENG_filterStage")} value={stage} onChange={setStage} allLabel={t("ENG_allStages")}
           options={STAGE_FILTER_OPTIONS.map((s) => ({ value: s, label: t(stageLabelKey(s)) }))} />
+        <FilterSearch label={t("JR_eng_search")} value={query} onChange={setQuery} placeholder={t("ui_searchPh")} />
       </FilterBar>
 
       {problem === "unavailable" ? <UnavailableState title={t("ENG_unavailableTitle")}>{t("ENG_unavailableBody")}</UnavailableState>
@@ -119,25 +137,27 @@ function EngineeringList() {
       {!list.loaded && list.loading ? <LoadingState label={t("loading")} />
         : list.loaded && list.items.length === 0 ? <EmptyState icon="tasks" title={stage ? t("ENG_emptyFiltered") : t("ENG_emptyList")}
           action={stage ? <Button size="sm" onClick={() => setStage("")}>{t("ui_clear")}</Button> : undefined} />
+        : list.loaded && shown.length === 0 ? <EmptyState icon="filter" title={t("JR_eng_noMatch")} action={<Button size="sm" onClick={() => setQuery("")}>{t("ui_clear")}</Button>} />
         : list.loaded && (
           <div className="au-table-wrap" role="region" aria-label={t("ENG_title")} tabIndex={0}>
             <table className="au-table au-table--stack">
               <caption className="au-sr-only">{t("ENG_title")}</caption>
-              <thead><tr><th scope="col">{t("ENG_colTask")}</th><th scope="col">{t("ENG_colStage")}</th><th scope="col">{t("ENG_colRepo")}</th><th scope="col">{t("ENG_colPlan")}</th><th scope="col">{t("ENG_colUpdated")}</th><th scope="col">{t("actions")}</th></tr></thead>
-              <tbody>{list.items.map((k) => (
+              <thead><tr><th scope="col">{t("ENG_colTask")}</th><th scope="col">{t("ENG_colStage")}</th><th scope="col">{t("JR_journey")}</th><th scope="col">{t("ENG_colRepo")}</th><th scope="col">{t("ENG_colPlan")}</th><th scope="col">{t("ENG_colUpdated")}</th><th scope="col">{t("actions")}</th></tr></thead>
+              <tbody>{shown.map((k) => (
                 <tr key={k.task_id}>
                   <td><Link className="au-linkbtn" href={`/enterprise/engineering/${k.task_id}`}>{k.title}</Link> <Ltr mono>#{k.task_id}</Ltr></td>
-                  <td><span className="au-cell-label">{t("ENG_colStage")}</span><StageBadge stage={k.stage} /></td>
+                  <td><span className="au-cell-label">{t("ENG_colStage")}</span><StagePill stage={k.stage} /></td>
+                  <td><span className="au-cell-label">{t("JR_journey")}</span><PhaseMini steps={phaseStepsForStage(k.stage)} /></td>
                   <td><span className="au-cell-label">{t("ENG_colRepo")}</span>{k.repository?.name ?? "\u2014"}</td>
                   <td><span className="au-cell-label">{t("ENG_colPlan")}</span>{k.plan_version != null ? <Ltr mono>v{k.plan_version}</Ltr> : "\u2014"}</td>
-                  <td><span className="au-cell-label">{t("ENG_colUpdated")}</span>{k.updated_at ? <bdi dir="ltr">{stamp(k.updated_at)}</bdi> : "\u2014"}</td>
+                  <td><span className="au-cell-label">{t("ENG_colUpdated")}</span>{formatDate(lang, k.updated_at)}</td>
                   <td><span className="au-cell-label">{t("actions")}</span><Link className="au-btn au-btn--sm au-btn--secondary" href={`/enterprise/engineering/${k.task_id}`}>{t("ENG_open")}</Link></td>
                 </tr>))}
               </tbody>
             </table>
           </div>
         )}
-      {list.items.length > 0 && <ListFooter shown={list.items.length} total={list.items.length} next={list.next} loading={list.loading} onMore={list.loadMore} />}
+      {list.items.length > 0 && <ListFooter shown={shown.length} total={list.items.length} next={list.next} loading={list.loading} onMore={list.loadMore} />}
 
       <NewRequestDrawer open={newOpen} onClose={() => setNewOpen(false)} />
     </div>

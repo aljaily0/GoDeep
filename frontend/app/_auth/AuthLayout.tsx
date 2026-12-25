@@ -3,7 +3,10 @@ import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { Icon } from "../_design-system/components/Icon";
 import type { IconName } from "../_design-system/components/Icon";
+import { LanguageToggle } from "../_design-system/components/LanguageToggle";
+import { ThemeToggle } from "../_design-system/components/ThemeToggle";
 import "../_design-system/styles/aurora.css";
+import "./auth.css";
 import { dirOf } from "../enterprise/_lib/i18n";
 import { useSession } from "../enterprise/_lib/session";
 
@@ -15,7 +18,7 @@ const POINTS: { icon: IconName; title: string; body: string }[] = [
 
 /**
  * Full-screen identity frame shared by the sign-in screen and the password-reset page. It sits OUTSIDE the application shell
- * (no sidebar, no session data) and owns the language toggle, the document language/direction and the brand panel.
+ * (no sidebar, no session data) and owns the language and theme toggles, the document language/direction and the brand panel.
  */
 export function AuthLayout({ children }: { children: ReactNode }) {
   const { t, lang, setLang, langReady } = useSession();
@@ -46,9 +49,10 @@ export function AuthLayout({ children }: { children: ReactNode }) {
       <main className="sgn-main" id="sgn-main">
         <div className="sgn-topbar">
           <span className="sgn-topbrand"><span className="au-brand-mark" aria-hidden="true"><Icon name="logo" size={16} /></span>{t("brand")}</span>
-          <button type="button" className="sgn-lang" onClick={() => setLang(lang === "ar" ? "en" : "ar")} aria-label={t("auth_langLabel")}>
-            <Icon name="globe" size={16} />{t("language")}
-          </button>
+          <div className="sgn-prefs">
+            <ThemeToggle dir={dir} labels={{ group: t("GV_theme"), system: t("GV_theme_system"), light: t("GV_theme_light"), dark: t("GV_theme_dark") }} />
+            <LanguageToggle value={lang} onChange={setLang} label={t("auth_langLabel")} />
+          </div>
         </div>
         <div className="sgn-card">{children}</div>
       </main>

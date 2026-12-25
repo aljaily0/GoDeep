@@ -1,26 +1,30 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../../_design-system/components/Button";
 import { Icon } from "../../../_design-system/components/Icon";
 import { Input } from "../../../_design-system/components/Field";
-import { LoadingState, UnavailableState } from "../../../_design-system/components/States";
+import { SkeletonGroup } from "../../../_design-system/components/Skeleton";
+import { UnavailableState } from "../../../_design-system/components/States";
 import { useToast } from "../../../_design-system/components/Toast";
 import {
-  EMPTY_DRAFT, MAX_QUERY_MAX, MAX_QUERY_MIN, POLICY_CATEGORIES, SOURCE_KINDS, buildPolicyPut, unwrapPolicyResponse, classifyGovProblem, draftFromPolicy, errorsFor,
+  EMPTY_DRAFT, LICENSE_HINT_MAX, MAX_QUERY_MAX, MAX_QUERY_MIN, POLICY_CATEGORIES, SOURCE_KINDS, buildPolicyPut, unwrapPolicyResponse, classifyGovProblem, draftFromPolicy, errorsFor,
   fieldErrorMap, isDirty, policyErrorKey, toggleIn, validatePolicy,
 } from "../../_lib/ai-governance-logic";
 import type { PolicyDraft } from "../../_lib/ai-governance-logic";
 import { orgPath } from "../../_lib/api-client";
 import { UserRef } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
-import { stamp } from "../../_lib/time";
+import { localDateTime } from "../../_governance/format";
+import { localeOf } from "../../_lib/i18n";
+import { focusFirstInvalid } from "../../_governance/parts";
 import { ProblemAlert } from "../../_lib/ui";
 import { useAction } from "../../_lib/use-action";
 import { useAsync } from "../../_lib/use-async";
 import { ServerErrors } from "./common";
 
-export function PolicyTab({ providerIds, platformEgress, canManage }: { providerIds: string[]; platformEgress: boolean | undefined; canManage: boolean }) {
-  const { t, client, orgId, me } = useSession();
+export function PolicyTab({ providerIds, platformEgress, canManage, onSaved }: { providerIds: string[]; platformEgress: boolean | undefined; canManage: boolean; onSaved?: () => void }) {
+  const { t, lang, client, orgId, me } = useSession();
+  const formRef = useRef<HTMLFormElement>(null);
   const toast = useToast();
   const act = useAction();
   const load = useCallback(async () => unwrapPolicyResponse(await client.get<unknown>(orgPath(orgId as number, "/ai-egress-policy"))), [client, orgId]);
@@ -40,30 +44,32 @@ export function PolicyTab({ providerIds, platformEgress, canManage }: { provider
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setTouched(true);
-    if (errs.length > 0 || orgId === null || !canManage) return;
+    if (errs.length > 0) { focusFirstInvalid(formRef.current); return; }
+    if (orgId === null || !canManage) return;
     let ok = false;
     await act.run(async () => { await client.put<unknown>(orgPath(orgId, "/ai-egress-policy"), { body: buildPolicyPut(draft, policy.data) }); ok = true; });
     if (!ok) return;
     toast.push("success", t("AIG_pol_saved"));
     await policy.reload();
+    onSaved?.();
   }
 
   if (problem === "unavailable") return <UnavailableState title={t("AIG_unavailableTitle")}>{t("AIG_unavailableBody")}</UnavailableState>;
-  if (!policy.data && policy.status === "loading") return <LoadingState label={t("loading")} />;
+  if (!policy.data && policy.status === "loading") return <SkeletonGroup label={t("loading")} lines={6} />;
   if (!policy.data) return <ProblemAlert error={policy.error} onRetry={() => void policy.reload()} />;
   const p = policy.data;
   const fresh = !p.version;
   const dis = !canManage || act.busy;
 
   return (
-    <form className="aig-form" onSubmit={(e) => void save(e)} noValidate aria-label={t("AIG_pol_title")}>
+    <form ref={formRef} className="aig-form" onSubmit={(e) => void save(e)} noValidate aria-label={t("AIG_pol_title")}>
       <p className="aig-warn" role="note"><Icon name="alert" size={18} />{t("AIG_pol_warning")}</p>
       {platformEgress === false && <p className="aig-warn" role="status"><Icon name="lock" size={18} />{t("AIG_pol_masterOff")}</p>}
       <div className="aig-meta">
         {fresh ? <span>{t("AIG_pol_default")}</span> : <>
           <span>{t("AIG_pol_version")}: <bdi dir="ltr">v{p.version}</bdi></span>
           {p.updated_by != null && <span>{t("AIG_pol_updatedBy")}: <UserRef id={p.updated_by} meId={me?.id ?? null} /></span>}
-          {p.updated_at && <span>{t("AIG_pol_updatedAt")}: <bdi dir="ltr">{stamp(p.updated_at)}</bdi></span>}
+          {p.updated_at && <span>{t("AIG_pol_updatedAt")}: <bdi>{localDateTime(localeOf(lang), p.updated_at)}</bdi></span>}
         </>}
         {dirty && <span className="au-badge au-badge--warning">{t("AIG_pol_unsaved")}</span>}
       </div>
@@ -122,13 +128,14 @@ export function PolicyTab({ providerIds, platformEgress, canManage }: { provider
 
       <section aria-label={t("AIG_pol_sources")} className="aig-group">
         <div className="au-sectionhead"><h2>{t("AIG_pol_sources")}</h2>
-          <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={dis} onClick={() => set({ sources: [...draft.sources, { kind: "docs", host: "", prefixes: "" }] })}>{t("AIG_pol_addSource")}</Button></div>
+          <Button size="sm" icon={<Icon name="plus" size={14} />} disabled={dis} onClick={() => set({ sources: [...draft.sources, { kind: "docs", host: "", prefixes: "", ports: "", licenseHint: "" }] })}>{t("AIG_pol_addSource")}</Button></div>
         {draft.sources.length === 0 && <p className="au-note">{t("AIG_pol_noSources")}</p>}
         {draft.sources.map((s, i) => {
           const upd = (patch: Partial<typeof s>) => set({ sources: draft.sources.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
           const hostErr = touched ? [sourceErr("sourceHost", i), sourceErr("sourceDuplicate", i)].filter(Boolean).join(" ") : "";
           return (
-            <div key={i} className="aig-src">
+            <fieldset key={i} className="aig-src">
+              <legend className="au-sr-only">{t("AIG_pol_sources")} {i + 1}</legend>
               <div className="au-field">
                 <label htmlFor={`aig-sk-${i}`}>{t("AIG_pol_srcKind")}</label>
                 <select id={`aig-sk-${i}`} className="au-select au-select--field" value={s.kind} disabled={dis} onChange={(e) => upd({ kind: e.target.value })}>
@@ -137,18 +144,23 @@ export function PolicyTab({ providerIds, platformEgress, canManage }: { provider
               <Input label={t("AIG_pol_srcHost")} dir="ltr" value={s.host} disabled={dis} spellCheck={false} placeholder="docs.example.org" onChange={(e) => upd({ host: e.target.value })} error={hostErr || undefined} />
               <div className="au-field">
                 <label htmlFor={`aig-sp-${i}`}>{t("AIG_pol_srcPrefixes")}</label>
-                <textarea id={`aig-sp-${i}`} className="au-textarea aig-ta" style={{ minHeight: 64 }} value={s.prefixes} disabled={dis} spellCheck={false} onChange={(e) => upd({ prefixes: e.target.value })} />
-                <span className="au-field-hint">{t("AIG_pol_srcPrefixesHint")}</span>
-                {touched && sourceErr("sourcePrefix", i) && <span className="au-field-error" role="alert">{sourceErr("sourcePrefix", i)}</span>}
+                <textarea id={`aig-sp-${i}`} className="au-textarea aig-ta aig-ta--short" value={s.prefixes} disabled={dis} spellCheck={false} onChange={(e) => upd({ prefixes: e.target.value })}
+                  aria-describedby={`aig-sp-${i}-h${touched && sourceErr("sourcePrefix", i) ? ` aig-sp-${i}-e` : ""}`} aria-invalid={touched && sourceErr("sourcePrefix", i) ? true : undefined} />
+                <span id={`aig-sp-${i}-h`} className="au-field-hint">{t("AIG_pol_srcPrefixesHint")}</span>
+                {touched && sourceErr("sourcePrefix", i) && <span id={`aig-sp-${i}-e`} className="au-field-error" role="alert">{sourceErr("sourcePrefix", i)}</span>}
               </div>
+              <Input label={t("GV_src_ports")} hint={t("GV_src_portsHint")} dir="ltr" inputMode="numeric" value={s.ports ?? ""} disabled={dis} spellCheck={false}
+                onChange={(e) => upd({ ports: e.target.value })} error={(touched && [sourceErr("sourcePort", i), sourceErr("sourcePortCount", i)].filter(Boolean).join(" ")) || undefined} />
+              <Input label={t("GV_src_license")} hint={t("GV_src_licenseHint")} dir="ltr" value={s.licenseHint ?? ""} maxLength={LICENSE_HINT_MAX} disabled={dis} spellCheck={false}
+                onChange={(e) => upd({ licenseHint: e.target.value })} error={(touched && sourceErr("sourceLicense", i)) || undefined} />
               <Button size="sm" variant="ghost" disabled={dis} onClick={() => set({ sources: draft.sources.filter((_, j) => j !== i) })} icon={<Icon name="close" size={14} />}>{t("AIG_pol_removeSource")}</Button>
-            </div>
+            </fieldset>
           );
         })}
         <ServerErrors map={serverMap} field="retrieval_sources" />
       </section>
 
-      {touched && errs.length > 0 && <div className="ent-alert ent-alert-error" role="alert"><strong>{t("AIG_pol_clientErrors")}</strong>
+      {touched && errs.length > 0 && <div className="ent-alert ent-alert-error" role="alert" tabIndex={-1} data-error-summary><strong>{t("AIG_pol_clientErrors")}</strong>
         <ul className="aig-errs">{errs.map((e, i) => <li key={i}>{t(policyErrorKey(e.code), { v: e.value ?? "" })}</li>)}</ul></div>}
       {act.error && <p className="au-note" role="note">{t("AIG_pol_serverErrors")}</p>}
       <ProblemAlert error={act.error} />

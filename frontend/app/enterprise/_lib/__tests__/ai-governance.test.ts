@@ -121,7 +121,7 @@ describe("egress policy editor", () => {
     }));
     expect(body).toEqual({
       enabled: true, allowed_categories: ["official_docs", "standards"], max_query_chars: 150, allowed_providers: ["openai", "local"], allowed_url_hosts: ["docs.python.org"],
-      private_terms: ["Acme"], retrieval_enabled: true, retrieval_sources: [{ kind: "docs", host: "docs.python.org", path_prefixes: ["/3"] }],
+      private_terms: ["Acme"], retrieval_enabled: true, retrieval_sources: [{ kind: "docs", host: "docs.python.org", path_prefixes: ["/3"], ports: [], license_hint: null }],
     });
     expect(Object.keys(body)).not.toContain("version");
     expect(POLICY_CATEGORIES).toEqual(["official_docs", "best_practices", "public_examples", "package_lookup", "standards"]);
@@ -130,7 +130,7 @@ describe("egress policy editor", () => {
     const p = policy();
     const d = draftFromPolicy(p);
     expect(isDirty(d, p)).toBe(false);
-    expect(buildPolicyPayload(d)).toMatchObject({ enabled: true, max_query_chars: 120, allowed_url_hosts: ["docs.python.org"], retrieval_sources: [{ kind: "docs", host: "docs.python.org", path_prefixes: ["/3"] }] });
+    expect(buildPolicyPayload(d)).toMatchObject({ enabled: true, max_query_chars: 120, allowed_url_hosts: ["docs.python.org"], retrieval_sources: [{ kind: "docs", host: "docs.python.org", path_prefixes: ["/3"], ports: [], license_hint: null }] });
     expect(isDirty({ ...d, maxQueryChars: "121" }, p)).toBe(true);
     expect(isDirty({ ...d, privateTerms: "Acme\nNew" }, p)).toBe(true);
     expect(isDirty(draftFromPolicy(null), null)).toBe(false);

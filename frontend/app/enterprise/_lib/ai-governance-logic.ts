@@ -22,7 +22,7 @@ export interface ProviderScopeState { state?: string | null }
 export interface AiProvider { provider_id: string; location?: string | null; health?: ProviderHealth | null; models?: AiModel[]; global?: ProviderScopeState | null; tenant?: ProviderScopeState | null; effective_state?: string | null }
 export interface ProvidersResponse { organization_id?: number; providers: AiProvider[]; external_egress_enabled?: boolean; note?: string }
 
-export interface SourceEntry { kind: string; host: string; path_prefixes: string[] }
+export interface SourceEntry { kind: string; host: string; path_prefixes: string[]; ports?: number[]; license_hint?: string | null }
 export interface EgressPolicy {
   enabled: boolean; allowed_categories: string[]; max_query_chars: number; allowed_providers: string[]; allowed_url_hosts: string[];
   private_terms: string[]; retrieval_enabled: boolean; retrieval_sources: SourceEntry[];
@@ -119,7 +119,10 @@ export const MAX_QUERY_MIN = 20;
 export const MAX_QUERY_MAX = 400;
 export const MAX_QUERY_DEFAULT = 200;
 
-export interface SourceDraft { kind: string; host: string; prefixes: string }
+export interface SourceDraft { kind: string; host: string; prefixes: string; ports?: string; licenseHint?: string }
+/** Backend SourceIn: at most 10 ports (1..65535; 443 is always implied), license_hint at most 60 characters or null. */
+export const MAX_SOURCE_PORTS = 10;
+export const LICENSE_HINT_MAX = 60;
 export interface PolicyDraft {
   enabled: boolean; categories: string[]; maxQueryChars: string; providers: string[]; urlHosts: string; privateTerms: string;
   retrievalEnabled: boolean; sources: SourceDraft[];
@@ -146,7 +149,9 @@ export function draftFromPolicy(p: EgressPolicy | null | undefined): PolicyDraft
     enabled: !!p.enabled, categories: [...(p.allowed_categories ?? [])], maxQueryChars: String(p.max_query_chars ?? MAX_QUERY_DEFAULT),
     providers: [...(p.allowed_providers ?? [])], urlHosts: (p.allowed_url_hosts ?? []).join("\n"), privateTerms: (p.private_terms ?? []).join("\n"),
     retrievalEnabled: !!p.retrieval_enabled,
-    sources: (p.retrieval_sources ?? []).map((s) => ({ kind: s.kind, host: s.host, prefixes: (s.path_prefixes ?? []).join("\n") })),
+    sources: (p.retrieval_sources ?? []).map((s) => ({
+      kind: s.kind, host: s.host, prefixes: (s.path_prefixes ?? []).join("\n"), ports: (s.ports ?? []).join(", "), licenseHint: s.license_hint ?? "",
+    })),
   };
 }
 
@@ -185,9 +190,19 @@ export function normalizePrefixes(text: string): string[] {
   for (const raw of splitList(text)) { const p = raw.startsWith("/") ? raw : `/${raw}`; if (!out.includes(p)) out.push(p); }
   return out;
 }
+/** Ports typed as a comma/newline separated list. A token that is not a number stays NaN so validation can reject it. */
+export function parsePorts(text: string | undefined): number[] {
+  const out: number[] = [];
+  for (const raw of (text ?? "").split(/[\s,;]+/).filter(Boolean)) {
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+export const isValidPort = (n: number) => Number.isInteger(n) && n >= 1 && n <= 65535;
 export const isValidPrefix = (p: string) => p.startsWith("/") && !p.includes("..") && !p.includes("\\") && !/\s/.test(p);
 
-export type PolicyErrorCode = "category" | "maxQuery" | "urlHost" | "term" | "sourceKind" | "sourceHost" | "sourcePrefix" | "sourceDuplicate" | "retrievalNoSources";
+export type PolicyErrorCode = "category" | "maxQuery" | "urlHost" | "term" | "sourceKind" | "sourceHost" | "sourcePrefix" | "sourceDuplicate" | "sourcePort" | "sourcePortCount" | "sourceLicense" | "retrievalNoSources";
 export interface PolicyError { code: PolicyErrorCode; index?: number; value?: string }
 /** Mirror of the server rules, for early feedback only. An empty result never means the server will accept the policy. */
 export function validatePolicy(d: PolicyDraft): PolicyError[] {
@@ -202,13 +217,18 @@ export function validatePolicy(d: PolicyDraft): PolicyError[] {
     const h = normalizeHost(s.host);
     if (!isValidHost(h)) errs.push({ code: "sourceHost", index, value: h });
     for (const p of normalizePrefixes(s.prefixes)) if (!isValidPrefix(p)) errs.push({ code: "sourcePrefix", index, value: p });
+    const ports = parsePorts(s.ports);
+    if (!ports.every(isValidPort)) errs.push({ code: "sourcePort", index, value: (s.ports ?? "").trim() });
+    if (ports.length > MAX_SOURCE_PORTS) errs.push({ code: "sourcePortCount", index });
+    if ((s.licenseHint ?? "").trim().length > LICENSE_HINT_MAX) errs.push({ code: "sourceLicense", index });
     const key = `${s.kind}|${h}`;
     if (seen.has(key)) errs.push({ code: "sourceDuplicate", index, value: h }); else seen.add(key);
   });
   if (d.retrievalEnabled && d.sources.length === 0) errs.push({ code: "retrievalNoSources" });
   return errs;
 }
-export const policyErrorKey = (c: PolicyErrorCode) => `AIG_perr_${c}`;
+const GV_POLICY_ERRORS: readonly PolicyErrorCode[] = ["sourcePort", "sourcePortCount", "sourceLicense"];
+export const policyErrorKey = (c: PolicyErrorCode) => `${GV_POLICY_ERRORS.includes(c) ? "GV_perr_" : "AIG_perr_"}${c}`;
 export const errorsFor = (errs: PolicyError[], code: PolicyErrorCode, index?: number) => errs.filter((e) => e.code === code && (index === undefined || e.index === index));
 
 /** PUT body: only the contract's policy fields, normalised. Version/updated_* are server-owned and never sent. */
@@ -221,7 +241,10 @@ export function buildPolicyPayload(d: PolicyDraft): Omit<EgressPolicy, "version"
     allowed_url_hosts: normalizeHosts(d.urlHosts),
     private_terms: normalizeTerms(d.privateTerms),
     retrieval_enabled: d.retrievalEnabled,
-    retrieval_sources: d.sources.map((s) => ({ kind: s.kind, host: normalizeHost(s.host), path_prefixes: normalizePrefixes(s.prefixes) })),
+    retrieval_sources: d.sources.map((s) => ({
+      kind: s.kind, host: normalizeHost(s.host), path_prefixes: normalizePrefixes(s.prefixes),
+      ports: parsePorts(s.ports), license_hint: (s.licenseHint ?? "").trim() || null,
+    })),
   };
 }
 /** True when the draft differs from the server policy once both are normalised. */
@@ -399,3 +422,68 @@ export function licenseDecisionTone(d: string | null | undefined): Tone {
 }
 /** Code blocks are shown as inert text only. Their content field is `content` or `text` depending on the server build. */
 export const codeBlockText = (b: CodeBlock): string => (typeof b.content === "string" ? b.content : typeof b.text === "string" ? b.text : "");
+
+// ------------------------------------------------------------------------------------------------------ console posture
+/**
+ * What the console states about external egress. It mirrors the server's own rule (platform switch AND the organization
+ * policy); anything not reported by the server is "unknown", never "open".
+ */
+export type Posture = "blocked_platform" | "blocked_policy" | "enabled" | "unknown";
+export function egressPosture(platformOn: boolean | undefined, orgOn: boolean | undefined): Posture {
+  if (platformOn === false) return "blocked_platform";
+  if (orgOn === false) return "blocked_policy";
+  return platformOn === true && orgOn === true ? "enabled" : "unknown";
+}
+export const postureTone = (p: Posture): Tone => (p === "enabled" ? "warning" : p === "unknown" ? "neutral" : "success");
+
+/** GET /ai-egress-policy: the policy plus the platform master switch. */
+export function egressView(body: unknown): { policy: EgressPolicy | null; platformOn: boolean | undefined } {
+  const b = (body && typeof body === "object" ? body : {}) as { external_egress_enabled?: unknown };
+  return { policy: unwrapPolicyResponse(body), platformOn: typeof b.external_egress_enabled === "boolean" ? b.external_egress_enabled : undefined };
+}
+
+// ------------------------------------------------------------------------------------------------------ AI policy (read-only view)
+export interface AiPolicyView {
+  configured: boolean; version: number; updatedAt: string | null; externalEnabled: boolean; maxClassification: string | null;
+  providers: string[]; purposes: string[]; redactPii: boolean | undefined; blockInjection: boolean | undefined; budgets: { key: string; value: number }[];
+}
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+/** GET /ai-policy. Returns null when the body is not a policy (the UI then states it cannot show one). */
+export function parseAiPolicy(body: unknown): AiPolicyView | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  if (!b.policy || typeof b.policy !== "object") return null;
+  const p = b.policy as Record<string, unknown>;
+  if (typeof p.external_enabled !== "boolean") return null;
+  const budgets = p.budgets && typeof p.budgets === "object" ? Object.entries(p.budgets as Record<string, unknown>) : [];
+  return {
+    configured: b.configured === true, version: typeof b.version === "number" ? b.version : 0,
+    updatedAt: typeof b.updated_at === "string" ? b.updated_at : null, externalEnabled: p.external_enabled,
+    maxClassification: typeof p.max_external_classification === "string" ? p.max_external_classification : null,
+    providers: strings(p.allowed_providers), purposes: strings(p.allowed_purposes),
+    redactPii: typeof p.redact_pii_external === "boolean" ? p.redact_pii_external : undefined,
+    blockInjection: typeof p.block_on_injection === "boolean" ? p.block_on_injection : undefined,
+    budgets: budgets.filter((e): e is [string, number] => typeof e[1] === "number").map(([key, value]) => ({ key, value })),
+  };
+}
+
+// ------------------------------------------------------------------------------------------------------ usage (read-only view)
+export interface UsageTotal {
+  period: string; provider: string; model: string; purpose: string; requests: number; succeeded: number; denied: number; failed: number;
+  input_tokens: number; output_tokens: number; cost_estimated: number;
+}
+export interface UsageView { totals: UsageTotal[]; requests: number; denied: number; failed: number; tokens: number; cost: number }
+/** GET /ai-usage `totals` (server-side aggregates, metadata only). Null when the body has no totals list. */
+export function parseUsage(body: unknown): UsageView | null {
+  const list = (body as { totals?: unknown } | null)?.totals;
+  if (!Array.isArray(list)) return null;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const totals = list.filter((x): x is Record<string, unknown> => !!x && typeof x === "object").map((x) => ({
+    period: str(x.period), provider: str(x.provider), model: str(x.model), purpose: str(x.purpose), requests: num(x.requests),
+    succeeded: num(x.succeeded), denied: num(x.denied), failed: num(x.failed), input_tokens: num(x.input_tokens),
+    output_tokens: num(x.output_tokens), cost_estimated: num(x.cost_estimated),
+  }));
+  const sum = (f: (t: UsageTotal) => number) => totals.reduce((a, t) => a + f(t), 0);
+  return { totals, requests: sum((t) => t.requests), denied: sum((t) => t.denied), failed: sum((t) => t.failed), tokens: sum((t) => t.input_tokens + t.output_tokens), cost: sum((t) => t.cost_estimated) };
+}

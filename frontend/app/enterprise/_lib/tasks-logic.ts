@@ -1,5 +1,8 @@
 /** Pure derivations for the Tasks board/list. */
 import type { Task } from "./types";
+import type { JourneyEntry, JourneyStep, StepState } from "../_journey/model";
+import { eventFactLabelKey, eventFacts, eventTitleKey, eventTone, mergeEvents } from "./engineering-logic";
+import type { TaskEvent } from "./engineering-logic";
 
 export const LANES = ["pending", "approved", "in_progress", "completed", "rejected"] as const;
 export type Lane = (typeof LANES)[number];
@@ -60,3 +63,86 @@ export function nextAction(t: Task): "start" | "complete" | null {
 /** Position of a status in the happy path pending > approved > in_progress > completed (-1 for rejected/unknown). */
 export const PATH = ["pending", "approved", "in_progress", "completed"] as const;
 export const pathIndex = (status: string) => PATH.indexOf(status as (typeof PATH)[number]);
+
+// ------------------------------------------------------------------------------------------------------ journey
+/** v1 task JSON also carries the precise journey_state (backend task_lifecycle). */
+export type JourneyTask = Task & { journey_state?: string | null };
+/** GET /tasks/{id}/events rows also carry the legacy status before and after the operation. */
+export type TaskLifecycleEvent = TaskEvent & { from_status?: string | null; to_status?: string | null };
+
+export function taskStatusTone(status: string): "warning" | "info" | "success" | "error" | "neutral" {
+  return status === "pending" ? "warning" : status === "approved" || status === "in_progress" ? "info" : status === "completed" ? "success" : status === "rejected" ? "error" : "neutral";
+}
+
+const DETAIL_STATES = ["ANALYZING", "PLANNING", "AWAITING_APPROVAL", "VERIFYING", "FAILED", "CANCELLED", "EXPIRED"];
+/** Label key of the journey state, only when it adds information to the five legacy statuses. */
+export function journeyStateKey(_status: string, state: string | null | undefined): string | null {
+  return state && DETAIL_STATES.includes(state) ? `JR_js_${state}` : null;
+}
+
+/**
+ * Steps of the four-stage path. A rejected task is marked failed at the step it was in when the server recorded the
+ * rejection (event from_status); without that record no progress is claimed. An unknown status shows no progress.
+ */
+export function taskJourneySteps(status: string, events: TaskLifecycleEvent[] = []): JourneyStep[] {
+  const ordered = mergeEvents([], events) as TaskLifecycleEvent[];
+  let at = pathIndex(status);
+  let currentState: StepState = status === "completed" ? "done" : status === "pending" ? "blocked" : "current";
+  if (status === "rejected") {
+    const closing = [...ordered].reverse().find((e) => e.to_status === "rejected");
+    at = closing?.from_status ? pathIndex(closing.from_status) : -1;
+    currentState = "failed";
+  }
+  const reachedAt = (step: string): string | null => {
+    for (let i = ordered.length - 1; i >= 0; i--) if (ordered[i].to_status === step && ordered[i].from_status !== step) return ordered[i].occurred_at;
+    return null;
+  };
+  return PATH.map((step, i) => {
+    const state: StepState = at < 0 || i > at ? "upcoming" : i < at ? "done" : currentState;
+    return { id: step, labelKey: `st_${step}`, state, at: state === "upcoming" || state === "failed" ? null : reachedAt(step) };
+  });
+}
+
+export function taskEntries(events: TaskLifecycleEvent[]): JourneyEntry[] {
+  return (mergeEvents([], events) as TaskLifecycleEvent[]).map((e) => {
+    const tone = eventTone(e);
+    return {
+      id: String(e.seq), at: e.occurred_at,
+      titleKey: e.operation === "content_changed" ? "JR_ev_content_changed" : eventTitleKey(e.operation),
+      tone: tone === "error" || tone === "success" || tone === "warning" || tone === "info" ? tone : "neutral",
+      by: e.actor_user_id ?? null, byKind: e.actor_kind ?? null, reason: e.reason ?? "",
+      facts: eventFacts(e).map((f) => ({ labelKey: eventFactLabelKey(f.key), value: f.value })),
+    };
+  });
+}
+
+/** Operations only the engineering workflow records (backend ENGINEERING_OPERATIONS). */
+const ENGINEERING_OPS = new Set(["analysis_started", "analysis_failed", "plan_ready", "plan_approved", "plan_changes_requested",
+  "execution_requested", "execution_started", "verification_started", "execution_failed", "execution_cancelled", "result_accepted", "result_rejected"]);
+export const isEngineeringTask = (events: Pick<TaskEvent, "operation">[]) => events.some((e) => ENGINEERING_OPS.has(e.operation));
+
+export type TransitionBlock = "none" | "noRight" | "assignedOther" | "engineering";
+/**
+ * Why the start/complete button is unavailable (null = may be tried; the server still decides). Mirrors the backend:
+ * tasks.update permission, operators only advance their own or unassigned tasks, engineering tasks only move through
+ * their own workflow.
+ */
+export function transitionBlock(t: Task, who: { meId: number | null; role: string; canUpdate: boolean; engineering?: boolean }): TransitionBlock | null {
+  if (!nextAction(t)) return "none";
+  if (who.engineering) return "engineering";
+  if (!who.canUpdate) return "noRight";
+  if (who.role === "operator" && t.assigned_to !== null && t.assigned_to !== who.meId) return "assignedOther";
+  return null;
+}
+
+/**
+ * Count shown on a status segment: the server's total (workflow overview) when known, otherwise the number among the
+ * loaded tasks, which is only exact once every page is loaded.
+ */
+export function statusCount(status: string, server: Record<string, number> | null, loaded: Record<string, number>, complete: boolean): number | undefined {
+  if (server) return server[status] ?? 0;
+  return complete ? loaded[status] ?? 0 : undefined;
+}
+
+/** A row that changed status after a transition leaves a status-filtered list without waiting for a reload. */
+export const matchingStatus = <T extends Task>(items: T[], status: string): T[] => (status ? items.filter((t) => t.status === status) : items);

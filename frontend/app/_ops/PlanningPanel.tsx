@@ -24,11 +24,11 @@ interface PlanResult { tasks: LegacyTask[]; source: string; message?: string }
 const PRIO_TONE: Record<string, "error" | "warning" | "neutral"> = { high: "error", medium: "warning", low: "neutral" };
 
 function Planner({ onChanged }: { onChanged: () => void }) {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
   const act = useAction();
   const [goal, setGoal] = useState("");
   const [result, setResult] = useState<PlanResult | null>(null);
-  const allowed = canPlan(role);
+  const allowed = canPlan(can);
 
   async function submit(e: FormEvent) {
     e.preventDefault(); if (act.busy || orgId === null) return;

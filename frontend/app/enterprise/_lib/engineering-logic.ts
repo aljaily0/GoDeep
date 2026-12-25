@@ -4,6 +4,7 @@
  * descriptors, a unified-diff model, a merged timeline and polling decisions. It never derives a stage or an action.
  */
 import { clockTime, dayKey } from "./time";
+import type { JourneyStep, StepState } from "../_journey/model";
 
 // ------------------------------------------------------------------------------------------------------ types (contract section 5)
 export const STAGES = [
@@ -646,4 +647,57 @@ export function eventsQuery(afterSeq: number): { after_seq: number; limit: numbe
 /** Whether another page should be requested: the last page was full and it advanced the cursor. */
 export function hasMoreEvents(pageSize: number, advanced: boolean, pagesFetched: number): boolean {
   return pageSize >= EVENTS_PAGE && advanced && pagesFetched < EVENTS_MAX_PAGES;
+}
+
+// ------------------------------------------------------------------------------------------------------ journey phases
+/** The stage groups of STAGE_META as five phases: a summary of the backend's stages, not a second state machine. */
+export const PHASES: readonly StageGroup[] = ["intake", "planning", "execution", "review", "final"];
+const phaseStep = (phase: StageGroup, state: StepState): JourneyStep => ({ id: phase, labelKey: `JR_phase_${phase}`, state, at: null });
+const waiting = (stage: string) => stage === "awaiting_approval" || stage === "awaiting_review";
+
+/** Phases from the statuses in `journey.stages`; unknown stage keys are ignored. */
+export function phaseSteps(stages: JourneyStageEntry[]): JourneyStep[] {
+  return PHASES.map((phase) => {
+    const own = stages.filter((s) => isKnownStage(s.key) && STAGE_META[s.key as StageKey].group === phase);
+    const current = own.find((s) => s.status === "current");
+    let state: StepState = "upcoming";
+    if (own.some((s) => s.status === "failed") || (current && stageMeta(current.key).tone === "error")) state = "failed";
+    else if (current) state = current.key === "completed" ? "done" : waiting(current.key) ? "blocked" : "current";
+    else if (own.some((s) => s.status === "done")) state = "done";
+    return phaseStep(phase, state);
+  });
+}
+
+/**
+ * Phases for a list row, which carries only the current stage. A failed, rejected or cancelled task does not say where it
+ * stopped, so only the outcome phase is marked.
+ */
+export function phaseStepsForStage(stage: string): JourneyStep[] {
+  if (!isKnownStage(stage)) return PHASES.map((p) => phaseStep(p, "upcoming"));
+  const { group, tone } = STAGE_META[stage];
+  if (group === "final") return PHASES.map((p) => phaseStep(p, p !== "final" ? (stage === "completed" ? "done" : "upcoming") : stage === "completed" ? "done" : tone === "error" ? "failed" : "current"));
+  const at = PHASES.indexOf(group);
+  return PHASES.map((p, i) => phaseStep(p, i < at ? "done" : i > at ? "upcoming" : waiting(stage) ? "blocked" : "current"));
+}
+
+/** The evidence section that belongs to a stage (null when the overview already says everything). */
+export function stageEvidenceTab(stage: string): "analysis" | "context" | "plan" | "approvals" | "execution" | "checks" | "verification" | "changes" | null {
+  switch (stage) {
+    case "analyzing": return "analysis";
+    case "context_collection": return "context";
+    case "planning": case "plan_validation": return "plan";
+    case "awaiting_approval": case "approved": return "plan";
+    case "execution_queued": case "executing": return "execution";
+    case "build_and_test": return "checks";
+    case "independent_verification": return "verification";
+    case "awaiting_review": case "completed": return "changes";
+    default: return null;
+  }
+}
+
+/** Search over the rows already loaded (the list endpoint has no search parameter). */
+export function searchJourneys<T extends Pick<JourneySummary, "task_id" | "title" | "repository">>(items: T[], query: string): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter((k) => k.title.toLowerCase().includes(q) || String(k.task_id) === q.replace(/^#/, "") || (k.repository?.name ?? "").toLowerCase().includes(q));
 }

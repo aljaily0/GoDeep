@@ -3,7 +3,8 @@ import { useState } from "react";
 import { Button } from "../../../_design-system/components/Button";
 import { ConfirmDialog } from "../../../_design-system/components/ConfirmDialog";
 import { Icon } from "../../../_design-system/components/Icon";
-import { EmptyState, LoadingState } from "../../../_design-system/components/States";
+import { SkeletonGroup } from "../../../_design-system/components/Skeleton";
+import { EmptyState } from "../../../_design-system/components/States";
 import { useToast } from "../../../_design-system/components/Toast";
 import {
   approvalKind, approvalLabelKey, approvalTone, formatPricing, formatTokens, healthLabelKey, healthTone, locationLabelKey, locationTone,
@@ -13,7 +14,8 @@ import type { AiModel, AiProvider, ProvidersResponse } from "../../_lib/ai-gover
 import { orgPath } from "../../_lib/api-client";
 import { Ltr } from "../../_lib/centre-ui";
 import { useSession } from "../../_lib/session";
-import { stamp } from "../../_lib/time";
+import { localDateTime } from "../../_governance/format";
+import { localeOf } from "../../_lib/i18n";
 import { ProblemAlert } from "../../_lib/ui";
 import { useAction } from "../../_lib/use-action";
 import { useNow } from "../../_lib/use-now";
@@ -38,7 +40,7 @@ export function PlatformSwitch({ on }: { on: boolean | undefined }) {
 }
 
 function ModelRow({ p, m, canManage, onAct }: { p: AiProvider; m: AiModel; canManage: boolean; onAct: (k: "approve" | "disable") => void }) {
-  const { t } = useSession();
+  const { t, lang } = useSession();
   const k = approvalKind(m);
   const price = formatPricing(m.pricing);
   const actions = modelActions(k);
@@ -54,7 +56,7 @@ function ModelRow({ p, m, canManage, onAct }: { p: AiProvider; m: AiModel; canMa
       <td><span className="au-cell-label">{t("AIG_colPricing")}</span>
         {price ? <span className="aig-price"><Ltr>{t("AIG_pricing", { i: price.input, o: price.output, c: price.currency })}</Ltr>{price.cached && <small><Ltr>{t("AIG_cachedPrice", { v: price.cached })}</Ltr></small>}</span> : <span className="au-note">{t("AIG_noPricing")}</span>}</td>
       <td><span className="au-cell-label">{t("AIG_colApproval")}</span><ToneBadge tone={approvalTone(k)}>{t(approvalLabelKey(k))}</ToneBadge>
-        {m.approval?.decided_at && <div className="au-note"><bdi dir="ltr">{stamp(m.approval.decided_at)}</bdi>{m.approval.decided_by != null && <> {t("AIG_decidedBy", { u: m.approval.decided_by })}</>}</div>}</td>
+        {m.approval?.decided_at && <div className="au-note"><bdi>{localDateTime(localeOf(lang), m.approval.decided_at)}</bdi>{m.approval.decided_by != null && <> {t("AIG_decidedBy", { u: m.approval.decided_by })}</>}</div>}</td>
       <td><span className="au-cell-label">{t("actions")}</span>
         <span className="aig-caps">{actions.map((a) => (
           <Button key={a} size="sm" variant={a === "disable" ? "secondary" : "primary"} disabled={!canManage} title={canManage ? undefined : t("AIG_needManage")} onClick={() => onAct(a)}>
@@ -66,7 +68,7 @@ function ModelRow({ p, m, canManage, onAct }: { p: AiProvider; m: AiModel; canMa
 export function ProvidersTab({ data, loading, error, reload, canManage }: {
   data: ProvidersResponse | null; loading: boolean; error: Error | null; reload: () => void; canManage: boolean;
 }) {
-  const { t, client, orgId } = useSession();
+  const { t, lang, client, orgId } = useSession();
   const toast = useToast();
   const act = useAction();
   const now = useNow(1000);
@@ -104,7 +106,7 @@ export function ProvidersTab({ data, loading, error, reload, canManage }: {
     <div className="aig-page">
       <PlatformSwitch on={data?.external_egress_enabled} />
       <ProblemAlert error={error} onRetry={reload} />
-      {!data && loading ? <LoadingState label={t("loading")} />
+      {!data && loading ? <SkeletonGroup label={t("loading")} lines={5} />
         : data && data.providers.length === 0 ? <EmptyState icon="server" title={t("AIG_noProviders")} />
         : data && (
           <div className="aig-providers">
@@ -119,7 +121,7 @@ export function ProvidersTab({ data, loading, error, reload, canManage }: {
                 <article key={p.provider_id} className="aig-card" aria-label={p.provider_id}>
                   <div className="aig-card-head">
                     <div className="aig-card-title">
-                      <Icon name="server" size={20} /><h3><Ltr mono>{p.provider_id}</Ltr></h3>
+                      <Icon name="server" size={20} /><h2><Ltr mono>{p.provider_id}</Ltr></h2>
                       <ToneBadge tone={locationTone(loc)}>{t(locationLabelKey(loc))}</ToneBadge>
                       <ToneBadge tone={healthTone(state)}>{t(healthLabelKey(state))}</ToneBadge>
                     </div>
@@ -136,7 +138,7 @@ export function ProvidersTab({ data, loading, error, reload, canManage }: {
                   {p.health && (
                     <dl className="aig-health">
                       {p.health.consecutive_failures != null && <div><dt>{t("AIG_failures")}:</dt><dd><Ltr mono>{p.health.consecutive_failures}</Ltr></dd></div>}
-                      {p.health.retry_at && <div><dt>{t("AIG_retryAt")}:</dt><dd><bdi dir="ltr">{stamp(p.health.retry_at)}</bdi>{retry !== null && <> ({retry > 0 ? t("AIG_retryIn", { n: retry }) : t("AIG_retryNow")})</>}</dd></div>}
+                      {p.health.retry_at && <div><dt>{t("AIG_retryAt")}:</dt><dd><bdi>{localDateTime(localeOf(lang), p.health.retry_at)}</bdi>{retry !== null && <> ({retry > 0 ? t("AIG_retryIn", { n: retry }) : t("AIG_retryNow")})</>}</dd></div>}
                     </dl>
                   )}
                   {p.health?.detail && <p className="aig-detail">{p.health.detail}</p>}
