@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.event_contracts import TASK_OPERATIONS
+from app.event_contracts import FACTORY_EVENTS, TASK_OPERATIONS
 
 Status = Literal["real", "partial"]
 _ORG = "/api/v1/organizations/{organization_id}"
@@ -67,6 +67,12 @@ CENTERS: tuple[CenterCapability, ...] = (
                      "aurora.approval.consumed.v1", "aurora.agent.execution.started.v1", "aurora.agent.execution.completed.v1",
                      "aurora.agent.execution.approved.v1", "aurora.agent.kill_switch.changed.v1"),
         note="Partial: governed task/approval/audit/agent-run surface; no separate dashboard API beyond these resources."),
+    CenterCapability(
+        key="software_factory", title="Software Product Manufacturing Center", status="partial",
+        route_prefixes=(f"{_ORG}/factory",), permissions=("software.read", "software.write"),
+        event_types=tuple(f"aurora.factory.{name}.v1" for name, _ in FACTORY_EVENTS),
+        note="Partial (Increment B): product registry, versions, workflow DAG, station jobs, traceability and timeline. "
+             "Requirements, prototypes, builds, verification and releases arrive in later increments."),
     CenterCapability(
         key="plm", title="PLM", status="partial", route_prefixes=(), permissions=(), event_types=(),
         legacy_prefixes=("/api/companies/{company_id}/products",),

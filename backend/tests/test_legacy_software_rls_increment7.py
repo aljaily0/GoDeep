@@ -18,7 +18,7 @@ from app.config import settings
 from app.db import get_db
 from app.enterprise_core import RLS_PROTECTED_TABLES, enforce_rls_role, rls_policy_problems, rls_role_problems
 from app.iam import effective_permissions
-from app.models import AuthSession, EnterpriseAuditEvent, Membership, User, now_utc
+from app.models import AuditLog, AuthSession, EnterpriseAuditEvent, Membership, User, now_utc
 from app.security import hash_password, make_token
 from tests.test_enterprise_core import env  # noqa: F401  (fixture)
 from tests.test_persistence_increment4 import _make_app_role
@@ -113,6 +113,14 @@ def test_authorized_flow_unchanged_shapes_and_status_codes(sw):
     # different requester replaying the same request id: 409
     assert client.post(f"{base}/{pid2}/tasks/{tid}/runs", json={"request_id": "req-run-0001"}, headers=h["manager_a"]).status_code == 409
     assert client.post(f"{base}/{pid2}/runs/{run_id}/approve", json={"approval_note": "ok"}, headers=h["admin_a"]).status_code == 422
+    # self-approval: the requester (owner of a multi-member org) is refused, the run stays awaiting approval
+    r = client.post(f"{base}/{pid2}/runs/{run_id}/approve", json={"approval_note": "my own run"}, headers=h["owner_a"])
+    assert r.status_code == 403
+    _db = Session()
+    try:
+        assert _db.query(AuditLog).filter_by(company_id=a, action="software_task.run_self_approval_denied").count() == 1
+    finally:
+        _db.close()
     r = client.post(f"{base}/{pid2}/runs/{run_id}/approve", json={"approval_note": "reviewed by admin"}, headers=h["admin_a"])
     assert r.status_code == 200 and r.json()["status"] == "approved_waiting_for_worker"
     assert client.post(f"{base}/{pid2}/runs/{run_id}/approve", json={"approval_note": "reviewed again"}, headers=h["admin_a"]).status_code == 409
@@ -272,7 +280,8 @@ def test_pg_software_routes_as_nosuperuser_role_and_db_enforced_isolation(sw_rol
         chains[org] = seed_chain(client, org, h[who], tag)
         pid, tid, rid = chains[org]
         base = SW.format(c=org)
-        assert client.post(f"{base}/{pid}/runs/{rid}/approve", json={"approval_note": "approved in pg"}, headers=h[who]).status_code == 200
+        approver = "admin_a" if org == a else who      # self-approval is refused in a multi-member org
+        assert client.post(f"{base}/{pid}/runs/{rid}/approve", json={"approval_note": "approved in pg"}, headers=h[approver]).status_code == 200
         assert client.post(f"{base}/{pid}/repair-attempts", json={"run_id": str(rid), "attempt": 1}, headers=h[who]).status_code == 201
         assert client.post(f"{base}/{pid}/runs/{rid}/repair-report", json={"cycle_result": {"status": "failed"}}, headers=h[who]).status_code == 201
         assert client.get(f"{base}/{pid}/runs/{rid}/events", headers=h[who]).json()["pagination"]["total"] == 2

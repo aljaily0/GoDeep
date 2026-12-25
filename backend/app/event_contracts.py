@@ -57,6 +57,17 @@ TASK_OPERATIONS = (
 )
 _TASK_KEYS = ("task_id", "organization_id", "operation", "seq", "from_state", "to_state")
 
+# Software Product Manufacturing Center (migration 0052): every event also lands in the append-only factory_events timeline.
+_FACTORY_KEYS = ("product_id", "organization_id", "trace_id", "actor_type", "result")
+FACTORY_EVENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("product_created", ("key", "family", "workflow_template")),
+    ("product_status_changed", ("from_status", "to_status")),
+    ("version_created", ("version_id", "version")),
+    ("workflow_started", ("workflow_revision", "stations")),
+    ("job_transitioned", ("job_id", "station_id", "from_status", "to_status", "attempt")),
+    ("trace_linked", ("link_id", "from_type", "relation", "to_type")),
+)
+
 _CONTRACTS: tuple[EventContract, ...] = (
     EventContract("aurora.agent.execution.started.v1", _EXECUTION_STARTED, aggregates=("agent_execution",)),
     EventContract("aurora.agent.execution.completed.v1",
@@ -83,6 +94,8 @@ _CONTRACTS: tuple[EventContract, ...] = (
                   ("task_id", "execution_id", "organization_id", "decision", "diff_sha256", "reviewed_by"),
                   aggregates=("agent_execution",)),
     EventContract("aurora.task.created.v1", ("id", "organization_id"), aggregates=("task",)),
+    *(EventContract(f"aurora.factory.{name}.v1", _FACTORY_KEYS + extra, aggregates=("factory_product",))
+      for name, extra in FACTORY_EVENTS),
     *(EventContract(f"aurora.task.{op}.v1", _TASK_KEYS, aggregates=("task",)) for op in TASK_OPERATIONS),
 )
 CONTRACTS: Mapping[str, EventContract] = {c.event_type: c for c in _CONTRACTS}

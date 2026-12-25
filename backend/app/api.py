@@ -43,6 +43,7 @@ from app.task_records_api import create_task_records_router
 from app.kill_switch_api import create_kill_switch_router
 from app.engineering_api import create_engineering_router
 from app.engineering_execution_api import create_engineering_execution_router
+from app.factory_api import create_factory_router
 from app.oidc_api import create_oidc_router
 from app.metrics import register_db_gauges
 from app.legacy_deprecation import install_legacy_agent_run_deprecation, record_legacy_agent_run_call
@@ -820,6 +821,12 @@ def approve_software_task_run(company_id: int, project_id: int, run_id: int, bod
         raise HTTPException(404, "طلب التنفيذ غير موجود")
     if row.status != "awaiting_approval":
         raise HTTPException(409, "طلب التنفيذ ليس بانتظار الموافقة")
+    # Self-review rule (same as lifecycle.can_review): the requester may not approve their own run, except the owner
+    # of a one-member organization.
+    if row.requested_by == user.id and not (ctx.role == "owner" and db.query(Membership).filter_by(company_id=company_id).count() == 1):
+        audit(db, company_id, user.id, "software_task.run_self_approval_denied", "software_task_run", row.id, {})
+        db.commit()
+        raise HTTPException(403, "لا يمكن لمقدّم الطلب الموافقة على طلبه")
     previous_status = row.status
     transition_run(row, "approved_waiting_for_worker")
     record_run_event(db, row, "run_approved", actor_user_id=user.id, from_status=previous_status, to_status=row.status, details={"approval_note": body.approval_note.strip()})
@@ -2888,6 +2895,7 @@ app.include_router(create_engineering_router(current_user, _gateway_kernel))
 app.include_router(create_engineering_execution_router(current_user, _gateway_kernel))
 app.include_router(create_ai_router(current_user))
 app.include_router(create_ai_governance_router(current_user, _gateway_kernel))
+app.include_router(create_factory_router(current_user))
 app.include_router(create_ai_platform_router(current_user))
 app.include_router(create_outbox_admin_router(current_user))
 app.include_router(create_oidc_router(get_db, _issue_session, audit_user_security_event, oidc_rate_limiter))

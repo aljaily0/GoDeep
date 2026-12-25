@@ -996,3 +996,140 @@ class AIPublicQueryConfirmation(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     outcome: Mapped[str | None] = mapped_column(String(60), nullable=True)
+
+
+# --- Software Product Manufacturing Center (migration 0052; see docs/05-development/software-factory/) -----------------------------------------------
+# Every table carries organization_id; children reference parents through tenant-aware composite FKs so a row can never point
+# at another tenant's product, version, task or repository. factory_events and factory_trace_links are append-only.
+class FactoryProduct(Base):
+    """A software product being manufactured. Distinct from the commercial `products` catalogue row, which it may link to."""
+    __tablename__ = "factory_products"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "key", name="uq_factory_products_org_key"),
+        UniqueConstraint("organization_id", "id", name="uq_factory_products_org_id"),
+        ForeignKeyConstraint(["organization_id", "repository_id"],
+                             ["engineering_repositories.organization_id", "engineering_repositories.id"],
+                             name="fk_factory_products_repository", ondelete="RESTRICT"),
+        CheckConstraint("status IN ('draft','active','on_hold','retired','cancelled')", name="ck_factory_products_status"),
+        CheckConstraint("classification IN ('public','internal','confidential','restricted')",
+                        name="ck_factory_products_classification"),
+        CheckConstraint("workflow_revision >= 0", name="ck_factory_products_revision"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), index=True, nullable=False)
+    key: Mapped[str] = mapped_column(String(60), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    family: Mapped[str] = mapped_column(String(40), nullable=False)
+    workflow_template: Mapped[str] = mapped_column(String(40), nullable=False)
+    workflow_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft", nullable=False)
+    classification: Mapped[str] = mapped_column(String(20), default="internal", server_default="internal", nullable=False)
+    business_product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True)
+    legacy_software_project_id: Mapped[int | None] = mapped_column(ForeignKey("software_projects.id", ondelete="SET NULL"),
+                                                                    nullable=True)
+    repository_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class FactoryProductVersion(Base):
+    __tablename__ = "factory_product_versions"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "product_id", "version", name="uq_factory_versions_product_version"),
+        UniqueConstraint("organization_id", "id", name="uq_factory_versions_org_id"),
+        ForeignKeyConstraint(["organization_id", "product_id"], ["factory_products.organization_id", "factory_products.id"],
+                             name="fk_factory_versions_product", ondelete="RESTRICT"),
+        CheckConstraint("status IN ('draft','in_manufacturing','release_candidate','released','superseded','withdrawn')",
+                        name="ck_factory_versions_status"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), index=True, nullable=False)
+    product_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class FactoryJob(Base):
+    """One station run of a product within a workflow revision. Status changes only through app.factory_service."""
+    __tablename__ = "factory_jobs"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "product_id", "workflow_revision", "station_id", name="uq_factory_jobs_station_rev"),
+        UniqueConstraint("organization_id", "id", name="uq_factory_jobs_org_id"),
+        ForeignKeyConstraint(["organization_id", "product_id"], ["factory_products.organization_id", "factory_products.id"],
+                             name="fk_factory_jobs_product", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "version_id"],
+                             ["factory_product_versions.organization_id", "factory_product_versions.id"],
+                             name="fk_factory_jobs_version", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "task_id"], ["tasks.company_id", "tasks.id"],
+                             name="fk_factory_jobs_task", ondelete="RESTRICT"),
+        CheckConstraint("status IN ('pending','ready','running','waiting','blocked','failed','completed','cancelled')",
+                        name="ck_factory_jobs_status"),
+        CheckConstraint("attempt >= 0 AND max_attempts >= 1 AND attempt <= max_attempts", name="ck_factory_jobs_attempts"),
+        Index("ix_factory_jobs_org_station_status", "organization_id", "station_id", "status"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    product_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    station_id: Mapped[str] = mapped_column(String(3), nullable=False)
+    workflow_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3", nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    assignee_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    assignee_ref: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc, nullable=False)
+
+
+class FactoryTraceLink(Base):
+    """One edge of the traceability graph (append-only). Node ids are strings so any record type can be referenced."""
+    __tablename__ = "factory_trace_links"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "product_id", "from_type", "from_id", "relation", "to_type", "to_id",
+                         name="uq_factory_trace_links_edge"),
+        ForeignKeyConstraint(["organization_id", "product_id"], ["factory_products.organization_id", "factory_products.id"],
+                             name="fk_factory_trace_links_product", ondelete="RESTRICT"),
+        Index("ix_factory_trace_links_org_product", "organization_id", "product_id"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    product_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    from_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    relation: Mapped[str] = mapped_column(String(30), nullable=False)
+    to_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    to_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class FactoryEvent(Base):
+    """Manufacturing event history (append-only): the source of the control-room timeline and product movement."""
+    __tablename__ = "factory_events"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "seq", name="uq_factory_events_org_seq"),
+        ForeignKeyConstraint(["organization_id", "product_id"], ["factory_products.organization_id", "factory_products.id"],
+                             name="fk_factory_events_product", ondelete="RESTRICT"),
+        Index("ix_factory_events_org_product", "organization_id", "product_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)                 # = outbox event id
+    organization_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)                     # per-organization order
+    product_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    station_id: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    result: Mapped[str] = mapped_column(String(30), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    trace_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    evidence_ref: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    details: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)

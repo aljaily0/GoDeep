@@ -34,7 +34,7 @@ export const NAV_GROUPS: NavGroup[] = [
   ] },
   { id: "engineering", labelKey: "grp_engineering", icon: "factory", items: [
     { id: "engineering-journey", labelKey: "ENG_nav", href: "/enterprise/engineering", icon: "cpu", perm: "tasks.read", status: "live" },
-    { id: "software-factory", labelKey: "nav_software_factory", href: "/software-factory", icon: "factory", perm: "projects.read", status: "live" },
+    { id: "software-factory", labelKey: "nav_software_factory", href: "/software-factory", icon: "factory", perm: "software.read", status: "live" },
     { id: "deployment", labelKey: "nav_deployment", href: U("deployment"), icon: "deploy", perm: null, status: "unavailable" },
     { id: "evolution", labelKey: "nav_evolution", href: U("evolution"), icon: "evolution", perm: null, status: "unavailable" },
   ] },

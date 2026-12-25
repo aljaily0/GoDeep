@@ -303,5 +303,5 @@ function SoftwareFactoryView() {
 }
 
 export default function SoftwareFactoryPage() {
-  return <RequirePermission permission="projects.read"><SoftwareFactoryView /></RequirePermission>;
+  return <RequirePermission permission="software.read"><SoftwareFactoryView /></RequirePermission>;
 }

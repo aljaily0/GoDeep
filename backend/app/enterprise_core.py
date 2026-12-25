@@ -930,7 +930,10 @@ RLS_PROTECTED_TABLES = ("enterprise_audit_events", "enterprise_audit_heads", "en
                         # consumer inbox + per-aggregate version cursor (migration 0050, Phase 6)
                         "processed_events", "consumer_aggregate_cursors",
                         # in-app notifications (migration 0051, Phase 7)
-                        "notifications")
+                        "notifications",
+                        # software product manufacturing center (migration 0052)
+                        "factory_products", "factory_product_versions", "factory_jobs", "factory_trace_links",
+                        "factory_events")
 
 
 def is_strict_environment(environment: str | None) -> bool:

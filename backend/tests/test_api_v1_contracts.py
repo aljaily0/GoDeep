@@ -217,7 +217,7 @@ def test_cursor_helpers_roundtrip_and_egress_audit_stays_backward_compatible():
 # center capability manifest
 def test_center_manifest_lists_only_real_things():
     m = center_manifest
-    assert {c.key for c in m.CENTERS} == {"software_engineering", "ai_governance", "command_center", "plm"}
+    assert {c.key for c in m.CENTERS} == {"software_engineering", "ai_governance", "command_center", "plm", "software_factory"}
     assert not set(m.ABSENT_CENTERS) & set(m.CENTERS_BY_KEY)
     assert {c.status for c in m.CENTERS} <= {"real", "partial"}
     assert m.CENTERS_BY_KEY["software_engineering"].status == "real" and m.CENTERS_BY_KEY["ai_governance"].status == "real"

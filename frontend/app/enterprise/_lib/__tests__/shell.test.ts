@@ -55,6 +55,11 @@ describe("permission-aware navigation", () => {
     const hrefs = NAV_GROUPS.flatMap((g) => g.items).filter((i) => i.status === "live").map((i) => i.href);
     expect(hrefs).toEqual(expect.arrayContaining(["/enterprise", "/enterprise/tasks", "/enterprise/approvals", "/enterprise/audit", "/enterprise/agents", "/customers", "/finance", "/products", "/projects", "/software-factory"]));
   });
+  it("software factory is gated by the backend permission software.read (not projects.read)", () => {
+    const item = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === "software-factory")!;
+    expect(item.perm).toBe("software.read");
+    expect(filterNav(NAV_GROUPS, (p) => p === "projects.read").flatMap((g) => g.items).map((i) => i.id)).not.toContain("software-factory");
+  });
 });
 
 describe("active matching and breadcrumbs", () => {
