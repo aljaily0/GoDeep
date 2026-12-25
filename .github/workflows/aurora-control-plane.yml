@@ -34,7 +34,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,openai]"
-          pip install pip-audit semgrep
+          # The scanners live in their own environment: their dependencies are never shipped with AURORA.
+          python -m venv "$RUNNER_TEMP/scan" && "$RUNNER_TEMP/scan/bin/pip" install pip-audit semgrep
       - name: Static analysis
         run: ruff check .
       - name: Unit and policy tests
@@ -49,8 +50,21 @@ jobs:
           grep -E '^(FAILED|ERROR) [a-z0-9_/]+\.py|^[0-9]+ (passed|failed)' pytest.log | cut -c1-150 | sort -r -k1,1 -s | split -l 25 - failed- || true
           for f in failed-*; do [ -f "$f" ] || continue; summary=$(cat "$f"); echo "::error title=Failed tests::${summary//$'\n'/%0A}"; done
       - name: Dependency vulnerability audit
-        run: pip-audit
+        if: success() || failure()
+        shell: bash
+        run: |
+          pip freeze --exclude-editable > "$RUNNER_TEMP/installed.txt"
+          "$RUNNER_TEMP/scan/bin/pip-audit" --no-deps --disable-pip -r "$RUNNER_TEMP/installed.txt" 2>&1 | tee audit.log || {
+            summary=$(tail -n 30 audit.log | cut -c1-120); echo "::error title=Vulnerable dependencies::${summary//$'\n'/%0A}"; exit 1; }
       - name: Static security analysis
-        run: semgrep scan --config auto --error .
+        if: success() || failure()
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/scan/bin/semgrep" scan --config auto --error --json --output "$RUNNER_TEMP/semgrep.json" . || {
+            python -c 'import json, sys; [print(f["extra"]["severity"], f["check_id"].split(".")[-1], f["path"], f["start"]["line"]) for f in json.load(open(sys.argv[1]))["results"]]' "$RUNNER_TEMP/semgrep.json" | tee semgrep.log
+            split -l 30 semgrep.log semgrep-part-
+            for f in semgrep-part-*; do summary=$(cut -c1-130 "$f"); echo "::error title=Static security findings::${summary//$'\n'/%0A}"; done
+            exit 1; }
       - name: Build API container (no publishing)
+        if: success() || failure()
         run: docker build -t aurora-control-api:${{ github.sha }} .
