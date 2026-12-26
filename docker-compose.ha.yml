@@ -12,7 +12,7 @@ services:
     - --listen-peer-urls=https://0.0.0.0:2380
     - --initial-advertise-peer-urls=https://etcd1:2380
     - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
-    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/04-operations/high-availability/HA_TLS.md.
     - --cert-file=/etc/aurora-tls/tls.crt
     - --key-file=/etc/aurora-tls/tls.key
     - --trusted-ca-file=/etc/aurora-tls/ca.crt
@@ -59,7 +59,7 @@ services:
     - --listen-peer-urls=https://0.0.0.0:2380
     - --initial-advertise-peer-urls=https://etcd2:2380
     - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
-    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/04-operations/high-availability/HA_TLS.md.
     - --cert-file=/etc/aurora-tls/tls.crt
     - --key-file=/etc/aurora-tls/tls.key
     - --trusted-ca-file=/etc/aurora-tls/ca.crt
@@ -106,7 +106,7 @@ services:
     - --listen-peer-urls=https://0.0.0.0:2380
     - --initial-advertise-peer-urls=https://etcd3:2380
     - --initial-cluster=etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380
-    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/operations/HA_TLS.md.
+    # TLS everywhere, no plaintext listener: client mTLS (--client-cert-auth) and peer mTLS. See docs/04-operations/high-availability/HA_TLS.md.
     - --cert-file=/etc/aurora-tls/tls.crt
     - --key-file=/etc/aurora-tls/tls.key
     - --trusted-ca-file=/etc/aurora-tls/ca.crt
@@ -452,7 +452,7 @@ services:
     # One-shot, idempotent: creates the least-privilege monitoring role (aurora_monitor) and the backup role
     # (aurora_backup, BYPASSRLS) through the HAProxy write endpoint as the cluster superuser. Safe to re-run on
     # an existing cluster (Patroni's bootstrap.users only runs on a brand-new cluster). See
-    # docs/operations/HA_OBSERVABILITY_WIRING_INCREMENT_5.md.
+    # docs/04-operations/high-availability/HA_OBSERVABILITY_WIRING_INCREMENT_5.md.
     build: ./ha/patroni
     restart: 'no'
     entrypoint:

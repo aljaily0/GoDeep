@@ -13,9 +13,9 @@ from aurora.agent_contract import (
 from aurora.contracts import AgentResult, TaskSpec, TaskStatus
 from aurora.execution import HumanApprovalGate
 from aurora.execution_guard import (
-    BudgetExceeded, ContextViolation, ExecutionGuard, ListEventSink, ToolNotAllowed,
+    BudgetExceeded, ContextViolation, ExecutionGuard, ToolNotAllowed,
 )
-from aurora.orchestrator import GovernanceConfig, Orchestrator
+from aurora.orchestrator import Orchestrator
 from aurora.platform_registry import ManifestRegistry
 from aurora.principals import Principal
 from aurora.registry import AgentRegistry
@@ -51,7 +51,7 @@ def req(task="k", limits=None, tenant="t1", tools=("read_file",)):
     return AgentRequest(agent_id="demo", requested_by="user:alice", context=ctx)
 
 
-SPOOFS = ["agent:x", "Agent:x", " agent:x", "AGENT:x", "agent​:x", "ａgent:x", "",
+SPOOFS = ["agent:x", "Agent:x", " agent:x", "AGENT:x", "agent\u200b:x", "ａgent:x", "",
           None, 42, Principal("agent", "x")]
 
 
@@ -126,7 +126,7 @@ def test_i2a1_facade_call_works():
 
 
 # ------------------------------------------------------------------ I2A-2
-@pytest.mark.parametrize("approver", ["Dev", " dev", "DEV​", "ｄev"])
+@pytest.mark.parametrize("approver", ["Dev", " dev", "DEV\u200b", "ｄev"])
 async def test_i2a2_approver_spelling_of_producer_refused(approver):
     class V:
         verifier_id = "a"

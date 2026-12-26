@@ -1,0 +1,18 @@
+/* Authentication pages: additions on top of the sgn-* rules of the design system. Tokens and logical properties only. */
+.sgn-prefs { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--au-space-2); }
+.sgn-topbar { flex-wrap: wrap; }
+.sgn-form { border-block-start: 4px solid var(--au-accent); min-width: 0; overflow-wrap: anywhere; }
+.sgn-card { min-width: 0; }
+/* the password field is always LTR, so its reveal button stays on the right in both directions */
+.sgn-pw { direction: ltr; }
+.sgn-pw .au-input { flex: 1; min-width: 0; }
+.sgn-pw-toggle { direction: initial; }
+.sgn-alert:focus { outline: var(--au-focus-width) solid var(--au-focus-color); outline-offset: var(--au-focus-offset); }
+.sgn-warn { display: flex; gap: var(--au-space-3); align-items: flex-start; padding: var(--au-space-3) var(--au-space-4); border: 1px solid var(--au-warning-border); border-radius: var(--au-radius-md); background: var(--au-warning-bg); }
+.sgn-warn > svg { flex: none; color: var(--au-warning); margin-block-start: 2px; }
+.sgn-warn strong { display: block; }
+.sgn-warn p { margin: var(--au-space-1) 0 0; font-size: var(--au-fs-sm); }
+.sgn-reqs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--au-space-2); font-size: var(--au-fs-sm); color: var(--au-text-secondary); }
+.sgn-reqs li { display: flex; align-items: center; gap: var(--au-space-2); }
+.sgn-reqs li[data-met="true"] { color: var(--au-success); }
+@media (max-width: 400px) { .sgn-main { padding-inline: var(--au-space-3); } .sgn-form { padding: var(--au-space-4); } }

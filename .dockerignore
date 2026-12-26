@@ -1,0 +1,23 @@
+# Root build context (backend + aurora images: docker build -f backend/Dockerfile .). Allow-list: everything is
+# excluded unless re-included below. frontend/ has its own context (frontend/.dockerignore).
+*
+!backend/
+!aurora/aurora/
+!aurora/pyproject.toml
+!aurora/README.md
+!aurora/agent_catalog.json
+
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+**/*.egg-info
+**/.env
+**/.env.*
+**/*.log
+**/sed[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]
+backend/tests
+aurora/tests

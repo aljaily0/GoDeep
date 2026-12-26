@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # DEV / TEST ONLY: private CA + one certificate per HA service for docker-compose.ha.yml.
-# Production certificates come from the organisation's PKI / Vault (docs/operations/HA_TLS.md), not from this script.
+# Production certificates come from the organisation's PKI / Vault (docs/04-operations/high-availability/HA_TLS.md), not from this script.
 #
 #   bash ha/tls/gen-dev-certs.sh              create the CA and any missing service certificate (idempotent)
 #   bash ha/tls/gen-dev-certs.sh --renew      re-issue every service certificate with the existing CA (rotation)

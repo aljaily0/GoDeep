@@ -1,18 +1,130 @@
-/* AURORA design tokens - "Dark Sovereign + Cyan/Electric Blue". Mirror of tokens.ts (a test enforces it). */
+/*
+ * AURORA design tokens. Dark is the base; light applies when <html data-theme="light">, or when the system prefers
+ * light and no theme is forced. The two light blocks must stay identical (a test enforces it, and the sync with tokens.ts).
+ */
 :root {
-  /* surfaces */
-  --au-bg-0: #080F1C; --au-bg-1: #0D1929; --au-bg-2: #142338; --au-bg-3: #1B3048;
-  /* brand accents */
-  --au-cyan: #00D5F2; --au-blue: #168BFF;
-  /* text */
-  --au-text-1: #F1F7FC; --au-text-2: #A8B9CB; --au-text-3: #71869D;
-  /* semantic */
-  --au-success: #35D6A0; --au-warning: #FFB84D; --au-error: #FF5C70; --au-info: #168BFF; --au-info-text: #5DB1FF;
+  --au-color-scheme: dark;
+  --au-surface-canvas: #080F1C;
+  --au-surface-1: #0D1929;
+  --au-surface-2: #142338;
+  --au-surface-3: #1B3048;
+  --au-text-primary: #F1F7FC;
+  --au-text-secondary: #A8B9CB;
+  --au-text-muted: #8FA3B9;
+  --au-border: #1F3550;
+  --au-border-strong: #2C4768;
+  --au-border-control: #66819F;
+  --au-accent: #00D5F2;
+  --au-accent-hover: #5BE6F8;
+  --au-accent-active: #00B9D3;
+  --au-accent-alt: #168BFF;
   --au-on-accent: #080F1C;
-  /* derived (translucent tints of the tokens above; text on them is always a token that passes AA on the base surface) */
-  --au-border: #1f3550; --au-border-strong: #2c4768;
-  --au-success-bg: rgba(53,214,160,.12); --au-warning-bg: rgba(255,184,77,.12);
-  --au-error-bg: rgba(255,92,112,.12); --au-info-bg: rgba(22,139,255,.14); --au-cyan-bg: rgba(0,213,242,.12);
+  --au-success: #35D6A0;
+  --au-warning: #FFB84D;
+  --au-danger: #FF7A89;
+  --au-danger-hover: #FF95A1;
+  --au-info: #168BFF;
+  --au-info-text: #6FBBFF;
+  --au-accent-bg: rgba(0,213,242,.12);
+  --au-success-bg: rgba(53,214,160,.12);
+  --au-warning-bg: rgba(255,184,77,.12);
+  --au-danger-bg: rgba(255,122,137,.12);
+  --au-info-bg: rgba(22,139,255,.14);
+  --au-accent-border: rgba(0,213,242,.4);
+  --au-success-border: rgba(53,214,160,.45);
+  --au-warning-border: rgba(255,184,77,.45);
+  --au-danger-border: rgba(255,122,137,.5);
+  --au-info-border: rgba(22,139,255,.5);
+  --au-scrim: rgba(3,8,16,.72);
+  --au-shadow-1: 0 1px 2px rgba(0,0,0,.4);
+  --au-shadow-2: 0 10px 30px -10px rgba(0,0,0,.65);
+  --au-shadow-pop: 0 18px 48px rgba(0,0,0,.55);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --au-color-scheme: light;
+    --au-surface-canvas: #F4F7FB;
+    --au-surface-1: #FFFFFF;
+    --au-surface-2: #EDF2F8;
+    --au-surface-3: #E2E9F3;
+    --au-text-primary: #0E1B2E;
+    --au-text-secondary: #3D5068;
+    --au-text-muted: #506178;
+    --au-border: #D7DFEA;
+    --au-border-strong: #BCC8D8;
+    --au-border-control: #66778F;
+    --au-accent: #006577;
+    --au-accent-hover: #005464;
+    --au-accent-active: #004553;
+    --au-accent-alt: #0B62D0;
+    --au-on-accent: #FFFFFF;
+    --au-success: #0A6644;
+    --au-warning: #7F4F00;
+    --au-danger: #AD1F2F;
+    --au-danger-hover: #8F1826;
+    --au-info: #0B62D0;
+    --au-info-text: #0A55B0;
+    --au-accent-bg: rgba(0,101,119,.09);
+    --au-success-bg: rgba(10,102,68,.10);
+    --au-warning-bg: rgba(127,79,0,.12);
+    --au-danger-bg: rgba(173,31,47,.09);
+    --au-info-bg: rgba(10,85,176,.09);
+    --au-accent-border: rgba(0,101,119,.4);
+    --au-success-border: rgba(10,102,68,.45);
+    --au-warning-border: rgba(127,79,0,.45);
+    --au-danger-border: rgba(173,31,47,.45);
+    --au-info-border: rgba(10,85,176,.45);
+    --au-scrim: rgba(14,27,46,.45);
+    --au-shadow-1: 0 1px 2px rgba(20,40,70,.08);
+    --au-shadow-2: 0 10px 30px -12px rgba(20,40,70,.22);
+    --au-shadow-pop: 0 18px 48px rgba(20,40,70,.22);
+  }
+}
+:root[data-theme="light"] {
+  --au-color-scheme: light;
+  --au-surface-canvas: #F4F7FB;
+  --au-surface-1: #FFFFFF;
+  --au-surface-2: #EDF2F8;
+  --au-surface-3: #E2E9F3;
+  --au-text-primary: #0E1B2E;
+  --au-text-secondary: #3D5068;
+  --au-text-muted: #506178;
+  --au-border: #D7DFEA;
+  --au-border-strong: #BCC8D8;
+  --au-border-control: #66778F;
+  --au-accent: #006577;
+  --au-accent-hover: #005464;
+  --au-accent-active: #004553;
+  --au-accent-alt: #0B62D0;
+  --au-on-accent: #FFFFFF;
+  --au-success: #0A6644;
+  --au-warning: #7F4F00;
+  --au-danger: #AD1F2F;
+  --au-danger-hover: #8F1826;
+  --au-info: #0B62D0;
+  --au-info-text: #0A55B0;
+  --au-accent-bg: rgba(0,101,119,.09);
+  --au-success-bg: rgba(10,102,68,.10);
+  --au-warning-bg: rgba(127,79,0,.12);
+  --au-danger-bg: rgba(173,31,47,.09);
+  --au-info-bg: rgba(10,85,176,.09);
+  --au-accent-border: rgba(0,101,119,.4);
+  --au-success-border: rgba(10,102,68,.45);
+  --au-warning-border: rgba(127,79,0,.45);
+  --au-danger-border: rgba(173,31,47,.45);
+  --au-info-border: rgba(10,85,176,.45);
+  --au-scrim: rgba(14,27,46,.45);
+  --au-shadow-1: 0 1px 2px rgba(20,40,70,.08);
+  --au-shadow-2: 0 10px 30px -12px rgba(20,40,70,.22);
+  --au-shadow-pop: 0 18px 48px rgba(20,40,70,.22);
+}
+
+/* theme-independent tokens + compatibility aliases for the names used before the semantic layer */
+:root {
+  --au-bg-0: var(--au-surface-canvas); --au-bg-1: var(--au-surface-1); --au-bg-2: var(--au-surface-2); --au-bg-3: var(--au-surface-3);
+  --au-text-1: var(--au-text-primary); --au-text-2: var(--au-text-secondary); --au-text-3: var(--au-text-muted);
+  --au-cyan: var(--au-accent); --au-blue: var(--au-accent-alt); --au-cyan-bg: var(--au-accent-bg);
+  --au-error: var(--au-danger); --au-error-bg: var(--au-danger-bg);
   /* spacing */
   --au-space-1: 4px; --au-space-2: 8px; --au-space-3: 12px; --au-space-4: 16px; --au-space-5: 20px;
   --au-space-6: 24px; --au-space-8: 32px; --au-space-10: 40px; --au-space-12: 48px; --au-space-16: 64px;
@@ -23,14 +135,14 @@
   --au-font-mono: ui-monospace,"Cascadia Mono",Consolas,monospace;
   --au-fs-xs: .75rem; --au-fs-sm: .8125rem; --au-fs-base: .9375rem; --au-fs-md: 1rem; --au-fs-lg: 1.125rem;
   --au-fs-xl: 1.375rem; --au-fs-2xl: 1.75rem; --au-fs-3xl: 2.25rem;
+  --au-fw-regular: 400; --au-fw-medium: 500; --au-fw-semibold: 600; --au-fw-bold: 700;
   --au-lh-tight: 1.25; --au-lh-snug: 1.4; --au-lh-normal: 1.65;
   /* z-index */
   --au-z-sticky: 20; --au-z-sidebar: 40; --au-z-header: 50; --au-z-dropdown: 60; --au-z-overlay: 80; --au-z-dialog: 90; --au-z-palette: 95; --au-z-skip: 100;
   /* motion */
   --au-dur-fast: 120ms; --au-dur-base: 200ms; --au-dur-slow: 320ms; --au-ease: cubic-bezier(.2,.8,.2,1);
   /* focus ring */
-  --au-focus-color: var(--au-cyan); --au-focus-width: 2px; --au-focus-offset: 2px;
-  --au-shadow-pop: 0 18px 48px rgba(0,0,0,.55);
+  --au-focus-color: var(--au-accent); --au-focus-width: 2px; --au-focus-offset: 2px;
   /* layout */
   --au-header-h: 56px; --au-sidebar-w: 280px; --au-sidebar-w-rail: 68px;
 }

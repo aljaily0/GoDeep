@@ -1,4 +1,4 @@
-"""External anchoring of audit-chain heads (V6-02 / V6-13 follow-up, AUDIT_ANCHORING_V6_13.md).
+"""External anchoring of audit-chain heads (V6-02 / V6-13 follow-up, docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md).
 
 A chain whose rows AND head sit in the same database can be truncated or rewritten by whoever holds the signing keys
 (or a retired key, V6-13). An anchor copies (org, seq, head hash, head MAC / key id, timestamp) to storage the database

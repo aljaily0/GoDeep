@@ -21,15 +21,15 @@ const PRIORITY_TONE: Record<string, "neutral" | "info" | "warning" | "error"> = 
 
 /** Detail of one legacy task: description, saved outputs/comments (loaded on open), review and completion actions. */
 export function TaskDrawer({ task, onClose, onChanged, onToast }: { task: LegacyTask; onClose: () => void; onChanged: () => void; onToast: (message: string) => void }) {
-  const { t, lang, client, orgId, role, me } = useSession();
+  const { t, lang, client, orgId, role, can, me } = useSession();
   const act = useAction();
   const [confirmComplete, setConfirmComplete] = useState(false);
   const path = (suffix: string) => companyPath(orgId as number, `/tasks/${task.id}${suffix}`);
   const fetchComments = useCallback(() => client.get<TaskComment[]>(path("/comments")), [client, orgId, task.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const comments = useAsync(fetchComments, orgId !== null);
   const rows = comments.data ?? [];
-  const reviewer = canReviewTask(role, task, me?.id);
-  const completer = canCompleteAfterReview(role, task);
+  const reviewer = canReviewTask(can, role, task, me?.id);
+  const completer = canCompleteAfterReview(can, task);
 
   async function review(action: "approve" | "reject") {
     const r = await act.run(() => client.post(path(`/${action}`)));

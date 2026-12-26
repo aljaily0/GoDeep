@@ -1,6 +1,6 @@
 """Keyed (HMAC-SHA256) audit-chain hashing: key ring from settings, never logged (increment 6).
 
-Environment (see AUDIT_INTEGRITY_INCREMENT_6.md):
+Environment (see docs/02-roadmap/increments/backend/AUDIT_INTEGRITY_INCREMENT_6.md):
   AUDIT_HMAC_KEY            current signing key (>= 32 chars in production); empty = new events stay legacy/unkeyed
   AUDIT_HMAC_KEY_ID         id of the current key, recorded per event (default "k1"); [A-Za-z0-9_.-]{1,32}
   AUDIT_HMAC_PREVIOUS_KEYS  "id1:key1,id2:key2" - retired keys, still accepted for VERIFICATION only

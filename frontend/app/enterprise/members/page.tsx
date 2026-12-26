@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { Avatar } from "../../_design-system/components/Avatar";
 import { Badge } from "../../_design-system/components/Badge";
 import { Button } from "../../_design-system/components/Button";
 import { ConfirmDialog } from "../../_design-system/components/ConfirmDialog";
@@ -10,14 +11,18 @@ import { Dialog } from "../../_design-system/components/Dialog";
 import { Input } from "../../_design-system/components/Field";
 import { Icon } from "../../_design-system/components/Icon";
 import { SectionHeader } from "../../_design-system/components/Header";
-import { EmptyState, LoadingState } from "../../_design-system/components/States";
+import { SkeletonGroup } from "../../_design-system/components/Skeleton";
+import { StatusPill } from "../../_design-system/components/StatusPill";
+import { EmptyState } from "../../_design-system/components/States";
 import { useToast } from "../../_design-system/components/Toast";
 import { companyPath } from "../_lib/api-client";
 import { Ltr, UserRef } from "../_lib/centre-ui";
 import { formatDate } from "../_lib/i18n";
+import { PostureStrip, RightsPanel, Why } from "../_governance/parts";
+import "../_governance/governance.css";
 import {
-  EXPIRY_CHOICES_HOURS, acceptLink, canChangeStatus, canRevoke, checkInvite, inviteBody, inviteRoleOptions, memberFailureKey, memberStatusOf,
-  parseInvitationCreated, parseInvitations, parseMembers, statusBody,
+  EXPIRY_CHOICES_HOURS, acceptLink, checkInvite, directoryCounts, inviteBody, inviteRoleOptions, memberActionBlock, memberFailureKey, memberRights,
+  memberStatusOf, memberStatusTone, parseInvitationCreated, parseInvitations, parseMembers, revokeBlock, statusBody,
 } from "../_lib/members-logic";
 import type { InvitationCreated, InvitationRow, InviteRole, MemberRow } from "../_lib/members-logic";
 import { useSession } from "../_lib/session";
@@ -65,11 +70,13 @@ function InviteForm({ onCreated }: { onCreated: (c: InvitationCreated) => void }
   const [email, setEmail] = useState(""); const [role, setRole] = useState<InviteRole>("viewer"); const [hours, setHours] = useState(168);
   const [touched, setTouched] = useState(false);
   const act = useAction();
+  const emailRef = useRef<HTMLInputElement>(null);
   const check = checkInvite(email, role, roles);
   if (roles.length === 0) return <p className="au-note"><Icon name="lock" size={14} /> {t("mb_noInvite")}</p>;
   async function submit(e: FormEvent) {
     e.preventDefault(); setTouched(true);
-    if (act.busy || check !== "ok" || orgId === null) return;
+    if (check !== "ok") { emailRef.current?.focus(); return; }
+    if (act.busy || orgId === null) return;
     const res = await act.run(async () => {
       const body = await client.post<unknown>(companyPath(orgId, "/invitations"), { body: inviteBody(email, role, hours) });
       const c = parseInvitationCreated(body);
@@ -81,7 +88,7 @@ function InviteForm({ onCreated }: { onCreated: (c: InvitationCreated) => void }
   const hint = act.error ? memberFailureKey(act.error.status) : null;
   return (
     <form className="au-stack mb-form" onSubmit={(e) => void submit(e)} noValidate aria-label={t("mb_inviteH")}>
-      <Input label={t("mb_email")} type="email" dir="ltr" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)}
+      <Input ref={emailRef} label={t("mb_email")} type="email" dir="ltr" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)}
         hint={t("mb_emailHint")} error={touched && check !== "ok" ? t(`mb_err_${check}`) : undefined} />
       <div className="mb-row">
         <div className="au-field"><label htmlFor="mb-role">{t("mb_role")}</label>
@@ -105,7 +112,7 @@ function InviteForm({ onCreated }: { onCreated: (c: InvitationCreated) => void }
 }
 
 function MembersView() {
-  const { t, lang, client, orgId, can, me } = useSession();
+  const { t, lang, client, orgId, can, me, role } = useSession();
   const toast = useToast();
   const canRead = orgId !== null && can("members.read");
   const membersFn = useCallback(async () => {
@@ -140,52 +147,86 @@ function MembersView() {
   }
   const statusHint = statusDlg ? memberFailureKey(act.error?.status ?? 0) : null;
 
-  const memberCols: Column<MemberRow>[] = [
-    { key: "name", header: t("mb_colName"), cell: (m) => <>{m.full_name || "—"}{m.user_id === me?.id && <> <Badge tone="accent">{t("mb_you")}</Badge></>}</> },
-    { key: "email", header: t("mb_colEmail"), cell: (m) => <Ltr>{m.email}</Ltr> },
-    { key: "role", header: t("mb_colRole"), cell: (m) => <Badge tone={m.role === "owner" ? "accent" : "neutral"}>{roleLabel(t, m.role)}</Badge> },
-    { key: "status", header: t("mb_colStatus"), cell: (m) => { const s = memberStatusOf(m); return <Badge tone={s === "active" ? "success" : s === "suspended" ? "warning" : "neutral"}>{t(s === "active" ? "mb_active" : s === "suspended" ? "mb_suspended" : "mb_statusOther")}</Badge>; } },
-    { key: "act", header: t("mb_colActions"), cell: (m) => canChangeStatus(can, me?.id, m)
-      ? (memberStatusOf(m) === "active"
-        ? <Button size="sm" variant="danger" onClick={() => { act.clear(); setStatusDlg({ m, active: false }); }}>{t("mb_suspend")}</Button>
-        : <Button size="sm" onClick={() => { act.clear(); setStatusDlg({ m, active: true }); }}>{t("mb_reactivate")}</Button>)
-      : <span className="au-note">—</span> },
-  ];
   const inviteCols: Column<InvitationRow>[] = [
     { key: "email", header: t("mb_colEmail"), cell: (i) => <Ltr>{i.email}</Ltr> },
     { key: "role", header: t("mb_colRole"), cell: (i) => <Badge>{roleLabel(t, i.role)}</Badge> },
-    { key: "status", header: t("mb_colStatus"), cell: (i) => <Badge tone={i.status === "pending" ? "warning" : "neutral"}>{t(i.status === "pending" ? "mb_pending" : "mb_expired")}</Badge> },
+    { key: "status", header: t("mb_colStatus"), cell: (i) => <span className="gv-pills">
+      {i.status === "pending" && <StatusPill tone="info" icon="users" label={t("GV_invited")} />}
+      <StatusPill tone={i.status === "pending" ? "warning" : "neutral"} label={t(i.status === "pending" ? "mb_pending" : "mb_expired")} /></span> },
     { key: "exp", header: t("mb_colExpires"), cell: (i) => formatDate(lang, i.expires_at) },
     { key: "by", header: t("mb_colInvitedBy"), cell: (i) => <UserRef id={i.invited_by} meId={me?.id} /> },
-    { key: "act", header: t("mb_colActions"), cell: (i) => canRevoke(can, i)
-      ? <Button size="sm" variant="danger" onClick={() => { act.clear(); setRevokeDlg(i); }}>{t("mb_revoke")}</Button> : <span className="au-note">—</span> },
+    { key: "act", header: t("mb_colActions"), cell: (i) => {
+      const block = revokeBlock(can, i);
+      if (!block) return <Button size="sm" variant="danger" onClick={() => { act.clear(); setRevokeDlg(i); }}>{t("mb_revoke")}<span className="au-sr-only"> {i.email}</span></Button>;
+      return <Why>{t(block === "permission" ? "GV_why_rev_permission" : block === "admin_permission" ? "GV_why_rev_admin" : "GV_why_rev_done")}</Why>;
+    } },
   ];
   const refresh = () => { void members.reload(); void invites.reload(); };
+  const counts = members.data ? directoryCounts(members.data, invites.data) : null;
 
   return (
-    <>
+    <div className="gv-page">
       <PageHeader title={t("mb_title")} description={t("mb_subtitle")}>
         <Button onClick={refresh} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
       </PageHeader>
 
-      <section className="au-panel mb-section" aria-labelledby="mb-members-h">
-        <SectionHeader id="mb-members-h" title={t("mb_membersH")} />
-        <ProblemAlert error={members.error} onRetry={() => void members.reload()} />
-        {members.status === "loading" && !members.data ? <LoadingState label={t("loading")} />
-          : members.data && members.data.length === 0 ? <EmptyState icon="users" title={t("mb_emptyMembers")} />
-          : members.data ? <DataTable caption={t("mb_membersH")} columns={memberCols} rows={members.data} rowKey={(m) => m.user_id} /> : null}
-        {!can("members.suspend") && <p className="au-note mb-note"><Icon name="lock" size={14} /> {t("mb_ownerOnlyNote")}</p>}
-      </section>
+      {counts && <PostureStrip label={t("GV_dir_label")} items={[
+        { id: "total", label: t("GV_dir_total"), icon: "users", value: counts.total },
+        { id: "active", label: t("GV_dir_active"), icon: "check", value: counts.active },
+        { id: "suspended", label: t("GV_dir_suspended"), icon: "lock", value: counts.suspended },
+        ...(counts.pending === null ? [] : [{ id: "pending", label: t("GV_dir_pending"), icon: "inbox" as const, value: counts.pending }]),
+      ]} />}
 
-      <section className="au-panel mb-section" aria-labelledby="mb-invite-h">
-        <SectionHeader id="mb-invite-h" title={t("mb_inviteH")} />
-        <InviteForm onCreated={(c) => { setCreated(c); toast.push("success", t("mb_inviteDone")); void invites.reload(); }} />
-      </section>
+      <div className="gv-split">
+        <section className="au-panel" aria-labelledby="mb-members-h">
+          <SectionHeader id="mb-members-h" title={t("mb_membersH")} />
+          <ProblemAlert error={members.error} onRetry={() => void members.reload()} />
+          {members.status === "loading" && !members.data ? <SkeletonGroup label={t("loading")} lines={4} />
+            : members.data && members.data.length === 0 ? <EmptyState icon="users" title={t("mb_emptyMembers")} />
+            : members.data ? (
+              <ul className="gv-people" aria-label={t("mb_membersH")}>
+                {members.data.map((m) => {
+                  const s = memberStatusOf(m);
+                  const block = memberActionBlock(can, me?.id, m);
+                  const name = m.full_name || m.email;
+                  return (
+                    <li key={m.user_id} className={`gv-person${s === "suspended" ? " gv-person--suspended" : ""}`}>
+                      <div className="gv-person-head">
+                        <Avatar name={name} decorative />
+                        <div className="gv-person-id"><strong><bdi>{name}</bdi></strong>{m.full_name && <span><Ltr>{m.email}</Ltr></span>}</div>
+                      </div>
+                      <div className="gv-pills">
+                        <Badge tone={m.role === "owner" ? "accent" : "neutral"}>{roleLabel(t, m.role)}</Badge>
+                        <StatusPill tone={memberStatusTone(s)} label={t(s === "active" ? "mb_active" : s === "suspended" ? "mb_suspended" : "mb_statusOther")} />
+                        {m.user_id === me?.id && <Badge tone="accent">{t("mb_you")}</Badge>}
+                      </div>
+                      <div className="gv-person-foot">
+                        {block ? <Why>{t(`GV_why_${block}`)}</Why>
+                          : s === "active"
+                            ? <Button size="sm" variant="danger" onClick={() => { act.clear(); setStatusDlg({ m, active: false }); }}>{t("mb_suspend")}<span className="au-sr-only"> {name}</span></Button>
+                            : <Button size="sm" onClick={() => { act.clear(); setStatusDlg({ m, active: true }); }}>{t("mb_reactivate")}<span className="au-sr-only"> {name}</span></Button>}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          {!can("members.suspend") && <p className="au-note mb-note"><Icon name="lock" size={14} /> {t("mb_ownerOnlyNote")}</p>}
+        </section>
 
-      <section className="au-panel mb-section" aria-labelledby="mb-pending-h">
+        <div className="gv-page">
+          <section className="au-panel" aria-labelledby="mb-invite-h">
+            <SectionHeader id="mb-invite-h" title={t("mb_inviteH")} />
+            <InviteForm onCreated={(c) => { setCreated(c); toast.push("success", t("mb_inviteDone")); void invites.reload(); }} />
+          </section>
+          <RightsPanel rights={memberRights(can)} role={roleLabel(t, role)} />
+        </div>
+      </div>
+
+      <section className="au-panel" aria-labelledby="mb-pending-h">
         <SectionHeader id="mb-pending-h" title={t("mb_invitesH")} />
         <ProblemAlert error={invites.error} onRetry={() => void invites.reload()} />
-        {invites.status === "loading" && !invites.data ? <LoadingState label={t("loading")} />
+        {invites.status === "loading" && !invites.data ? <SkeletonGroup label={t("loading")} lines={2} />
           : invites.data && invites.data.length === 0 ? <EmptyState icon="inbox" title={t("mb_emptyInvites")} />
           : invites.data ? <DataTable caption={t("mb_invitesH")} columns={inviteCols} rows={invites.data} rowKey={(i) => i.id} /> : null}
       </section>
@@ -210,7 +251,7 @@ function MembersView() {
           <ProblemAlert error={act.error} />
         </div>
       </ConfirmDialog>
-    </>
+    </div>
   );
 }
 

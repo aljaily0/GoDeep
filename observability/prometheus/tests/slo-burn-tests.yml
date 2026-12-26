@@ -34,8 +34,8 @@ tests:
               notify: page
             exp_annotations:
               summary: "v1_tasks: availability error budget burning at >=14.4x (1h/5m windows)"
-              description: "5xx ratio 9.091% over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-              runbook: docs/operations/runbook-api-outage.md
+              description: "5xx ratio 9.091% over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+              runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - eval_time: 90m
         alertname: AuroraApiAvailabilityBurn_legacy_api_1h
         exp_alerts: []

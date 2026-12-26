@@ -174,8 +174,9 @@ def test_agent_execution_metrics_status_code_and_duration(kk):
     from app.models import Membership, Task
     db = Session()
     uid = db.query(Membership).filter_by(company_id=ids["a"], role="owner").first().user_id
-    t = Task(company_id=ids["a"], title="t", status="approved", created_by=uid)
-    db.add(t); db.commit(); task = t.id; db.close()
+    from tests.task_state_helpers import make_task
+    t = make_task(db, company_id=ids["a"], title="t", status="approved", created_by=uid)
+    db.commit(); task = t.id; db.close()
 
     def n(status, code):
         return val("aurora_agent_executions_total", {"status": status, "code": code})
@@ -205,7 +206,7 @@ class RaisingRedis(FakeRedis):
         super().__init__()
         self.exc = exc
 
-    def xadd(self, stream, fields):
+    def xadd(self, stream, fields, **kw):
         raise self.exc
 
 
@@ -391,24 +392,20 @@ def test_scheduled_backup_checksum_file_ends_with_a_real_newline(tmp_path, monke
 
 
 def test_worker_exporter_logs_and_counts_collection_errors(monkeypatch, caplog):
+    import threading
     import worker_metrics_exporter as wme
 
-    class Stop(Exception):
-        pass
+    stop = threading.Event()   # main() waits on this event between passes (SIGTERM sets it); end after one pass
 
     def boom(client):
+        stop.set()
         raise ConnectionError("redis down")
     monkeypatch.setattr(wme, "redis_client", lambda: object())
     monkeypatch.setattr(wme, "start_http_server", lambda port: None)
     monkeypatch.setattr(wme, "collect", boom)
-
-    def stop(_):
-        raise Stop
-    monkeypatch.setattr(wme.time, "sleep", stop)
     before = val("aurora_worker_exporter_errors_total")
     with caplog.at_level(logging.ERROR, logger="ai_business_os.worker_metrics_exporter"):
-        with pytest.raises(Stop):
-            wme.main()
+        wme.main(stop)
     assert val("aurora_worker_exporter_errors_total") == before + 1 and val("aurora_worker_exporter_redis_up") == 0
     assert any("collection failed" in r.getMessage() and r.exc_info for r in caplog.records)
 

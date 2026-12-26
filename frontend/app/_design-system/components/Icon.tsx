@@ -46,6 +46,10 @@ const PATHS = {
   list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   columns: "M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v6h-4z",
   filter: "M3 5h18l-7 8v6l-4-2v-4z",
+  sun: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z",
+  monitor: "M3 4h18v12H3zM8 20h8M12 16v4",
+  minus: "M6 12h12",
   clock: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3 2",
 } as const;
 export type IconName = keyof typeof PATHS;

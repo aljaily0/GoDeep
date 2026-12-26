@@ -31,8 +31,8 @@ interface Preview { title: string; summary: string; rows: ResultRow[] }
 
 const PRIORITY_TONE: Record<string, "neutral" | "info" | "warning" | "error"> = { low: "neutral", medium: "info", high: "warning", urgent: "error" };
 
-export function TasksWorkbench({ tick, stats, onChanged }: { tick: number; stats: LegacyStats | null; onChanged: () => void }) {
-  const { t, lang, client, orgId, role, me } = useSession();
+export function TasksWorkbench({ tick, preset = 0, stats, onChanged }: { tick: number; /** bumped by the side panel: show the review queue */ preset?: number; stats: LegacyStats | null; onChanged: () => void }) {
+  const { t, lang, client, orgId, can, me } = useSession();
   const toast = useToast();
   const [status, setStatus] = useState("");
   const [queryInput, setQueryInput] = useState("");
@@ -53,6 +53,8 @@ export function TasksWorkbench({ tick, stats, onChanged }: { tick: number; stats
   // company switch from the shell: start again from page 1 with a clean selection
   useEffect(() => { setOffset(0); setSelected([]); setOpenId(null); setHistory(null); setNotice(null); setStatus(""); setQueryInput(""); setSearch(""); }, [orgId]);
 
+  useEffect(() => { if (preset > 0) { setStatus("pending"); setSelected([]); setOffset(0); } }, [preset]);
+
   const fetchTasks = useCallback(() => client.get<TaskPage>(companyPath(orgId as number, "/tasks"), {
     query: { limit: TASK_PAGE_SIZE, offset, status: status || undefined, search: search.trim() || undefined },
   }), [client, orgId, offset, status, search, tick]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -63,7 +65,7 @@ export function TasksWorkbench({ tick, stats, onChanged }: { tick: number; stats
   const base = (suffix: string) => companyPath(orgId as number, suffix);
   const selectedTasks = useMemo(() => tasks.filter((x) => selected.includes(x.id)), [tasks, selected]);
   const open = openId !== null ? tasks.find((x) => x.id === openId) ?? null : null;
-  const runnable = canRun(role);
+  const runnable = canRun(can);
   const filtered = status !== "" || search.trim() !== "";
 
   useEffect(() => { setSelected((s) => pruneSelection(s, tasks)); }, [list.data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -258,7 +260,7 @@ export function TasksWorkbench({ tick, stats, onChanged }: { tick: number; stats
           <div className="ops-bulk-groups">
             <div className="ops-bulk-group" role="group" aria-label={t("ops_g_move")}>
               <span className="ops-bulk-label">{t("ops_g_move")}</span>
-              <Button variant="primary" size="sm" disabled={bulk.busy} onClick={() => void startSelected()}>{t("ops_b_start")}</Button>
+              <Button variant="primary" size="sm" disabled={bulk.busy || !runnable} title={runnable ? undefined : t("ops_runNeedsRole")} onClick={() => void startSelected()}>{t("ops_b_start")}</Button>
             </div>
             <div className="ops-bulk-group" role="group" aria-label={t("ops_g_inspect")}>
               <span className="ops-bulk-label">{t("ops_g_inspect")} <span className="au-note">· {t("ops_inspectNote")}</span></span>

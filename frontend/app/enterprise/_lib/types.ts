@@ -7,7 +7,7 @@
  */
 export type Role = "owner" | "admin" | "manager" | "operator" | "viewer";
 
-export interface Membership { id: number; name: string; role: Role | string }
+export interface Membership { id: number; name: string; role: Role | string; status?: string | null }
 export interface Me { id: number; email: string; full_name: string; mfa_enabled: boolean; companies: Membership[] }
 
 export interface Page<T> { items: T[]; next_cursor: string | null }
@@ -57,6 +57,12 @@ export interface AgentExecution {
   status: ExecutionStatus | string; error: string | null; output_refs: unknown[]; result_digest: string | null;
   trace_id: string | null; requested_by: string; approved_by_user_id: number | null; approval_id: string | null;
   approved_at: string | null; created_at: string; completed_at: string | null;
+}
+export interface ExecutionArtifact {
+  id: string; ref: string; organization_id: number; task_id: number; execution_id: number | null; kind: string;
+  media_type: string; size_bytes: number; sha256: string; classification: string; producer: string;
+  provenance: Record<string, unknown>; created_at: string; content: string | null; json: unknown;
+  content_withheld?: boolean;
 }
 export interface ExecutionCreateIn {
   task_id: number; agent_id: string; permissions: string[]; payload: Record<string, unknown>;

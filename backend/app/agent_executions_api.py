@@ -23,6 +23,7 @@ from app.enterprise_core import (
 )
 from app.metrics import record_agent_execution
 from app.models import KernelAgentExecution, Task
+from app.api_contracts import validate_idempotency_key
 from app.problem import ProblemError
 
 SCOPE = "agent_executions.run"
@@ -50,10 +51,7 @@ def create_agent_executions_router(current_user: Callable) -> APIRouter:
     def run_agent(body: ExecutionCreateIn, ctx: TenantContext = Depends(require_permission("agents.manage")),
                   kernel: AgentKernel = Depends(get_agent_kernel),
                   idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
-        if not idempotency_key:
-            raise ProblemError(428, "idempotency_key_required", "An Idempotency-Key header is required")
-        if not re.match(r"^[A-Za-z0-9._:-]{8,200}$", idempotency_key):
-            raise ProblemError(400, "idempotency_key_invalid", "Idempotency-Key must match [A-Za-z0-9._:-]{8,200}")
+        validate_idempotency_key(idempotency_key)
         fp = request_fingerprint(body.model_dump(mode="json"))
         # I3B-3: reserve the key (committed) BEFORE running, so concurrent duplicates never run the agent twice
         stored = idempotency_reserve(ctx.db, ctx, SCOPE, idempotency_key, fp)

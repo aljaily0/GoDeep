@@ -1,4 +1,4 @@
-"""Strict (fail-closed) Row-Level Security: unset org => no rows, no writes (see backend/STRICT_RLS.md).
+"""Strict (fail-closed) Row-Level Security: unset org => no rows, no writes (see docs/01-architecture/data-architecture/STRICT_RLS.md).
 
 Until 0040 every `tenant_isolation` policy was "loose": `current_setting('app.current_org_id') IS NULL OR <col> = <org>`,
 so a code path that forgot to scope its session saw (and could write) every tenant. This migration replaces every such

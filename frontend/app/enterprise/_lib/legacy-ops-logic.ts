@@ -1,14 +1,12 @@
 /**
  * Pure logic for the classic operations workspace on "/" (legacy task workbench, bulk actions, AI planning, agent console,
- * company records). No React, no I/O: unit-tested in node. Role lists are the ones the classic page used; they only decide
- * which controls are shown or enabled - the backend enforces every action.
+ * company records). No React, no I/O: unit-tested in node. Controls are gated by the server permissions of the current
+ * company (`can`); they only decide what is shown, enabled or fetched - the backend enforces every action.
  */
 
 export const LEGACY_STATUSES = ["pending", "approved", "rejected", "in_progress", "completed"] as const;
 export const PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 export const SELECTABLE_STATUSES = ["approved", "in_progress"] as const;
-export const REVIEW_ROLES = ["owner", "admin", "manager"] as const;
-export const RUN_ROLES = ["owner", "admin", "manager", "operator"] as const;
 export const TASK_PAGE_SIZE = 50;
 export const BULK_BATCH = 20;
 
@@ -22,18 +20,24 @@ export interface LegacyStats {
   customers_total?: number; projects_total?: number; products_total?: number;
 }
 
-// ---------- role gating ----------
-const has = (list: readonly string[], role: string | null | undefined) => !!role && list.includes(role);
-/** The classic page hid the create form only for "viewer". */
-export const canCreateTask = (role: string | null | undefined) => role !== "viewer";
-export const canPlan = (role: string | null | undefined) => has(REVIEW_ROLES, role);
-export const canRun = (role: string | null | undefined) => has(RUN_ROLES, role);
+// ---------- permission gating ----------
+export type Can = (permission: string) => boolean;
+export const canCreateTask = (can: Can) => can("tasks.create");
+/** planning/generate */
+export const canPlan = (can: Can) => can("tasks.manage");
+/** start, run-internal-*, execute-bulk, complete-after-review, agents/{id}/run */
+export const canRun = (can: Can) => can("tasks.update");
+/** GET /agent-executions (the classic run history) */
+export const canListAgentRuns = (can: Can) => can("tasks.manage");
 export const isSelectable = (status: string) => (SELECTABLE_STATUSES as readonly string[]).includes(status);
-/** Approve / reject: pending, not own task unless owner, reviewer role. */
-export function canReviewTask(role: string | null | undefined, t: Pick<LegacyTask, "status" | "created_by">, userId: number | null | undefined): boolean {
-  return t.status === "pending" && (t.created_by !== userId || role === "owner") && has(REVIEW_ROLES, role);
+/**
+ * Approve / reject: pending, tasks.approve, and not your own task unless you are the owner (the backend's self-review rule
+ * additionally requires a one-member company and stays authoritative).
+ */
+export function canReviewTask(can: Can, role: string | null | undefined, t: Pick<LegacyTask, "status" | "created_by">, userId: number | null | undefined): boolean {
+  return t.status === "pending" && (t.created_by !== userId || role === "owner") && can("tasks.approve");
 }
-export const canCompleteAfterReview = (role: string | null | undefined, t: Pick<LegacyTask, "status">) => t.status === "in_progress" && canRun(role);
+export const canCompleteAfterReview = (can: Can, t: Pick<LegacyTask, "status">) => t.status === "in_progress" && canRun(can);
 
 // ---------- selection ----------
 export const startableIds = (tasks: LegacyTask[]) => tasks.filter((t) => isSelectable(t.status)).map((t) => t.id);
@@ -146,16 +150,36 @@ export function taskOutputMarkdown(task: LegacyTask, comments: TaskComment[], la
 // ---------- company records (the classic "business modules" panel) ----------
 export const RECORD_MODULES = ["customers", "projects", "products", "finance", "knowledge", "automations", "agent-executions", "notifications", "audit"] as const;
 export type RecordModule = (typeof RECORD_MODULES)[number];
-export const PAGED_MODULES: readonly string[] = ["customers", "projects", "products", "finance"];
+/** Modules whose list endpoint takes limit/offset (automations returns the whole list). */
+export const PAGED_MODULES: readonly string[] = ["customers", "projects", "products", "finance", "knowledge", "agent-executions", "notifications", "audit"];
 /** Modules that have a dedicated page in the AURORA shell. */
 export const DEDICATED_PAGE: Partial<Record<RecordModule, string>> = { customers: "/customers", projects: "/projects", products: "/products", finance: "/finance" };
 
-export function canCreateRecord(module: string, role: string | null | undefined): boolean {
-  if (module === "finance") return has(["owner", "admin"], role);
-  if (module === "projects" || module === "products" || module === "automations") return has(REVIEW_ROLES, role);
-  if (module === "customers" || module === "knowledge") return has(RUN_ROLES, role);
-  return false;
+/**
+ * What each records endpoint requires. `perm`: an IAM permission. `roles`: the knowledge and automation endpoints have no
+ * IAM permission on the server (they check a role list), so the same list is mirrored here. `member`: any active member.
+ */
+export type AccessRule = { perm: string } | { roles: readonly string[] } | { member: true };
+export const RECORD_ACCESS: Record<RecordModule, { read: AccessRule; create?: AccessRule }> = {
+  customers: { read: { perm: "crm.read" }, create: { perm: "crm.write" } },
+  projects: { read: { perm: "projects.read" }, create: { perm: "projects.write" } },
+  products: { read: { perm: "products.read" }, create: { perm: "products.write" } },
+  finance: { read: { perm: "finance.read" }, create: { perm: "finance.write" } },
+  knowledge: { read: { member: true }, create: { roles: ["owner", "admin", "manager", "operator"] } },
+  automations: { read: { roles: ["owner", "admin", "manager"] }, create: { roles: ["owner", "admin"] } },
+  "agent-executions": { read: { perm: "tasks.manage" } },
+  notifications: { read: { member: true } },
+  audit: { read: { perm: "audit.read" } },
+};
+const allows = (rule: AccessRule | undefined, can: Can, role: string | null | undefined): boolean =>
+  !rule ? false : "perm" in rule ? can(rule.perm) : "roles" in rule ? !!role && rule.roles.includes(role) : !!role;
+export function canReadRecord(module: string, can: Can, role: string | null | undefined): boolean {
+  return allows(RECORD_ACCESS[module as RecordModule]?.read, can, role);
 }
+export function canCreateRecord(module: string, can: Can, role: string | null | undefined): boolean {
+  return canReadRecord(module, can, role) && allows(RECORD_ACCESS[module as RecordModule]?.create, can, role);
+}
+export const readableModules = (can: Can, role: string | null | undefined): RecordModule[] => RECORD_MODULES.filter((m) => canReadRecord(m, can, role));
 
 export interface RecordForm {
   name: string; email: string; description: string; stage: string; product_type: string; status: string; entry_type: string;

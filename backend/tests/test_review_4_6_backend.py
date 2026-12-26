@@ -1,4 +1,4 @@
-"""Fixes for the backend findings of docs/verification/INCREMENT_4_6_REVIEW.md (V6-01, 02, 05, 06, 07, 11, 12, 13, 14).
+"""Fixes for the backend findings of docs/03-validation/increment-reviews/INCREMENT_4_6_REVIEW.md (V6-01, 02, 05, 06, 07, 11, 12, 13, 14).
 
 `env`-based tests run on SQLite and (TEST_DATABASE_URL) PostgreSQL; PostgreSQL-only tests skip on SQLite.
 """

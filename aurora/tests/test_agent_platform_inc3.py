@@ -8,14 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from aurora.agent import Agent
 from aurora.agent_contract import (
     AgentError, AgentExecutionContext, AgentExecutionEvent, AgentManifest, AgentRequest,
     AutonomyLevel, EventType, ExecutionLimits, FailureCategory, FailureMode,
 )
 from aurora.agent_factory import build_default_registry
 from aurora.agents import build_default_agents
-from aurora.contracts import AgentResult, TaskSpec, TaskStatus
+from aurora.contracts import TaskSpec, TaskStatus
 from aurora.execution_guard import (
     ContextViolation, EmitForbidden, ExecutionGuard, ListEventSink, StaticRequesterPolicy,
 )
@@ -28,7 +27,6 @@ from aurora.ports import (
     InMemoryManifestStore, InMemoryTenantAllowlistStore, InMemoryToolPinStore, KillSwitchStore,
     ManifestStore, TenantAllowlistStore, ToolPinStore,
 )
-from aurora.registry import AgentRegistry
 from aurora.task_manager import InMemoryTaskManager
 from aurora.taint import Provenance
 from aurora.tool_gateway import KillSwitchActive, ToolDefinition, ToolDefinitionChanged, ToolGateway

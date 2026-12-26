@@ -1,15 +1,16 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Button, buttonClass } from "../_design-system/components/Button";
 import { Icon } from "../_design-system/components/Icon";
 import { Input } from "../_design-system/components/Field";
 import {
-  SESSION_COMPANY_KEY, SESSION_ROLE_KEY, SESSION_TOKEN_KEY, classifyAuthFailure, loginFormBody, parseOidcConfig, pickFirstCompany,
+  SESSION_COMPANY_KEY, SESSION_ROLE_KEY, SESSION_TOKEN_KEY, chooseSignInCompany, classifyAuthFailure, loginFormBody, parseOidcConfig,
 } from "../enterprise/_lib/auth-logic";
 import type { AuthFailure } from "../enterprise/_lib/auth-logic";
 import { useSession } from "../enterprise/_lib/session";
 import { AuthLayout } from "./AuthLayout";
+import { SkippedMemberships } from "./SuspendedNotice";
 
 // The classic login talks to the backend directly (not through /backend-proxy), exactly as before.
 const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
@@ -18,11 +19,13 @@ async function readBody(r: Response): Promise<unknown> { try { return await r.js
 
 export function AuthAlert({ failure }: { failure: AuthFailure }) {
   const { t } = useSession();
-  const title = t(`auth_err_${failure.kind}`);
-  const hint = failure.kind === "other" ? undefined : t(`auth_errHint_${failure.kind}`);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { ref.current?.focus(); }, [failure]);
+  const title = failure.kind === "suspended" ? t("GV_auth_suspendedT") : t(`auth_err_${failure.kind}`);
+  const hint = failure.kind === "other" ? undefined : failure.kind === "suspended" ? t("GV_auth_suspendedB") : t(`auth_errHint_${failure.kind}`);
   const detail = failure.kind === "other" || failure.kind === "invalid_request" ? failure.detail ?? (failure.kind === "other" ? failure.title : undefined) : undefined;
   return (
-    <div className="sgn-alert" role="alert">
+    <div className="sgn-alert" role="alert" id="sgn-alert" ref={ref} tabIndex={-1}>
       <Icon name="alert" size={18} />
       <div>
         <strong>{failure.status ? <bdi dir="ltr">{failure.status}</bdi> : null}{failure.status ? " · " : ""}{title}</strong>
@@ -35,7 +38,11 @@ export function AuthAlert({ failure }: { failure: AuthFailure }) {
 }
 
 /** Sign-in and password-reset request. On success the classic session keys are written and `onSignedIn` mounts the workspace. */
-export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+export function SignIn({ onSignedIn, allowSuspendedOnly = false }: {
+  onSignedIn: () => void;
+  /** Invitation page only: an account suspended everywhere must still be able to accept an invitation to another company. */
+  allowSuspendedOnly?: boolean;
+}) {
   const { t } = useSession();
   const [mode, setMode] = useState<"login" | "reset">("login");
   const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [mfa, setMfa] = useState("");
@@ -43,6 +50,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AuthFailure | null>(null);
   const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState<{ token: string; id: number; role: string; name: string; skipped: number } | null>(null);
   const [sso, setSso] = useState<{ enabled: boolean; displayName: string | null }>({ enabled: false, displayName: null });
   // The SSO button is shown only when the backend says OIDC is enabled; any error keeps it hidden.
   useEffect(() => {
@@ -52,6 +60,11 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   }, []);
 
   function switchMode(m: "login" | "reset") { setMode(m); setFailure(null); setNotice(""); }
+
+  function enter(token: string, company: { id: number; role: string }) {
+    try { sessionStorage.setItem(SESSION_TOKEN_KEY, token); sessionStorage.setItem(SESSION_COMPANY_KEY, String(company.id)); sessionStorage.setItem(SESSION_ROLE_KEY, company.role); } catch { /* storage unavailable */ }
+    onSignedIn();
+  }
 
   async function login(e: FormEvent) {
     e.preventDefault(); if (busy) return;
@@ -66,12 +79,17 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       let meRes: Response;
       try { meRes = await fetch(`${API}/api/me`, { headers: { Authorization: `Bearer ${tok}` } }); }
       catch { setFailure(classifyAuthFailure(0, null)); return; }
-      const me = (await readBody(meRes)) as { companies?: { id: number; role: string }[] };
+      const me = (await readBody(meRes)) as { companies?: { id: number; role: string; name?: string; status?: string }[] };
       if (!meRes.ok) { setFailure(classifyAuthFailure(meRes.status, me)); return; }
-      const first = pickFirstCompany(me.companies);
-      if (!first) { setFailure({ kind: "no_company", status: 0 }); return; }
-      try { sessionStorage.setItem(SESSION_TOKEN_KEY, tok); sessionStorage.setItem(SESSION_COMPANY_KEY, String(first.id)); sessionStorage.setItem(SESSION_ROLE_KEY, first.role); } catch { /* storage unavailable */ }
-      onSignedIn();
+      const choice = chooseSignInCompany(me.companies);   // a suspended membership is never picked
+      if (choice.kind === "none") { setFailure({ kind: "no_company", status: 0 }); return; }
+      if (choice.kind === "suspended") {
+        if (allowSuspendedOnly && me.companies) { enter(tok, me.companies[0]); return; }
+        setFailure({ kind: "suspended", status: 0 }); return;
+      }
+      const c = choice.company;
+      if (choice.skipped > 0) { setPending({ token: tok, id: c.id, role: c.role, name: c.name ?? `#${c.id}`, skipped: choice.skipped }); return; }
+      enter(tok, c);
     } finally { setBusy(false); }
   }
 
@@ -90,16 +108,21 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 
   return (
     <AuthLayout>
-      {mode === "login" ? (
+      {pending ? (
+        <div className="sgn-form">
+          <h1 id="sgn-title">{t("auth_title")}</h1>
+          <SkippedMemberships skipped={pending.skipped} company={pending.name} onContinue={() => enter(pending.token, pending)} />
+        </div>
+      ) : mode === "login" ? (
         <form onSubmit={login} className="sgn-form" aria-labelledby="sgn-title">
           <h1 id="sgn-title">{t("auth_title")}</h1>
           <p className="sgn-sub">{t("auth_sub")}</p>
           {failure && <AuthAlert failure={failure} />}
-          <Input label={t("auth_email")} type="email" name="username" autoComplete="username" dir="ltr" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Input label={t("auth_email")} aria-invalid={failure?.kind === "credentials" || undefined} aria-describedby={failure?.kind === "credentials" ? "sgn-alert" : undefined} type="email" name="username" autoComplete="username" dir="ltr" required value={email} onChange={(e) => setEmail(e.target.value)} />
           <div className="au-field">
             <label htmlFor="sgn-pw">{t("auth_password")}</label>
             <div className="sgn-pw">
-              <input id="sgn-pw" className="au-input" name="password" type={showPw ? "text" : "password"} autoComplete="current-password" dir="ltr" required value={password} onChange={(e) => setPassword(e.target.value)} />
+              <input id="sgn-pw" aria-invalid={failure?.kind === "credentials" || undefined} aria-describedby={failure?.kind === "credentials" ? "sgn-alert" : undefined} className="au-input" name="password" type={showPw ? "text" : "password"} autoComplete="current-password" dir="ltr" required value={password} onChange={(e) => setPassword(e.target.value)} />
               <button type="button" className="sgn-pw-toggle" aria-pressed={showPw} onClick={() => setShowPw((s) => !s)}>{showPw ? t("auth_hide") : t("auth_show")}</button>
             </div>
           </div>

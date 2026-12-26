@@ -17,11 +17,11 @@ from aurora.platform_registry import ManifestRegistry
 from aurora.ports import DecisionLedger, InMemoryDecisionLedger
 from aurora.principals import Principal, is_agent_principal, normalize_principal
 from aurora.release import CanaryMetrics, ReleaseController
-from aurora.taint import Provenance, Tainted, derive, is_trusted, system, untrusted, user
+from aurora.taint import Provenance, derive, is_trusted, system, untrusted, user
 from aurora.tool_gateway import (
     InjectionBlocked, KillSwitchActive, ToolBlocked, ToolDefinition, ToolGateway,
 )
-from aurora.trust import GateDecision, TrustGate, Verdict, VerificationRequest, VerifierResult
+from aurora.trust import TrustGate, Verdict, VerificationRequest, VerifierResult
 
 D = "sha256:" + "a" * 64
 

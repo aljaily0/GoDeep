@@ -436,15 +436,23 @@ class InProcessWorkflowEngine:
                  clock: Callable[[], datetime] = utc_now,
                  kill_switches: KillSwitchStore | None = None,
                  history_key: bytes = b"", lease_seconds: float = 60.0,
-                 max_steps: int = 1000) -> None:
+                 max_steps: int = 1000, activity_leases: dict[str, float] | None = None) -> None:
         if not worker_id:
             raise ValueError("worker_id required")
         self.store, self.workflows, self.activities = store, dict(workflows), dict(activities)
         self.worker_id, self._clock, self._key = worker_id, clock, bytes(history_key)
         self._kill = kill_switches if kill_switches is not None else InMemoryKillSwitchStore()
         self.lease_seconds, self.max_steps = lease_seconds, max_steps
+        # Per-activity lease. INVARIANT: a lease must exceed the activity's own hard deadline, otherwise another worker
+        # may take over (and re-run) an activity that is still running. Long activities therefore get a longer lease.
+        self.activity_leases = {str(k): float(v) for k, v in (activity_leases or {}).items()}
+        if lease_seconds <= 0 or any(v <= 0 for v in self.activity_leases.values()):
+            raise ValueError("lease durations must be positive")
 
     # -- helpers --
+    def lease_for(self, activity: str) -> float:
+        return self.activity_leases.get(activity, self.lease_seconds)
+
     def _ts(self) -> str:
         return self._clock().isoformat()
 
@@ -554,7 +562,7 @@ class InProcessWorkflowEngine:
                         "retry_at": now.isoformat()})
                 events = self._append(instance_id, events, ACT_STARTED, {
                     "seq": cmd.seq, "attempt": attempt, "worker": self.worker_id,
-                    "lease_until": (now + timedelta(seconds=self.lease_seconds)).isoformat()})
+                    "lease_until": (now + timedelta(seconds=self.lease_for(cmd.name))).isoformat()})
                 self._run_activity(instance_id, events, cmd, attempt, executed)
             return AdvanceResult(AdvanceStatus.FAILED_CLOSED, reason="max_steps exceeded",
                                  executed=tuple(executed))

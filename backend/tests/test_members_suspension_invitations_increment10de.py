@@ -211,7 +211,7 @@ def test_accept_into_company_where_already_member_and_suspended_state(sw):
 
 
 def test_legacy_direct_add_route_is_kept(sw):
-    """Decision recorded in LEGACY_MEMBERS_INCREMENT_10D_10E.md: the direct add route keeps its legacy behaviour."""
+    """Decision recorded in docs/02-roadmap/increments/backend/LEGACY_MEMBERS_INCREMENT_10D_10E.md: the direct add route keeps its legacy behaviour."""
     client, ids, h, Session = sw
     r = client.post(f"{C.format(c=ids['a'])}/members", json={"email": "d@example.com", "full_name": "Direct", "password": "p" * 14, "role": "viewer"},
                     headers=h["owner_a"])

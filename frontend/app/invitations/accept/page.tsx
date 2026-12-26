@@ -78,7 +78,7 @@ export default function AcceptInvitationPage() {
   }, []);
   if (!read) return null;
   return (
-    <EnterpriseFrame key={epoch} anonFallback={<SignIn onSignedIn={() => setEpoch((n) => n + 1)} />}>
+    <EnterpriseFrame key={epoch} anonFallback={<SignIn allowSuspendedOnly onSignedIn={() => setEpoch((n) => n + 1)} />}>
       <AcceptView token={token} />
     </EnterpriseFrame>
   );

@@ -15,8 +15,10 @@ from pathlib import Path
 from sqlalchemy import update
 from app.db import SessionLocal
 from app.rls_system import mark_system
+from app.problem import correlation_scope
+from app.observability import configure_worker_logging
 from app.models import AuditLog, SoftwareProject, SoftwareTask, SoftwareTaskRun
-from app.software_codegen import generate_source
+from app.software_codegen import generate_source_ex
 from app.software_test_runner import run_tests, DEFAULT_IMAGE
 from app.software_run_lifecycle import transition_run, record_run_event
 from app.software_acceptance import evaluate_acceptance
@@ -27,6 +29,16 @@ from app.software_repair_persistence import persist_worker_repair_evidence, pers
 
 def _utcnow():
     return datetime.now(timezone.utc)
+
+
+def _kill_scope(db, company_id) -> str | None:
+    """Emergency Stop for the software factory: the same switches every governed path honours ('global'/'tenant').
+    Fail closed: when the switches cannot be read the worker treats the tenant as stopped ('unavailable')."""
+    try:
+        from app.agent_kernel import get_agent_kernel
+        return get_agent_kernel().kill_switch_scope(db, company_id)
+    except Exception:  # noqa: BLE001
+        return "unavailable"
 
 
 def _write_bundle(root: Path, run: SoftwareTaskRun, project: SoftwareProject, task: SoftwareTask) -> tuple[Path, dict]:
@@ -55,7 +67,7 @@ def _write_bundle(root: Path, run: SoftwareTaskRun, project: SoftwareProject, ta
 
     # Model-assisted generation is optional; all generated content remains untrusted.
     # It is only written and parsed, never imported or executed by this worker.
-    source_code, test_code, generation_mode = generate_source(project, task)
+    source_code, test_code, generation_mode, ai_provenance = generate_source_ex(project, task)
     source_dir = target / "generated" / "src"
     tests_dir = target / "generated" / "tests"
     source_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +89,7 @@ def _write_bundle(root: Path, run: SoftwareTaskRun, project: SoftwareProject, ta
         "execution": "bundle_created_no_code_executed",
         "static_syntax_validation": "passed",
         "generation_mode": generation_mode,
+        "ai_provenance": ai_provenance,
         "tests_run": False,
         "application_implementation_complete": False,
     }
@@ -118,11 +131,27 @@ def recover_stale_runs(db, *, stale_after_minutes: int = 30) -> int:
 
 
 def process_one(root: Path, *, run_isolated_tests: bool = True, test_image: str = DEFAULT_IMAGE, test_timeout: int = 60, stale_after_minutes: int = 30) -> bool:
-    db = mark_system(SessionLocal(), "software_worker")    # claims runs of any tenant (STRICT_RLS.md)
+    """One worker pass under a fresh `wrk-` correlation id (software runs carry no request correlation); never leaks."""
+    with correlation_scope(None):
+        return _process_one(root, run_isolated_tests=run_isolated_tests, test_image=test_image, test_timeout=test_timeout,
+                            stale_after_minutes=stale_after_minutes)
+
+
+def _process_one(root: Path, *, run_isolated_tests: bool = True, test_image: str = DEFAULT_IMAGE, test_timeout: int = 60, stale_after_minutes: int = 30) -> bool:
+    db = mark_system(SessionLocal(), "software_worker")    # claims runs of any tenant (docs/01-architecture/data-architecture/STRICT_RLS.md)
     run_id = None
     try:
         recover_stale_runs(db, stale_after_minutes=stale_after_minutes)
-        candidate = db.query(SoftwareTaskRun).filter_by(status="approved_waiting_for_worker").order_by(SoftwareTaskRun.created_at.asc()).first()
+        candidate = None
+        # Emergency Stop: a stopped tenant's runs stay queued (never claimed); other tenants are not starved by them.
+        for queued in db.query(SoftwareTaskRun).filter_by(status="approved_waiting_for_worker").order_by(
+                SoftwareTaskRun.created_at.asc()).limit(50):
+            scope = _kill_scope(db, queued.company_id)
+            if scope is None:
+                candidate = queued
+                break
+            if scope in ("global", "unavailable"):
+                break
         if candidate is None:
             return False
         # Conditional claim prevents two workers from claiming the same request.
@@ -148,7 +177,14 @@ def process_one(root: Path, *, run_isolated_tests: bool = True, test_image: str 
         target, result = _write_bundle(root, run, project, task)
         # Optional automated testing occurs only after approval and only in the Docker-only runner.
         # Missing Docker/image produces a blocked report; there is deliberately no host fallback.
-        if run_isolated_tests:
+        stop_scope = _kill_scope(db, run.company_id) if run_isolated_tests else None   # re-checked before Docker
+        if stop_scope is not None:
+            test_report = {"status": "blocked", "tests_executed": False, "reason": "kill_switch_active",
+                           "scope": stop_scope}
+            (target / "test_result.json").write_text(json.dumps(test_report, ensure_ascii=False, indent=2), encoding="utf-8")
+            result["test_result"] = test_report
+            result["tests_run"] = False
+        elif run_isolated_tests:
             try:
                 test_report = run_tests(target, image=test_image, timeout=test_timeout)
             except Exception as test_exc:
@@ -273,6 +309,7 @@ def main():
     parser.add_argument("--test-timeout", type=int, default=60, help="Isolated test timeout (5-120 seconds)")
     parser.add_argument("--stale-after-minutes", type=int, default=30, help="Requeue abandoned running requests after 5-1440 minutes")
     args = parser.parse_args()
+    configure_worker_logging()
     root = Path(args.workspace).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     if args.once:

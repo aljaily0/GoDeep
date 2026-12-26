@@ -14,12 +14,14 @@ import { useToast } from "../../_design-system/components/Toast";
 import { orgPath } from "../_lib/api-client";
 import { buildRegistry, checkKillReason, executionsOf, filterExecutions, killChangeBody, killState, verificationOf } from "../_lib/agents-logic";
 import { ListFooter, Ltr, StatusTag, UserRef } from "../_lib/centre-ui";
-import { dirOf, formatDate } from "../_lib/i18n";
+import { dirOf, formatDate, formatNumber } from "../_lib/i18n";
 import { useSession } from "../_lib/session";
 import { stamp } from "../_lib/time";
-import type { AgentExecution, ExecutionCreateIn, KillSwitchState, Page } from "../_lib/types";
-import { PageHeader, ProblemAlert, RequirePermission } from "../_lib/ui";
+import type { AgentExecution, ExecutionArtifact, ExecutionCreateIn, KillSwitchState, Page } from "../_lib/types";
+import { ProblemAlert, RequirePermission } from "../_lib/ui";
 import { useAsync } from "../_lib/use-async";
+import { CenterHeader } from "../_centers/CenterShell";
+import { agentState, fleetFigures } from "../_centers/figures";
 import { useAutoLoad } from "../_lib/use-autoload";
 import { useIdempotencyKey } from "../_lib/use-idem";
 import { usePagedList } from "../_lib/use-paged-list";
@@ -119,6 +121,13 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
   const [tab, setTab] = useState("overview");
   const [ex, setEx] = useState<AgentExecution | null>(null); const [err, setErr] = useState<Error | null>(null);
   const [approvalId, setApprovalId] = useState(""); const [busy, setBusy] = useState(false);
+  const [arts, setArts] = useState<ExecutionArtifact[] | null>(null); const [artErr, setArtErr] = useState<Error | null>(null);
+  useEffect(() => {
+    let live = true;
+    setArts(null); setArtErr(null);
+    client.get<{ items: ExecutionArtifact[] }>(orgPath(orgId as number, `/agent-executions/${id}/artifacts`)).then((r) => { if (live) setArts(r.items); }, (e) => { if (live) setArtErr(e); });
+    return () => { live = false; };
+  }, [client, orgId, id]);
   useEffect(() => {
     let live = true;
     setEx(null); setErr(null);
@@ -144,7 +153,7 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
       {ex && <>
         {ex.error && <div className="au-banner au-banner--error" role="alert"><Icon name="alert" /><div><strong>{t("error")}</strong><small style={{ color: "var(--au-text-1)" }}>{ex.error}</small></div></div>}
         <Tabs idBase={tabsId} dir={dirOf(lang)} label={t("ui_tabsLabel")} value={tab} onChange={setTab}
-          tabs={[{ id: "overview", label: t("ag_tabOverview") }, { id: "result", label: t("ag_tabResult") }, { id: "output", label: t("ag_tabOutput"), count: ex.output_refs.length }]} />
+          tabs={[{ id: "overview", label: t("ag_tabOverview") }, { id: "result", label: t("ag_tabResult") }, { id: "output", label: t("ag_tabOutput"), count: arts ? arts.length : ex.output_refs.length }]} />
         <TabPanel idBase={tabsId} id="overview" active={tab === "overview"}>
           <dl className="au-kv">
             <Row label={t("status")}><StatusTag status={ex.status} /></Row>
@@ -180,7 +189,17 @@ function ExecutionDrawer({ id, back, onBack, onClose, onChanged }: { id: number;
           </section>
         </TabPanel>
         <TabPanel idBase={tabsId} id="output" active={tab === "output"}>
-          {ex.output_refs.length === 0 ? <p className="au-note">{t("empty")}</p> : <pre className="au-pre" dir="ltr">{JSON.stringify(ex.output_refs, null, 2)}</pre>}
+          <ProblemAlert error={artErr} />
+          {!arts && !artErr && <LoadingState label={t("loading")} />}
+          {arts && arts.length === 0 && (ex.output_refs.length === 0 ? <p className="au-note">{t("empty")}</p> : <pre className="au-pre" dir="ltr">{JSON.stringify(ex.output_refs, null, 2)}</pre>)}
+          {arts && arts.map((a) => (
+            <section className="au-block" key={a.id} aria-label={a.kind}>
+              <dl className="au-kv">
+                <Row label={t("agentId")}><Ltr mono>{a.producer}</Ltr> <Badge>{a.classification}</Badge></Row>
+                <Row label={t("resultDigest")}><Ltr mono>sha256:{a.sha256}</Ltr></Row>
+              </dl>
+              {a.content_withheld ? <p className="au-note">{t("ag_outputWithheld")}</p> : <pre className="au-pre" dir="ltr">{a.json !== null && a.json !== undefined ? JSON.stringify(a.json, null, 2) : a.content}</pre>}
+            </section>))}
           <p className="au-note">{t("ui_copyNote")}</p>
         </TabPanel>
       </>}
@@ -212,6 +231,8 @@ function AgentsView() {
   const registry = useMemo(() => buildRegistry(list.items), [list.items]);
   const shown = useMemo(() => filterExecutions(list.items, status, query), [list.items, status, query]);
   const statusCounts = useMemo(() => { const c: Record<string, number> = {}; for (const e of list.items) c[e.status] = (c[e.status] ?? 0) + 1; return c; }, [list.items]);
+  const fleet = useMemo(() => fleetFigures(registry), [registry]);
+  const num = (n: number) => formatNumber(lang, n);
   const agentRow = sel?.kind === "agent" ? registry.find((r) => r.agentId === sel.id) ?? null : null;
 
   const execTable = (items: AgentExecution[], from: string | null) => (
@@ -235,10 +256,18 @@ function AgentsView() {
 
   return (
     <>
-      <PageHeader title={t("nav_agents")} description={t("ag_subtitle")}>
+      <CenterHeader title={t("nav_agents")} purpose={t("ag_subtitle")} figuresLabel={t("CT_figures")}
+        note={list.next ? t("CT_ag_partial", { n: num(list.items.length) }) : undefined}
+        figures={list.loaded ? [
+          { id: "agents", label: t("CT_ag_agents"), value: num(fleet.agents) },
+          { id: "runs", label: t("ag_colRuns"), value: num(fleet.runs) },
+          { id: "running", label: t("st_running"), value: num(fleet.running), tone: fleet.running > 0 ? "warning" : undefined },
+          { id: "attention", label: t("CT_ag_attention"), value: num(fleet.attention), tone: fleet.attention > 0 ? "error" : undefined },
+          { id: "awaiting", label: t("ag_colAwaiting"), value: num(fleet.awaiting), tone: fleet.awaiting > 0 ? "info" : undefined },
+        ] : undefined}>
         <Button onClick={() => void list.reload()} loading={list.loading && list.loaded} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
         <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => setRunOpen(true)}>{t("runAgent")}</Button>
-      </PageHeader>
+      </CenterHeader>
 
       <KillSwitch enabled />
 
@@ -250,25 +279,23 @@ function AgentsView() {
         <div className="au-banner au-banner--info"><Icon name="info" /><div><small style={{ color: "var(--au-text-1)" }}>{t("ag_regNote")}</small></div></div>
         {!list.loaded && list.loading ? <LoadingState label={t("loading")} />
           : registry.length === 0 ? <EmptyState icon="agents" title={t("ag_emptyReg")} />
-          : <div className="au-table-wrap" role="region" aria-label={t("ag_tabRegistry")} tabIndex={0}>
-            <table className="au-table au-table--stack">
-              <caption className="au-sr-only">{t("ag_tabRegistry")}</caption>
-              <thead><tr><th scope="col">{t("ag_colAgent")}</th><th scope="col">{t("ag_colVersion")}</th><th scope="col">{t("ag_colRuns")}</th><th scope="col">{t("ag_colResults")}</th><th scope="col">{t("ag_colLast")}</th><th scope="col">{t("ag_colAwaiting")}</th></tr></thead>
-              <tbody>{registry.map((r) => (
-                <tr key={r.agentId}>
-                  <td><span className="au-cell-label">{t("ag_colAgent")}</span><button type="button" className="au-linkbtn" aria-haspopup="dialog" onClick={() => { setSel({ kind: "agent", id: r.agentId }); setAgentTab("history"); }}><Ltr mono>{r.agentId}</Ltr></button></td>
-                  <td><span className="au-cell-label">{t("ag_colVersion")}</span><Ltr mono>{r.latestVersion}</Ltr></td>
-                  <td><span className="au-cell-label">{t("ag_colRuns")}</span>{r.runs}</td>
-                  <td><span className="au-cell-label">{t("ag_colResults")}</span>
-                    <span className="au-inline" style={{ justifyContent: "flex-end" }}>
-                      <span className="ag-bar" aria-hidden="true">{(["succeeded", "running", "failed", "blocked"] as const).map((s) => r[s] > 0 && <span key={s} className={`s-${s}`} style={{ width: `${(r[s] / r.runs) * 100}%` }} />)}</span>
-                      <small>{t("st_succeeded")} {r.succeeded}{r.failed > 0 && <> · {t("st_failed")} {r.failed}</>}{r.blocked > 0 && <> · {t("st_blocked")} {r.blocked}</>}{r.running > 0 && <> · {t("st_running")} {r.running}</>}</small>
-                    </span></td>
-                  <td><span className="au-cell-label">{t("ag_colLast")}</span>{formatDate(lang, r.lastRunAt)}{r.lastStatus && <> <StatusTag status={r.lastStatus} /></>}</td>
-                  <td><span className="au-cell-label">{t("ag_colAwaiting")}</span>{r.awaitingApproval > 0 ? <Badge tone="warning">{r.awaitingApproval}</Badge> : "—"}</td>
-                </tr>))}</tbody>
-            </table>
-          </div>}
+          : <ul className="ct-fleet" aria-label={t("ag_tabRegistry")}>{registry.map((r) => {
+            const state = agentState(r);
+            return (
+              <li key={r.agentId} className={`ct-agent ct-agent--${state}`}>
+                <div className="ct-agent-head">
+                  <button type="button" className="au-linkbtn" aria-haspopup="dialog" onClick={() => { setSel({ kind: "agent", id: r.agentId }); setAgentTab("history"); }}><Ltr mono>{r.agentId}</Ltr></button>
+                  <Badge tone={state === "attention" ? "error" : state === "running" ? "warning" : state === "awaiting" ? "info" : "neutral"}>{t(`CT_ag_state_${state}`)}</Badge>
+                </div>
+                <span className="au-note">{t("ag_colVersion")}: <Ltr mono>{r.latestVersion}</Ltr> · {t("ag_colRuns")}: {num(r.runs)}</span>
+                <span className="ag-bar" aria-hidden="true">{(["succeeded", "running", "failed", "blocked"] as const).map((s) => r[s] > 0 && <span key={s} className={`s-${s}`} style={{ width: `${(r[s] / r.runs) * 100}%` }} />)}</span>
+                <span>{t("st_succeeded")} {num(r.succeeded)}{r.failed > 0 && <> · {t("st_failed")} {num(r.failed)}</>}{r.blocked > 0 && <> · {t("st_blocked")} {num(r.blocked)}</>}{r.running > 0 && <> · {t("st_running")} {num(r.running)}</>}</span>
+                <span>{t("ag_colLast")}: {formatDate(lang, r.lastRunAt)}{r.lastStatus && <> <StatusTag status={r.lastStatus} /></>}</span>
+                {r.awaitingApproval > 0 && <span><Badge tone="warning">{t("ag_colAwaiting")}: {num(r.awaitingApproval)}</Badge></span>}
+              </li>
+            );
+          })}</ul>}
+        {list.items.length > 0 && <ListFooter shown={list.items.length} total={list.items.length} next={list.next} loading={list.loading} onMore={list.loadMore} />}
       </TabPanel>
 
       <TabPanel idBase={tabsId} id="executions" active={tab === "executions"}>

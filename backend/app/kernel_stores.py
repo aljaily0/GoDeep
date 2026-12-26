@@ -29,13 +29,16 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, select, text, update,
+    Boolean, Column, DateTime, Integer, MetaData, String, Table, Text, func, select, text, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aurora.agent_contract import AgentManifest, AgentState, AutonomyLevel
 from aurora.ports import AutonomyGrant, ManifestRecord
+from aurora.workflow import HistoryConflict, HistoryEvent
+
+from app.models import KernelConsumedDecision, WorkflowActivityResult, WorkflowHistoryEvent
 
 metadata = MetaData()
 GLOBAL_SCOPE, TENANT_SCOPE = "global", "tenant"
@@ -287,6 +290,89 @@ class PgTenantAllowlistStore(_Base):
             ins = _insert(s, t).values(tenant_id=str(tenant_id), row_version=1, **vals)
             s.execute(ins.on_conflict_do_update(index_elements=[t.c.tenant_id],
                                                 set_={**vals, "row_version": t.c.row_version + 1}))
+
+
+# --- single-use decision ledger (migration 0042) -----------------------------------------------------------------
+class PgDecisionLedgerStore(_Base):
+    """aurora ``DecisionLedgerStore`` on ``kernel_consumed_decisions`` (platform-wide, no RLS: the port has no tenant and
+    the ids are unguessable digests). ``consume`` is one INSERT .. ON CONFLICT DO NOTHING; True iff a row was inserted.
+    An expired (or naive / malformed) ``expires_at`` is refused before any write. Storage errors propagate (fail closed:
+    ``trust.py`` treats any exception as "not consumable")."""
+
+    def consume(self, decision_id: str, expires_at: datetime | None = None) -> bool:
+        if not isinstance(decision_id, str) or not decision_id:
+            return False
+        if expires_at is not None and (not isinstance(expires_at, datetime) or expires_at.tzinfo is None
+                                       or _now() >= expires_at):
+            return False
+        t = KernelConsumedDecision.__table__
+        with self._tx() as s:
+            # RETURNING, not rowcount: psycopg reports -1 for INSERT .. ON CONFLICT DO NOTHING through SQLAlchemy
+            res = s.execute(_insert(s, t).values(decision_id=decision_id, expires_at=expires_at, consumed_at=_now())
+                            .on_conflict_do_nothing(index_elements=[t.c.decision_id]).returning(t.c.decision_id))
+            return res.first() is not None
+
+    def prune(self, now: datetime | None = None) -> int:
+        t = KernelConsumedDecision.__table__
+        at = now if now is not None else _now()
+        with self._tx() as s:
+            return int(s.execute(t.delete().where(t.c.expires_at.is_not(None), t.c.expires_at <= at)).rowcount or 0)
+
+
+# --- workflow history (migration 0042) ---------------------------------------------------------------------------
+def _canon(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+class PgWorkflowHistoryStore(_Base):
+    """aurora ``WorkflowHistoryStore`` for ONE tenant on ``workflow_history_events`` / ``workflow_activity_results``.
+    Append-only (the database rejects UPDATE/DELETE); every operation runs in a transaction scoped to the tenant, so RLS
+    (``tenant_id = app.current_org_id``) and the explicit tenant filter both apply. ``append`` is optimistic: it inserts
+    iff the log holds exactly ``expected_len`` events, and a lost race (primary key conflict) is a ``HistoryConflict``."""
+
+    def __init__(self, session_factory: Callable[[], Session], tenant_id: str) -> None:
+        super().__init__(session_factory)
+        if not str(tenant_id):
+            raise ValueError("tenant_id is required")
+        self._tenant = str(tenant_id)
+
+    def append(self, instance_id: str, expected_len: int, event: HistoryEvent) -> None:
+        if event.instance_id != instance_id or event.seq != expected_len:
+            raise HistoryConflict(f"{instance_id}: expected length {expected_len}, event seq {event.seq}")
+        t = WorkflowHistoryEvent.__table__
+        try:
+            with self._tx(self._tenant) as s:
+                found = s.execute(select(func.count()).select_from(t).where(
+                    t.c.tenant_id == self._tenant, t.c.instance_id == instance_id)).scalar() or 0
+                if found != expected_len:
+                    raise HistoryConflict(f"{instance_id}: expected length {expected_len}, found {found}")
+                s.execute(t.insert().values(tenant_id=self._tenant, instance_id=instance_id, seq=event.seq,
+                                            type=event.type, data=_canon(event.data), ts=event.ts,
+                                            prev_hash=event.prev_hash, hash=event.hash))
+        except IntegrityError as exc:
+            raise HistoryConflict(f"{instance_id}: concurrent append at seq {event.seq}") from exc
+
+    def read(self, instance_id: str) -> tuple[HistoryEvent, ...]:
+        t = WorkflowHistoryEvent.__table__
+        with self._tx(self._tenant) as s:
+            rows = s.execute(select(t).where(t.c.tenant_id == self._tenant, t.c.instance_id == instance_id)
+                             .order_by(t.c.seq)).all()
+        return tuple(HistoryEvent(r.instance_id, r.seq, r.type, json.loads(r.data), r.ts, r.prev_hash, r.hash)
+                     for r in rows)
+
+    def put_activity_result(self, key: str, result: dict) -> dict:
+        t = WorkflowActivityResult.__table__
+        with self._tx(self._tenant) as s:
+            s.execute(_insert(s, t).values(tenant_id=self._tenant, key=key, result=_canon(result))
+                      .on_conflict_do_nothing(index_elements=[t.c.tenant_id, t.c.key]))
+            stored = s.execute(select(t.c.result).where(t.c.tenant_id == self._tenant, t.c.key == key)).scalar()
+        return json.loads(stored)
+
+    def get_activity_result(self, key: str) -> dict | None:
+        t = WorkflowActivityResult.__table__
+        with self._tx(self._tenant) as s:
+            stored = s.execute(select(t.c.result).where(t.c.tenant_id == self._tenant, t.c.key == key)).scalar()
+        return None if stored is None else json.loads(stored)
 
 
 class KernelStores:

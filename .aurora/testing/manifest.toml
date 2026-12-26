@@ -1,0 +1,104 @@
+# AURORA test-evidence manifest.  Read by scripts/testing/aurora_tests.py.
+# Commands are argv LISTS (never shell strings).  Placeholders: {python} {junit} {json_out} {files} {pg_runner}.
+# Evidence is content-addressed: see docs/05-development/testing/TEST_EVIDENCE_MANAGEMENT.md.
+
+[settings]
+max_age_days = 30
+
+# ---- profiles (a test unit = profile + test file) --------------------------------------------------
+
+[profiles.backend-sqlite]
+kind = "pytest"
+cwd = "backend"
+test_globs = ["backend/tests/test_*.py"]
+python_roots = ["backend", "aurora"]            # module search roots (backend tests import aurora.* via PYTHONPATH)
+argv = ["{python}", "-m", "pytest", "-k", "not postgres", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--junitxml={junit}", "{files}"]
+env = { PYTHONPATH = "../aurora" }
+config_files = ["backend/pytest.ini"]
+dependency_files = ["backend/requirements.txt"]
+# conftest.py runs `alembic upgrade head` in a subprocess -> migrations and env.py are real inputs
+extra_dependency_globs = ["backend/alembic/**", "backend/alembic.ini"]
+extra_python_entries = ["backend/alembic/env.py"]
+timeout_s = 3600
+
+[profiles.backend-postgres]
+kind = "pytest"
+cwd = "backend"
+test_globs = ["backend/tests/test_*.py"]
+python_roots = ["backend", "aurora"]
+# The PostgreSQL runner is environment specific and NOT part of the repo: BLOCKED unless AURORA_TEST_PG_RUNNER is set
+# to a local executable taking `<outfile> <pytest args...>`.
+argv = ["{pg_runner}", "{json_out}", "-k", "postgres", "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--junitxml={junit}", "{files}"]
+env = { PYTHONPATH = "../aurora" }
+requires_env = ["AURORA_TEST_PG_RUNNER"]
+env_presence = ["AURORA_TEST_DATABASE_URL"]       # presence only; the value is never stored
+config_files = ["backend/pytest.ini"]
+dependency_files = ["backend/requirements.txt"]
+extra_dependency_globs = ["backend/alembic/**", "backend/alembic.ini"]
+extra_python_entries = ["backend/alembic/env.py"]
+timeout_s = 3600
+
+[profiles.aurora]
+kind = "pytest"
+cwd = "."
+test_globs = ["aurora/tests/test_*.py"]
+python_roots = ["aurora"]                          # ADR-0008: aurora never imports backend
+argv = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", "aurora", "-c", "aurora/pyproject.toml", "-o", "junit_family=xunit1", "--junitxml={junit}", "{files}"]
+config_files = ["aurora/pyproject.toml"]
+dependency_files = ["aurora/pyproject.toml"]
+# data files read at runtime are invisible to the import graph -> declared explicitly
+extra_dependency_globs = ["aurora/contracts/**", "aurora/policies/**", "aurora/agent_catalog.json"]
+timeout_s = 3600
+
+[profiles.frontend-vitest]
+kind = "vitest"
+cwd = "frontend"
+test_globs = ["frontend/app/**/__tests__/**/*.test.ts", "frontend/app/**/__tests__/**/*.test.tsx"]
+argv = ["npx", "vitest", "run", "--reporter=json", "--outputFile={json_out}", "{files}"]
+config_files = ["frontend/vitest.config.ts", "frontend/tsconfig.json", "frontend/package.json"]
+dependency_files = ["frontend/package-lock.json"]
+timeout_s = 1800
+
+[profiles.frontend-typecheck]
+kind = "tsc"
+cwd = "frontend"
+unit_files = ["frontend/tsconfig.json"]            # one whole-project unit
+dep_globs = ["frontend/**/*.ts", "frontend/**/*.tsx", "frontend/next.config.mjs"]
+argv = ["npx", "tsc", "--noEmit"]
+config_files = ["frontend/tsconfig.json", "frontend/package.json"]
+dependency_files = ["frontend/package-lock.json"]
+timeout_s = 1800
+
+# ---- explicit dependency mappings (what static analysis cannot see) ----------------------------------
+# [[dependencies]]
+# tests = ["backend/tests/test_x.py"]   # globs of test paths
+# files = ["backend/some/data/**"]      # globs of files those tests read at runtime
+
+# ---- security scopes ----------------------------------------------------------------------------------
+# globs: security-relevant files (a change triggers the scope; also added to tagged tests' dependencies)
+# tests: tests tagged with the scope (selected as REQUIRED_REGRESSION when the scope triggers and evidence is not VALID)
+# always_rerun_on_change: also rerun tagged tests whose evidence is still VALID (default false)
+
+[[security_scopes]]
+name = "tenant-isolation-rls"
+globs = ["backend/app/rls_system.py", "backend/app/db.py", "backend/alembic/versions/**"]
+tests = ["backend/tests/test_strict_rls.py", "backend/tests/test_legacy_*_rls_*.py", "backend/tests/test_tenant_query_indexes.py"]
+always_rerun_on_change = false
+
+[[security_scopes]]
+name = "authn-authz"
+globs = ["backend/app/iam.py", "backend/app/security.py", "backend/app/security_headers.py", "backend/app/mfa.py", "backend/app/oidc*.py", "backend/app/auth_rate_limit.py", "backend/app/config.py"]
+tests = ["backend/tests/test_auth*.py", "backend/tests/test_iam*.py", "backend/tests/test_config_security.py", "backend/tests/test_security_headers.py", "backend/tests/test_oidc*.py", "backend/tests/test_mfa*.py"]
+always_rerun_on_change = false
+
+[[security_scopes]]
+name = "trust-and-execution-guard"
+globs = ["aurora/aurora/trust*.py", "aurora/aurora/tvcp.py", "aurora/aurora/execution_guard.py", "aurora/aurora/tool_gateway.py", "aurora/policies/**"]
+tests = ["aurora/tests/test_trust*.py", "aurora/tests/test_execution_guard*.py", "aurora/tests/test_tool_gateway*.py"]
+always_rerun_on_change = false
+
+[[security_scopes]]
+name = "audit-integrity"
+globs = ["backend/app/audit_*.py", "backend/app/integrity_jobs.py"]
+tests = ["backend/tests/test_audit*.py", "backend/tests/test_integrity*.py"]
+always_rerun_on_change = false

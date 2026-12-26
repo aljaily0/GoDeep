@@ -1,0 +1,13 @@
+# Reviewed gitleaks findings: synthetic test fixtures and one documentation sample, none is a real credential.
+# Each entry pins one commit:file:rule:line, so any new finding still fails the secret scan.
+077d7eb108f5b0380f65ae32da0445dfa70661f1:docs/verification/INCREMENT_4_6_REVIEW.md:generic-api-key:72
+1af7be8e1bd4e2897e7c9f605fb61d7bbfa66126:aurora/tests/test_swe_center_inc2.py:generic-api-key:85
+71a05ecad265e8c71df106a710bcc4dc599cbdaf:backend/tests/test_external_ai_containment.py:generic-api-key:11
+71a05ecad265e8c71df106a710bcc4dc599cbdaf:backend/tests/test_legacy_task_governance.py:generic-api-key:194
+a3ebf256b083f40a0cdd121bb2d70f02ed8cff0c:aurora/tests/test_engineering_inspection.py:generic-api-key:188
+a3ebf256b083f40a0cdd121bb2d70f02ed8cff0c:aurora/tests/test_engineering_inspection.py:generic-api-key:207
+a505eb6b383be1006b9534db14248b7f360897b9:aurora/tests/test_ai_gateway_egress.py:jwt:73
+b38e4fc74e60440de0da965a7e627b96c8c784cc:aurora/tests/test_ai_gateway_openai_adapter.py:generic-api-key:18
+b38e4fc74e60440de0da965a7e627b96c8c784cc:backend/tests/test_ai_gateway_integration.py:private-key:279
+c3cfdcc9910015cd33d19dc3ff478a2a702c9cd0:backend/tests/test_mfa_service.py:generic-api-key:14
+c3cfdcc9910015cd33d19dc3ff478a2a702c9cd0:backend/tests/test_mfa_service.py:generic-api-key:9

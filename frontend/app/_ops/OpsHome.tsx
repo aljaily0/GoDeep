@@ -10,32 +10,17 @@ import { useToast } from "../_design-system/components/Toast";
 import { companyPath } from "../enterprise/_lib/api-client";
 import { BizProblem } from "../enterprise/_lib/biz-ui";
 import { dirOf, formatNumber } from "../enterprise/_lib/i18n";
-import { OPS_TABS, canCreateTask, hashForTab, tabFromHash } from "../enterprise/_lib/legacy-ops-logic";
+import { OPS_TABS, canCreateTask, canPlan, canRun, hashForTab, tabFromHash } from "../enterprise/_lib/legacy-ops-logic";
 import type { LegacyStats, OpsTab } from "../enterprise/_lib/legacy-ops-logic";
 import { useSession } from "../enterprise/_lib/session";
-import { PageHeader, RequirePermission } from "../enterprise/_lib/ui";
+import { RequirePermission } from "../enterprise/_lib/ui";
 import { useAction } from "../enterprise/_lib/use-action";
 import { useAsync } from "../enterprise/_lib/use-async";
+import { CenterHeader, CenterSplit, SidePanel } from "../enterprise/_centers/CenterShell";
 import { AgentsPanel } from "./AgentsPanel";
 import { PlanningPanel } from "./PlanningPanel";
 import { RecordsPanel } from "./RecordsPanel";
 import { TasksWorkbench } from "./TasksWorkbench";
-
-/** The numbers the classic dashboard showed, from GET /dashboard, as a compact strip (nothing derived or invented). */
-function Snapshot({ stats, error, loading }: { stats: LegacyStats | null; error: boolean; loading: boolean }) {
-  const { t, lang } = useSession();
-  const items: [string, number | undefined][] = [
-    ["ops_stat_total", stats?.tasks_total], ["ops_stat_pending", stats?.tasks_pending], ["ops_stat_approved", stats?.tasks_approved], ["ops_stat_rejected", stats?.tasks_rejected],
-    ["ops_stat_agents", stats?.agents_total], ["ops_stat_customers", stats?.customers_total], ["ops_stat_projects", stats?.projects_total], ["ops_stat_products", stats?.products_total],
-  ];
-  return (
-    <section className="ops-snapshot" aria-label={t("ops_snapshot")} aria-busy={loading}>
-      <dl>{items.map(([k, v]) => (
-        <div key={k}><dt>{t(k)}</dt><dd>{v === undefined ? "—" : formatNumber(lang, v)}</dd></div>))}</dl>
-      {error && <p className="au-note" role="status">{t("ops_snapshotError")}</p>}
-    </section>
-  );
-}
 
 function NewTask({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const { t, client, orgId } = useSession();
@@ -64,7 +49,8 @@ function NewTask({ open, onClose, onCreated }: { open: boolean; onClose: () => v
 }
 
 function OpsView() {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
+  const [preset, setPreset] = useState(0);
   const idBase = useTabsId();
   const [tab, setTab] = useState<OpsTab>("tasks");
   const [tick, setTick] = useState(0);
@@ -85,13 +71,29 @@ function OpsView() {
   const tabs = OPS_TABS.map((id) => ({ id, label: t(`ops_tab_${id}`) }));
   return (
     <>
-      <PageHeader title={t("ops_title")} description={t("ops_sub")}>
+      <CenterHeader title={t("ops_title")} purpose={t("ops_sub")} figuresLabel={t("ops_snapshot")}
+        note={stats.status === "error" ? t("ops_snapshotError") : undefined}
+        figures={([
+          ["ops_stat_total", stats.data?.tasks_total], ["ops_stat_pending", stats.data?.tasks_pending, "warning"], ["ops_stat_approved", stats.data?.tasks_approved, "success"], ["ops_stat_rejected", stats.data?.tasks_rejected],
+          ["ops_stat_agents", stats.data?.agents_total], ["ops_stat_customers", stats.data?.customers_total], ["ops_stat_projects", stats.data?.projects_total], ["ops_stat_products", stats.data?.products_total],
+        ] as [string, number | undefined, ("warning" | "success")?][]).map(([k, v, tone]) => ({ id: k, label: t(k), value: v === undefined ? "—" : formatNumber(lang, v), tone }))}>
         <Button onClick={bump} loading={stats.status === "loading" && !!stats.data} icon={<Icon name="refresh" size={16} />}>{t("refresh")}</Button>
-        {canCreateTask(role) && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => setNewOpen(true)}>{t("ops_newTask")}</Button>}
-      </PageHeader>
-      <Snapshot stats={stats.data} error={stats.status === "error"} loading={stats.status === "loading"} />
+        {canCreateTask(can) && <Button variant="primary" icon={<Icon name="plus" size={16} />} onClick={() => setNewOpen(true)}>{t("ops_newTask")}</Button>}
+      </CenterHeader>
       <Tabs tabs={tabs} value={tab} onChange={choose} label={t("ops_tabsLabel")} dir={dirOf(lang)} idBase={idBase} />
-      <TabPanel idBase={idBase} id="tasks" active={tab === "tasks"}><TasksWorkbench tick={tick} stats={stats.data} onChanged={bump} /></TabPanel>
+      <TabPanel idBase={idBase} id="tasks" active={tab === "tasks"}>
+        <CenterSplit asideLabel={t("CT_op_scope")} aside={<>
+          <SidePanel id="ct-op-queue" title={t("CT_op_queue")} hint={t("CT_op_queueHint")}>
+            <Button size="sm" onClick={() => setPreset((n) => n + 1)}>{t("CT_op_showPending", { n: stats.data ? formatNumber(lang, stats.data.tasks_pending) : "—" })}</Button>
+          </SidePanel>
+          <SidePanel id="ct-op-scope" title={t("CT_op_scope")}>
+            <ul className="ct-list ct-scope">{([["CT_op_canCreate", canCreateTask(can)], ["CT_op_canReview", can("tasks.approve")], ["CT_op_canRun", canRun(can)], ["CT_op_canPlan", canPlan(can)]] as const).map(([k, ok]) => (
+              <li key={k}><span>{t(k)}</span><span><Icon name={ok ? "check" : "lock"} size={14} />{t(ok ? "CT_op_allowed" : "CT_op_notAllowed")}</span></li>))}</ul>
+          </SidePanel>
+        </>}>
+          <TasksWorkbench tick={tick} preset={preset} stats={stats.data} onChanged={bump} />
+        </CenterSplit>
+      </TabPanel>
       <TabPanel idBase={idBase} id="planning" active={tab === "planning"}><PlanningPanel onChanged={bump} /></TabPanel>
       <TabPanel idBase={idBase} id="agents" active={tab === "agents"}><AgentsPanel onChanged={bump} /></TabPanel>
       <TabPanel idBase={idBase} id="records" active={tab === "records"}><RecordsPanel /></TabPanel>

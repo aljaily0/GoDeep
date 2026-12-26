@@ -1,4 +1,4 @@
-"""V6-13 (retired key re-signs the tail) + external anchoring of audit heads (AUDIT_ANCHORING_V6_13.md).
+"""V6-13 (retired key re-signs the tail) + external anchoring of audit heads (docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md).
 
 Tests using `env` run on in-memory SQLite and, when TEST_DATABASE_URL is set, on real PostgreSQL (migrated schema,
 append-only trigger, RLS). Attacks run inside a transaction that is ALWAYS rolled back (as the attacker: DB write access,
@@ -412,9 +412,11 @@ def test_sink_failure_is_a_metric_and_never_a_silent_success(env, keys, monkeypa
     _, ids, _, Session = env
     keys(K1, "k1")
     add_events(Session, ids["a"], 2)
-    blocker = tmp_path / "not-a-dir"
-    blocker.write_text("x")                                           # the sink root is a FILE: every write fails
-    ctx = _anchor_ctx(monkeypatch, tmp_path, audit_anchor_dir=str(blocker))
+    ctx = _anchor_ctx(monkeypatch, tmp_path)
+
+    def disk_full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr("app.audit_anchor.tempfile.mkstemp", disk_full)     # the sink is readable, every write fails
     f0 = val("aurora_audit_anchor_failures_total", {"reason": "sink_error"})
     before = val("aurora_audit_anchor_last_success_timestamp_seconds")
     with caplog.at_level("ERROR", logger="ai_business_os.integrity"):
@@ -424,6 +426,19 @@ def test_sink_failure_is_a_metric_and_never_a_silent_success(env, keys, monkeypa
     assert val("aurora_audit_anchor_last_success_timestamp_seconds") == before
     assert any(r.event == "audit_anchor_failed" and r.reason == "sink_error" for r in integ(caplog))
     assert AK not in caplog.text
+
+
+def test_unusable_sink_root_never_anchors_and_never_reports_success(env, keys, monkeypatch, tmp_path):
+    """The sink root is a FILE. POSIX refuses the read (anchor_unreadable), Windows the write: both must fail loudly."""
+    _, ids, _, Session = env
+    keys(K1, "k1")
+    add_events(Session, ids["a"], 2)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    before = val("aurora_audit_anchor_last_success_timestamp_seconds")
+    out = anchor_all_audit_heads(Session, _anchor_ctx(monkeypatch, tmp_path, audit_anchor_dir=str(blocker)), now=lambda: 9e9)
+    assert out["failed"] >= 1 and out["anchored"] == 0
+    assert val("aurora_audit_anchor_last_success_timestamp_seconds") == before
 
 
 def test_anchor_job_without_configuration_fails_loudly(env, monkeypatch):

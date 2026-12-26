@@ -1,16 +1,25 @@
-"""Optional OpenAI-backed repair provider for staged Software Factory workspaces.
+"""Gateway-based repair provider builder for staged Software Factory workspaces (NOT an active capability in Phase 2).
+
+Phase 2 status: no caller activates this. Repair needs permissions, an execution context and a verification story that are
+not yet defined, so ``create_openai_repair_provider()`` called without an explicit gateway returns ``None`` (as it did under
+the Phase 1 containment) and the purpose ``software_repair`` is only usable when the tenant's AI policy explicitly lists it.
 
 Model output is untrusted data: this module only parses a bounded JSON patch.
 The caller must apply it with software_repair_adapter and rerun tests in isolation.
-No generated code is executed here and no original workspace is modified.
+No generated code is executed here and no original workspace is modified. The model is reached ONLY through the
+AI Gateway that the caller passes in; this module never imports a provider SDK and never reads a provider key.
 """
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Mapping
 
-from app.config import settings
+from aurora.ai_gateway.contracts import AIRequest, GatewayDenied, Message, Principal
+from aurora.retrieval import Classification
+
+log = logging.getLogger(__name__)
 
 MAX_CONTEXT_FILES = 30
 MAX_CONTEXT_FILE_BYTES = 16_000
@@ -51,16 +60,26 @@ def _workspace_context(workspace: Path) -> list[dict[str, str]]:
     return items
 
 
-def create_openai_repair_provider(*, model: str | None = None):
-    """Return a callback compatible with ``run_bounded_repair_cycle``.
+REPAIR_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["changes"], "properties": {
+    "changes": {"type": "array", "maxItems": MAX_PATCH_FILES, "items": {
+        "type": "object", "additionalProperties": False, "required": ["path", "content"],
+        "properties": {"path": {"type": "string", "maxLength": 300},
+                       "content": {"type": "string", "maxLength": MAX_PATCH_FILE_CHARS}}}}}}
 
-    Requires OPENAI_API_KEY and OPENAI_MODEL (or an explicit model). The callback
-    returns ``{"changes": [{"path": ..., "content": ...}]}`` or ``None`` when
-    there is no safe, usable response. Provider errors are deliberately not exposed.
+
+def create_openai_repair_provider(*, gateway=None, tenant_id: int | str | None = None):
+    """Return a callback compatible with ``run_bounded_repair_cycle``, or ``None``.
+
+    ``None`` unless the caller passes an explicit AI Gateway AND a tenant: repair is not an active capability in
+    Phase 2 and nothing activates it by default (an API key or configuration alone never does). The returned callback
+    sends the request with purpose ``software_repair``; the gateway denies it unless that tenant's AI policy explicitly
+    allows the purpose. The callback returns ``{"changes": [{"path": ..., "content": ...}]}`` or ``None`` when there is
+    no safe, usable response. Provider errors are deliberately not exposed.
     """
-    selected_model = (model or settings.openai_model or "").strip()
-    if not settings.openai_api_key or not selected_model:
-        raise RuntimeError("AI repair provider is not configured")
+    if gateway is None or tenant_id is None:
+        log.info("repair provider not created: no explicit AI gateway/tenant (not active in Phase 2)")
+        return None
+    tenant = str(tenant_id)
 
     def repair_provider(report: Mapping[str, Any], attempt: int, workspace: Path) -> dict[str, Any] | None:
         context = _workspace_context(Path(workspace).resolve(strict=True))
@@ -87,24 +106,14 @@ def create_openai_repair_provider(*, model: str | None = None):
             ],
         }
         try:
-            from openai import OpenAI
-            client = OpenAI(
-                api_key=settings.openai_api_key,
-                timeout=max(5, min(int(settings.openai_timeout_seconds), 45)),
-                max_retries=0,
-            )
-            response = client.chat.completions.create(
-                model=selected_model,
-                temperature=0,
-                response_format={"type": "json_object"},
-                max_completion_tokens=6000,
-                messages=[
-                    {"role": "system", "content": "Propose minimal source patches. Output JSON only; do not execute code."},
-                    {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
-                ],
-            )
-            content = response.choices[0].message.content or "{}"
-            data = json.loads(content)
+            result = gateway.infer(AIRequest(
+                principal=Principal("service", "software-repair", tenant), tenant_id=tenant, purpose="software_repair",
+                declared_classification=Classification.INTERNAL,
+                messages=(Message("system", "Propose minimal source patches. Output JSON only; do not execute code.", True),
+                          Message("user", json.dumps(prompt, ensure_ascii=False), False)),
+                output_schema=REPAIR_SCHEMA, output_schema_name="aurora_repair", max_output_tokens=6000,
+                temperature=0.0, timeout_seconds=45.0, required_capabilities=frozenset({"text", "structured_output"})))
+            data = result.structured
             changes = data.get("changes") if isinstance(data, dict) else None
             if not isinstance(changes, list) or not changes or len(changes) > MAX_PATCH_FILES:
                 return None
@@ -124,6 +133,8 @@ def create_openai_repair_provider(*, model: str | None = None):
                 seen.add(path)
                 validated.append({"path": path, "content": text})
             return {"changes": validated}
+        except GatewayDenied:
+            return None
         except Exception:
             return None
 

@@ -201,7 +201,8 @@ def test_authorized_flow_unchanged_shapes_and_status_codes(sw):
     assert r.status_code == 200 and r.json()["count"] == 2
     assert client.post(f"{base}/tasks/start-bulk", json={"task_ids": [999999]}, headers=h["manager_a"]).json()["detail"]["task_ids"] == [999999]
     r = client.post(f"{base}/tasks/execute-bulk", json={"task_ids": [t3]}, headers=h["operator_a"])
-    assert r.status_code == 503 and r.json() == {"detail": "يلزم ضبط OPENAI_API_KEY و OPENAI_MODEL لتوليد مخرجات المهام."}
+    # Phase 1 containment (by design): external model execution is disabled whatever the settings are -> problem 503
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "external_ai_disabled", r.text
     # dashboard / briefing / workflow (every role)
     for who in ("owner_a", "viewer_a"):
         r = client.get(f"{base}/dashboard", headers=h[who])
@@ -385,16 +386,17 @@ def test_pg_tasks_routes_as_nosuperuser_role_and_db_enforced_isolation(sw_role):
     assert client.post(f"{ba}/tasks", json={"title": "nope nope"}, headers=h["viewer_a"]).status_code == 403
     assert client.get(f"{ba}/tasks", headers=h["owner_b"]).status_code == 404
     assert client.get(f"{bb}/tasks/{ta}/comments", headers=h["owner_b"]).status_code == 404
-    # deleting a task cascades to its comments (FK action bypasses RLS by design)
+    # Phase 1 (by design): tasks own an immutable journey, so DELETE is refused (409 task_has_history); the task and its
+    # comments stay (previously the delete cascaded to the comments)
     doomed = mk_task(client, b, h["owner_b"], "Doomed task")["id"]
     assert client.post(f"{bb}/tasks/{doomed}/comments", json={"body": "to be cascaded"}, headers=h["owner_b"]).status_code == 200
     owner = OwnerSession()
     assert owner.execute(text("SELECT count(*) FROM task_comments WHERE task_id = :t"), {"t": doomed}).scalar() == 1
     owner.close()
     r = client.delete(f"{bb}/tasks/{doomed}", headers=h["owner_b"])
-    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "task_has_history", r.text
     owner = OwnerSession()
-    assert owner.execute(text("SELECT count(*) FROM task_comments WHERE task_id = :t"), {"t": doomed}).scalar() == 0
+    assert owner.execute(text("SELECT count(*) FROM task_comments WHERE task_id = :t"), {"t": doomed}).scalar() == 1
     owner.close()
     # the request sessions really set the org context for the tenant they serve
     assert {str(a), str(b)} <= set(set_config_calls)

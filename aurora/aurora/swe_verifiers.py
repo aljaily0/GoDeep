@@ -13,14 +13,14 @@ import fnmatch
 import os
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from .execution import DockerSandboxRunner, SandboxResult
 from .swe_contract import EvidenceItem, PatchProposal, WorkOrder, PatchScope, sha256_text
 from .swe_localize import is_test_path
-from .swe_patch import PatchError, diff_paths, parse_unified_diff
+from .swe_patch import PatchError, parse_unified_diff
 from .swe_scan import DEFAULT_RUFF_SELECT, redact_output, scan_added_lines, sbom_delta
 from .trust import VerificationRequest, VerifierKind, VerifierLineage, VerifierResult, Verdict
 

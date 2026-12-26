@@ -1,0 +1,62 @@
+/* Application shell, layered over the shell rules of styles/aurora.css. Logical properties only.
+   Breakpoints mirror layouts/shell-logic.ts. `.au-shell` / `.aurora button.x` outrank the globals.css and legacy skins. */
+
+.au-shell { --au-bar-h: 56px; --au-context-h: 40px; --au-header-h: 97px; }
+
+/* ---------- command bar: tool row + context row ---------- */
+.au-shell .au-header { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 0; height: var(--au-header-h); margin: 0; padding: 0; }
+.au-bar, .au-context { display: flex; align-items: center; gap: var(--au-space-3); min-width: 0; padding-inline: var(--au-space-4); }
+.au-bar { height: var(--au-bar-h); flex: none; }
+.au-context { height: var(--au-context-h); flex: none; justify-content: space-between; border-top: 1px solid var(--au-border); }
+.au-context .au-crumbs { min-width: 0; flex: 1; }
+.au-context .au-crumbs ol { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+.au-context .au-ctx { flex: none; flex-wrap: nowrap; min-width: 0; }
+.au-context .au-select, .aurora .au-context select.au-select { height: 30px; padding-block: 0; max-width: 240px; width: auto; }
+.au-context .au-ctx .au-badge { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.au-shell .au-searchbtn { min-width: min(260px, 22vw); }
+
+.aurora button.au-account { display: inline-flex; align-items: center; gap: 8px; min-width: 38px; min-height: 38px; padding: 3px 4px; border: 1px solid transparent; border-radius: var(--au-radius-md); background: transparent; color: var(--au-text-primary); font: inherit; cursor: pointer; justify-content: center; }
+.aurora button.au-account:hover:not(:disabled) { background: var(--au-surface-3); color: var(--au-text-primary); }
+.au-account-text { display: none; flex-direction: column; align-items: flex-start; line-height: 1.25; max-width: 160px; }
+.au-account-text > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au-account-text strong { font-size: var(--au-fs-sm); }
+.au-account-text small { font-size: var(--au-fs-xs); color: var(--au-text-secondary); }
+@media (min-width: 1200px) { .au-account-text { display: flex; } }
+.au-prefs { display: flex; flex-direction: column; align-items: flex-start; gap: var(--au-space-2); padding: 8px 10px; }
+.au-menu-pop .au-field.au-only-mobile-block { display: none; padding: 8px 10px; }
+
+/* ---------- sidebar ---------- */
+.au-shell .au-nav-link[aria-current=page] { font-weight: var(--au-fw-bold); }
+.au-shell .au-nav-link { position: relative; }
+.au-nav-link[data-unavailable] > svg { color: var(--au-text-muted); }
+.au-nav-railhead { height: 1px; margin: var(--au-space-2) var(--au-space-2); background: var(--au-border-strong); }
+.au-sidebar-head + .au-nav-group > .au-nav-railhead { display: none; }
+.au-shell[data-collapsed=true] .au-nav-link[aria-current=page] { box-shadow: inset 0 0 0 2px var(--au-accent); }
+.au-shell[data-collapsed=true] .au-nav-link { min-height: 44px; }
+.au-shell[data-collapsed=true] .au-nav-link[data-unavailable]::after { content: ""; position: absolute; inset-block-start: 8px; inset-inline-end: 8px; width: 7px; height: 7px; border-radius: 50%; border: 2px solid var(--au-warning); }
+
+@media (max-width: 1024px) {
+  .au-bar, .au-context { padding-inline: var(--au-space-3); }
+  .au-shell .au-searchbtn { min-width: 0; }
+}
+
+/* ---------- mobile: drawer, compact bar, 44px targets ---------- */
+@media (max-width: 720px) {
+  .au-bar { gap: var(--au-space-1); padding-inline: var(--au-space-2); }
+  .au-context { padding-inline: var(--au-space-3); }
+  .au-context .au-crumbs li:not(:last-child) { display: none; }
+  .au-context .au-crumbs li:last-child { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .au-context .au-ctx { display: none; }
+  .au-menu-pop .au-field.au-only-mobile-block { display: flex; }
+  .au-shell .au-sidebar { height: 100dvh; overscroll-behavior: contain; }
+  .au-shell .au-icon-btn, .aurora button.au-account { width: 44px; height: 44px; }
+  .au-shell .au-searchbtn { width: 44px; height: 44px; flex: none; }
+  .au-shell .au-brand { min-height: 44px; min-width: 44px; justify-content: center; }
+  .au-shell .au-nav-link, .au-shell .au-nav-grouphead, .au-shell .au-menu-item { min-height: 44px; }
+  .au-shell .au-segment { min-block-size: 44px; min-inline-size: 44px; }
+  .au-shell .au-menu-pop .au-select { height: 44px; max-width: 100%; width: 100%; }
+  /* popovers span the screen instead of hanging off their trigger (the header is the containing block) */
+  .au-shell .au-header .au-menu { position: static; }
+  .au-shell .au-header .au-menu-pop { position: absolute; top: var(--au-bar-h); inset-inline: 8px; min-width: 0; max-width: none; max-height: calc(100dvh - var(--au-bar-h) - 16px); overflow-y: auto; }
+  .au-shell .au-header .au-menu-pop .au-notif-list { max-height: none; }
+}

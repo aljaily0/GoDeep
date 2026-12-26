@@ -28,9 +28,16 @@ scrape_configs:
     static_configs:
       - targets: ["distributed-worker:9201"]
 
+  # Event consumer (Phase 7 WP1): consumer results, processing latency, pending / lag / poison-stream gauges (AURORA_EVENT_CONSUMER_METRICS_PORT).
+  # A static target scrapes one replica; for a scaled event-consumer use dns_sd_configs (type A, port 9202).
+  - job_name: aurora-event-consumer
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["event-consumer:9202"]
+
   # --- Data-plane jobs (targets live in docker-compose.ha.yml on the aurora-ha network; Prometheus joins it) ---
   # Patroni's own REST API exposes /metrics (patroni_primary, patroni_replica, patroni_xlog_*, patroni_postgres_*).
-  # The REST API is TLS only (docs/operations/HA_TLS.md): HTTPS, verified against the HA CA mounted at /etc/prometheus/tls/ca.crt.
+  # The REST API is TLS only (docs/04-operations/high-availability/HA_TLS.md): HTTPS, verified against the HA CA mounted at /etc/prometheus/tls/ca.crt.
   - job_name: patroni
     metrics_path: /metrics
     scheme: https

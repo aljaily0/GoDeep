@@ -19,8 +19,8 @@ groups:
         labels: {severity: critical, route_group: v1_enterprise, slo: availability, notify: page}
         annotations:
           summary: "v1_enterprise: availability error budget burning at >=14.4x (1h/5m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_enterprise_6h
         expr: |
           aurora:http_error_ratio:rate6h{route_group="v1_enterprise"} > 0.03
@@ -30,8 +30,8 @@ groups:
         labels: {severity: critical, route_group: v1_enterprise, slo: availability, notify: page}
         annotations:
           summary: "v1_enterprise: availability error budget burning at >=6x (6h/30m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_enterprise_1d
         expr: |
           aurora:http_error_ratio:rate1d{route_group="v1_enterprise"} > 0.015
@@ -41,8 +41,8 @@ groups:
         labels: {severity: warning, route_group: v1_enterprise, slo: availability, notify: ticket}
         annotations:
           summary: "v1_enterprise: availability error budget burning at >=3x (1d/2h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_enterprise_3d
         expr: |
           aurora:http_error_ratio:rate3d{route_group="v1_enterprise"} > 0.005
@@ -52,8 +52,8 @@ groups:
         labels: {severity: warning, route_group: v1_enterprise, slo: availability, notify: ticket}
         annotations:
           summary: "v1_enterprise: availability error budget burning at >=1x (3d/6h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_tasks_1h
         expr: |
           aurora:http_error_ratio:rate1h{route_group="v1_tasks"} > 0.072
@@ -63,8 +63,8 @@ groups:
         labels: {severity: critical, route_group: v1_tasks, slo: availability, notify: page}
         annotations:
           summary: "v1_tasks: availability error budget burning at >=14.4x (1h/5m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_tasks_6h
         expr: |
           aurora:http_error_ratio:rate6h{route_group="v1_tasks"} > 0.03
@@ -74,8 +74,8 @@ groups:
         labels: {severity: critical, route_group: v1_tasks, slo: availability, notify: page}
         annotations:
           summary: "v1_tasks: availability error budget burning at >=6x (6h/30m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_tasks_1d
         expr: |
           aurora:http_error_ratio:rate1d{route_group="v1_tasks"} > 0.015
@@ -85,8 +85,8 @@ groups:
         labels: {severity: warning, route_group: v1_tasks, slo: availability, notify: ticket}
         annotations:
           summary: "v1_tasks: availability error budget burning at >=3x (1d/2h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_tasks_3d
         expr: |
           aurora:http_error_ratio:rate3d{route_group="v1_tasks"} > 0.005
@@ -96,8 +96,8 @@ groups:
         labels: {severity: warning, route_group: v1_tasks, slo: availability, notify: ticket}
         annotations:
           summary: "v1_tasks: availability error budget burning at >=1x (3d/6h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_agent_executions_1h
         expr: |
           aurora:http_error_ratio:rate1h{route_group="v1_agent_executions"} > 0.072
@@ -107,8 +107,8 @@ groups:
         labels: {severity: critical, route_group: v1_agent_executions, slo: availability, notify: page}
         annotations:
           summary: "v1_agent_executions: availability error budget burning at >=14.4x (1h/5m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_agent_executions_6h
         expr: |
           aurora:http_error_ratio:rate6h{route_group="v1_agent_executions"} > 0.03
@@ -118,8 +118,8 @@ groups:
         labels: {severity: critical, route_group: v1_agent_executions, slo: availability, notify: page}
         annotations:
           summary: "v1_agent_executions: availability error budget burning at >=6x (6h/30m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_agent_executions_1d
         expr: |
           aurora:http_error_ratio:rate1d{route_group="v1_agent_executions"} > 0.015
@@ -129,8 +129,8 @@ groups:
         labels: {severity: warning, route_group: v1_agent_executions, slo: availability, notify: ticket}
         annotations:
           summary: "v1_agent_executions: availability error budget burning at >=3x (1d/2h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_v1_agent_executions_3d
         expr: |
           aurora:http_error_ratio:rate3d{route_group="v1_agent_executions"} > 0.005
@@ -140,8 +140,8 @@ groups:
         labels: {severity: warning, route_group: v1_agent_executions, slo: availability, notify: ticket}
         annotations:
           summary: "v1_agent_executions: availability error budget burning at >=1x (3d/6h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_legacy_api_1h
         expr: |
           aurora:http_error_ratio:rate1h{route_group="legacy_api"} > 0.072
@@ -151,8 +151,8 @@ groups:
         labels: {severity: critical, route_group: legacy_api, slo: availability, notify: page}
         annotations:
           summary: "legacy_api: availability error budget burning at >=14.4x (1h/5m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1h exceeds 0.072 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_legacy_api_6h
         expr: |
           aurora:http_error_ratio:rate6h{route_group="legacy_api"} > 0.03
@@ -162,8 +162,8 @@ groups:
         labels: {severity: critical, route_group: legacy_api, slo: availability, notify: page}
         annotations:
           summary: "legacy_api: availability error budget burning at >=6x (6h/30m windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 6h exceeds 0.03 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_legacy_api_1d
         expr: |
           aurora:http_error_ratio:rate1d{route_group="legacy_api"} > 0.015
@@ -173,8 +173,8 @@ groups:
         labels: {severity: warning, route_group: legacy_api, slo: availability, notify: ticket}
         annotations:
           summary: "legacy_api: availability error budget burning at >=3x (1d/2h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 1d exceeds 0.015 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiAvailabilityBurn_legacy_api_3d
         expr: |
           aurora:http_error_ratio:rate3d{route_group="legacy_api"} > 0.005
@@ -184,8 +184,8 @@ groups:
         labels: {severity: warning, route_group: legacy_api, slo: availability, notify: ticket}
         annotations:
           summary: "legacy_api: availability error budget burning at >=1x (3d/6h windows)"
-          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "5xx ratio {{ $value | humanizePercentage }} over 3d exceeds 0.005 (SLO 99.5%). Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
   - name: aurora_slo_latency
     rules:
       - alert: AuroraApiLatencyBurn_v1_enterprise_6h
@@ -197,8 +197,8 @@ groups:
         labels: {severity: warning, route_group: v1_enterprise, slo: latency, notify: page}
         annotations:
           summary: "v1_enterprise: more than 0.30 of requests slower than 0.5s over 6h (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 0.5s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 0.5s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_v1_enterprise_3d
         expr: |
           aurora:http_slow_ratio:rate3d{route_group="v1_enterprise"} > 0.05
@@ -208,8 +208,8 @@ groups:
         labels: {severity: warning, route_group: v1_enterprise, slo: latency, notify: ticket}
         annotations:
           summary: "v1_enterprise: more than 0.05 of requests slower than 0.5s over 3d (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 0.5s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 0.5s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_v1_tasks_6h
         expr: |
           aurora:http_slow_ratio:rate6h{route_group="v1_tasks"} > 0.30
@@ -219,8 +219,8 @@ groups:
         labels: {severity: warning, route_group: v1_tasks, slo: latency, notify: page}
         annotations:
           summary: "v1_tasks: more than 0.30 of requests slower than 0.5s over 6h (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 0.5s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 0.5s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_v1_tasks_3d
         expr: |
           aurora:http_slow_ratio:rate3d{route_group="v1_tasks"} > 0.05
@@ -230,8 +230,8 @@ groups:
         labels: {severity: warning, route_group: v1_tasks, slo: latency, notify: ticket}
         annotations:
           summary: "v1_tasks: more than 0.05 of requests slower than 0.5s over 3d (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 0.5s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 0.5s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_v1_agent_executions_6h
         expr: |
           aurora:http_slow_ratio:rate6h{route_group="v1_agent_executions"} > 0.30
@@ -241,8 +241,8 @@ groups:
         labels: {severity: warning, route_group: v1_agent_executions, slo: latency, notify: page}
         annotations:
           summary: "v1_agent_executions: more than 0.30 of requests slower than 5.0s over 6h (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 5.0s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 5.0s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_v1_agent_executions_3d
         expr: |
           aurora:http_slow_ratio:rate3d{route_group="v1_agent_executions"} > 0.05
@@ -252,8 +252,8 @@ groups:
         labels: {severity: warning, route_group: v1_agent_executions, slo: latency, notify: ticket}
         annotations:
           summary: "v1_agent_executions: more than 0.05 of requests slower than 5.0s over 3d (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 5.0s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 5.0s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_legacy_api_6h
         expr: |
           aurora:http_slow_ratio:rate6h{route_group="legacy_api"} > 0.30
@@ -263,8 +263,8 @@ groups:
         labels: {severity: warning, route_group: legacy_api, slo: latency, notify: page}
         annotations:
           summary: "legacy_api: more than 0.30 of requests slower than 1.0s over 6h (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 1.0s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 6h. Threshold 1.0s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraApiLatencyBurn_legacy_api_3d
         expr: |
           aurora:http_slow_ratio:rate3d{route_group="legacy_api"} > 0.05
@@ -274,5 +274,5 @@ groups:
         labels: {severity: warning, route_group: legacy_api, slo: latency, notify: ticket}
         annotations:
           summary: "legacy_api: more than 0.05 of requests slower than 1.0s over 3d (latency SLO 95%)"
-          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 1.0s is an initial proposal. Runbook: docs/operations/runbook-api-outage.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Slow-request ratio {{ $value | humanizePercentage }} over 3d. Threshold 1.0s is an initial proposal. Runbook: docs/04-operations/runbooks/runbook-api-outage.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md

@@ -69,6 +69,21 @@ def _redis_tls_kwargs() -> dict[str, Any]:
     return kwargs
 
 
+DEFAULT_REDIS_MAX_CONNECTIONS = 50
+
+
+def _redis_max_connections() -> int:
+    """Client-side connection-pool cap (REDIS_MAX_CONNECTIONS, default 50). redis-py's default pool is unbounded, so a connection
+    leak in one process would exhaust the server's `maxclients` for every other service; with a cap the leaking process fails
+    immediately with a clear client-side ConnectionError("Too many connections"). Invalid values fail closed."""
+    raw = os.getenv("REDIS_MAX_CONNECTIONS", "").strip()
+    if not raw:
+        return DEFAULT_REDIS_MAX_CONNECTIONS
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError("REDIS_MAX_CONNECTIONS must be a positive integer")
+    return int(raw)
+
+
 def redis_client():
     """Create a Redis client using either a URL or Redis Sentinel discovery.
 
@@ -84,6 +99,7 @@ def redis_client():
         "socket_connect_timeout": 3,
         "socket_timeout": 5,
         "health_check_interval": 30,
+        "max_connections": _redis_max_connections(),
     }
     if sentinel_nodes:
         nodes = []

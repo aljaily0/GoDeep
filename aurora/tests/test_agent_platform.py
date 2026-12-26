@@ -10,8 +10,8 @@ from aurora.agent_contract import (
     LEGAL_TRANSITIONS,
 )
 from aurora.execution_guard import (
-    BudgetExceeded, DepthExceeded, ExecutionGuard, ListEventSink, SelfApprovalError,
-    ToolNotAllowed, approve_result,
+    DepthExceeded, ExecutionGuard, ListEventSink, SelfApprovalError,
+    approve_result,
 )
 from aurora.platform_registry import (
     AutonomyGrantError, ManifestRegistry, NotExecutableError, SeparationOfDutiesError,

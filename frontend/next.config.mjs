@@ -6,6 +6,8 @@
  */
 const backend = (process.env.BACKEND_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const nextConfig = {
+  // Container build only (frontend/Dockerfile sets NEXT_OUTPUT_STANDALONE=1); `next dev` / `next start` are unchanged.
+  ...(process.env.NEXT_OUTPUT_STANDALONE === "1" ? { output: "standalone" } : {}),
   async rewrites() {
     return [{ source: "/backend-proxy/:path*", destination: `${backend}/:path*` }];
   },

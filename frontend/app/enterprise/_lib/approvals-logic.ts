@@ -1,5 +1,7 @@
 /** Pure derivations for the Approvals decision queue. Inputs are real API payloads; nothing is invented. */
 import type { Approval } from "./types";
+import type { JourneyStep } from "../_journey/model";
+import { ageParts } from "./time";
 
 /**
  * Lifecycle state as far as the data carries it:
@@ -76,4 +78,82 @@ export function lifecycle(a: Approval, now: Date = new Date()): FlowStep[] {
   if (a.status === "granted") steps.push({ key: "consumed", at: a.consumed_at, by: a.consumed_by, tone: a.consumed_at ? "done" : "wait" });
   if (a.expires_at && (s === "pending" || s === "expired")) steps.push({ key: "expiry", at: a.expires_at, by: null, tone: s === "expired" ? "bad" : "wait" });
   return steps;
+}
+
+// ------------------------------------------------------------------------------------------------------ authority mirrors
+/** backend ENGINEERING_OPERATION_PREFIX: requested and decided only by the engineering endpoints. */
+export const ENGINEERING_PREFIX = "engineering.";
+/** backend RESERVED_OPERATION_PREFIXES: cannot be consumed through /consume. */
+export const CONSUME_RESERVED_PREFIXES = ["agent.result.", ENGINEERING_PREFIX];
+
+export const isSelfRequest = (a: Approval, meId: number | null) => meId !== null && a.requested_by === meId;
+export const requestReserved = (operation: string) => operation.trim().startsWith(ENGINEERING_PREFIX);
+/** The backend treats a missing expires_at as expired. */
+export const expiryPassed = (a: Approval, now: Date) => !a.expires_at || new Date(a.expires_at).getTime() <= now.getTime();
+
+export type DecisionGate = "own" | "noRight" | "reserved" | "expired";
+/** decisionBlock plus the other refusals the grant/reject endpoints are known to make. */
+export function decisionGate(a: Approval, meId: number | null, canApprove: boolean, now: Date = new Date()): DecisionGate | null {
+  const block = decisionBlock(a, meId, canApprove);
+  if (block) return block;
+  if (a.operation.startsWith(ENGINEERING_PREFIX)) return "reserved";
+  return expiryPassed(a, now) ? "expired" : null;
+}
+
+export type ConsumeGate = "notUsable" | "reserved" | "noRight" | "expired";
+export function consumeGate(a: Approval, canUpdate: boolean, now: Date = new Date()): ConsumeGate | null {
+  if (a.status !== "granted" || a.consumed_at) return "notUsable";
+  if (CONSUME_RESERVED_PREFIXES.some((p) => a.operation.startsWith(p))) return "reserved";
+  if (expiryPassed(a, now)) return "expired";
+  return canUpdate ? null : "noRight";
+}
+
+// ------------------------------------------------------------------------------------------------------ queue filter and counts
+/** The server filters on the stored status only; derived states (expired, consumed) are narrowed on the client. */
+export function serverStatusFor(state: string): "" | "pending" | "granted" | "rejected" {
+  if (state === "pending" || state === "expired") return "pending";
+  if (state === "granted" || state === "consumed") return "granted";
+  return state === "rejected" ? "rejected" : "";
+}
+
+export interface ApprovalSummary { counts: Record<string, number>; total: number }
+/**
+ * Count on a filter segment. It is shown only when it is exact: from /approvals/summary where the segment is a stored
+ * status, or from the loaded rows when every row of the matching server query is loaded.
+ */
+export function segmentCount(state: string, fetched: string, complete: boolean, loaded: Record<ApprovalState, number>, summary: ApprovalSummary | null): number | undefined {
+  if (summary && state === "") return summary.total;
+  if (summary && state === "rejected") return summary.counts.rejected ?? 0;
+  const covers = fetched === "" || fetched === serverStatusFor(state);
+  if (!complete || !covers) return undefined;
+  return state === "" ? Object.values(loaded).reduce((n, v) => n + v, 0) : loaded[state as ApprovalState];
+}
+
+// ------------------------------------------------------------------------------------------------------ presentation
+export function approvalTone(s: ApprovalState): "warning" | "success" | "error" | "neutral" | "info" {
+  return s === "pending" ? "warning" : s === "granted" ? "success" : s === "consumed" ? "info" : s === "rejected" ? "error" : "neutral";
+}
+
+/** Time left until the deadline (null when the record has none or it cannot be read). */
+export function timeLeft(a: Approval, now: Date): { passed: boolean; unit: "d" | "h" | "m" | "now"; n: number } | null {
+  if (!a.expires_at) return null;
+  const end = new Date(a.expires_at);
+  if (isNaN(end.getTime())) return null;
+  const passed = end.getTime() <= now.getTime();
+  const parts = passed ? ageParts(a.expires_at, now) : ageParts(now.toISOString(), end);
+  return parts ? { passed, ...parts } : null;
+}
+
+/** request -> decision -> use, from the record's own fields. */
+export function approvalSteps(a: Approval, now: Date = new Date()): JourneyStep[] {
+  const s = approvalState(a, now);
+  const decided = a.status === "granted" || a.status === "rejected";
+  return [
+    { id: "requested", labelKey: "ap_step_requested", state: "done", at: a.created_at },
+    { id: "decision", at: decided ? a.decided_at : null,
+      labelKey: a.status === "granted" ? "ap_step_granted" : a.status === "rejected" ? "ap_step_rejected" : s === "expired" ? "ap_step_expiredNoDecision" : "ap_step_waiting",
+      state: a.status === "granted" ? "done" : a.status === "rejected" || s === "expired" ? "failed" : s === "pending" ? "blocked" : "upcoming" },
+    { id: "consumed", at: a.consumed_at, labelKey: a.consumed_at ? "ap_step_consumed" : "ap_step_notUsed",
+      state: a.consumed_at ? "done" : a.status === "granted" ? "current" : "upcoming" },
+  ];
 }

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from aurora.agent import Agent, AgentContext
+from aurora.agent import Agent
 from aurora.agent_contract import (
     AgentExecutionContext, AgentManifest, AgentRequest, EventType, ExecutionLimits,
 )
@@ -17,7 +17,7 @@ from aurora.platform_registry import ManifestRegistry, NotExecutableError
 from aurora.registry import AgentRegistry
 from aurora.task_manager import InMemoryTaskManager
 from aurora.taint import (
-    Allowance, Provenance, TaintPolicy, Tainted, derive, untrusted, user,
+    Allowance, Provenance, TaintPolicy, derive, untrusted, user,
 )
 from aurora.tool_gateway import (
     InjectionBlocked, KillSwitchActive, ToolBlocked, ToolDefinition, ToolDefinitionChanged,

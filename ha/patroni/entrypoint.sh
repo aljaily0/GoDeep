@@ -13,7 +13,7 @@ set -eu
 tls_src=/etc/aurora-tls
 tls_dst=/tmp/tls
 for f in tls.crt tls.key ca.crt; do
-  [ -s "$tls_src/$f" ] || { echo "missing TLS file $tls_src/$f (run ha/tls/gen-dev-certs.sh or mount your PKI certificates; see docs/operations/HA_TLS.md)" >&2; exit 1; }
+  [ -s "$tls_src/$f" ] || { echo "missing TLS file $tls_src/$f (run ha/tls/gen-dev-certs.sh or mount your PKI certificates; see docs/04-operations/high-availability/HA_TLS.md)" >&2; exit 1; }
 done
 umask 077
 mkdir -p "$tls_dst"

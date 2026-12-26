@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
@@ -13,6 +14,53 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = ""
     openai_timeout_seconds: int = 25
+    # AI Gateway (Phase 2, docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md). Providers are registered ONLY when listed here AND their
+    # models are configured; an API key alone (OPENAI_API_KEY) never enables anything. OPENAI_MODEL is legacy/ignored.
+    aurora_ai_providers: str = ""               # comma separated provider ids; "openai" is the only adapter today
+    aurora_openai_models: str = ""              # JSON list of model descriptors (see docs/01-architecture/ai-architecture/AI_GATEWAY_INTEGRATION.md)
+    aurora_openai_base_url: str = ""            # optional OpenAI-compatible endpoint (https, or loopback http)
+    aurora_openai_organization: str = ""
+    # AI Governance (docs/01-architecture/ai-architecture/AI_GOVERNANCE_API.md): hosted adapters (official endpoints only),
+    # the local loopback model, the platform egress master switch (default OFF) and the local inference timeout.
+    aurora_gemini_models: str = ""
+    aurora_groq_models: str = ""
+    aurora_openrouter_models: str = ""
+    aurora_local_ai_models: str = ""
+    aurora_local_ai_base_url: str = ""          # loopback OpenAI-compatible endpoint, e.g. http://127.0.0.1:11434/v1
+    aurora_ai_external_egress_enabled: bool = False
+    aurora_ai_local_timeout_seconds: int = 300  # 30..300 (the gateway rejects timeouts above 300 s)
+    # Heavy local code generation only (purpose engineering_codegen): 30..600. Conservative default = the general local
+    # timeout; raise it only with measured evidence for the model/hardware (see AI_GOVERNANCE_API.md, timeouts).
+    aurora_ai_codegen_timeout_seconds: int = 300
+    # Platform Operators: comma separated user ids allowed to change GLOBAL provider state. Empty = nobody (fail closed).
+    aurora_platform_operator_user_ids: str = ""
+    # Outbox relay: the events stream is trimmed to ~this many entries on every publish (approximate MAXLEN, never exact: cheap).
+    # Bounds Redis memory; a consumer group must keep up within this window. 1_000..100_000_000, validated at startup.
+    outbox_stream_maxlen: int = Field(default=1_000_000, ge=1_000, le=100_000_000)
+    # Other provider keys: development convenience only (aurora_ai_env_secrets=true); production reads Vault.
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    openrouter_api_key: str = ""
+    # Provider secrets: Vault KV v2 when vault_url is set (token from VAULT_TOKEN / vault_token). The environment
+    # secret store (OPENAI_API_KEY) is a development convenience only: it needs aurora_ai_env_secrets=true and is
+    # REJECTED by validate_production_settings.
+    aurora_vault_url: str = ""
+    aurora_vault_token: str = ""
+    aurora_vault_mount: str = "secret"
+    aurora_vault_namespace: str = ""
+    aurora_ai_env_secrets: bool = False
+    # Engineering Intelligence (Phase 3, docs/01-architecture/ai-architecture/ENGINEERING_INTELLIGENCE.md). Repository roots are ONLY registered by the
+    # operator here: JSON {"<root_key>": {"path": "<absolute dir>", "organizations": [<organization ids>]}}. A tenant can
+    # use a root only when its id is listed; a user-supplied path is never trusted. Read-only access.
+    aurora_repo_roots: str = "{}"
+    aurora_engineering_agent: str = "0"         # "1" registers + activates the engineering agent manifest; "0" = refuse
+    aurora_engineering_approval_ttl_seconds: int = 86400   # 300..604800
+    # Governed engineering EXECUTION (Phase 4+5, docs/01-architecture/ai-architecture/ENGINEERING_EXECUTION.md). Disabled by default:
+    # Docker is not a complete isolation boundary, so production activation needs an explicit operator decision.
+    aurora_engineering_executor: str = "0"      # "1" enables the code generation + sandbox executor
+    aurora_engineering_workspace_root: str = ""  # existing directory for isolated checkouts; never inside a repository root
+    aurora_engineering_docker: str = "docker"   # docker CLI used for the sandbox
+    aurora_workflow_history_key: str = ""       # HMAC key of the durable workflow history chain (required in production)
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
@@ -47,7 +95,7 @@ class Settings(BaseSettings):
     # V6-13: when true every keyed key id in a chain must have a signed rotation boundary row. None = strict envs.
     audit_require_key_boundaries: bool | None = None
     rls_recheck_interval_seconds: int = 0
-    # Generic OpenID Connect single sign-on (see backend/OIDC_SSO.md). Disabled unless issuer + client id + redirect URI are set.
+    # Generic OpenID Connect single sign-on (see docs/01-architecture/platform-architecture/OIDC_SSO.md). Disabled unless issuer + client id + redirect URI are set.
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""                # confidential client; empty = public client (PKCE S256 is always used)
@@ -114,6 +162,108 @@ def audit_anchor_problems(config: Settings = settings) -> list[str]:
     return out
 
 
+def ai_gateway_config_problems(config: Settings = settings) -> list[str]:
+    """AI gateway configuration check (all environments). Messages never contain keys or tokens."""
+    out: list[str] = []
+    ids = [p.strip().lower() for p in config.aurora_ai_providers.split(",") if p.strip()]
+    known = {"openai", "gemini", "groq", "openrouter", "local"}
+    for pid in ids:
+        if pid not in known:
+            out.append(f"AURORA_AI_PROVIDERS: unknown provider {pid!r}")
+    from app.ai_gateway_service import parse_model_descriptors, ModelConfigError
+    model_vars = {"openai": ("AURORA_OPENAI_MODELS", config.aurora_openai_models),
+                  "gemini": ("AURORA_GEMINI_MODELS", config.aurora_gemini_models),
+                  "groq": ("AURORA_GROQ_MODELS", config.aurora_groq_models),
+                  "openrouter": ("AURORA_OPENROUTER_MODELS", config.aurora_openrouter_models),
+                  "local": ("AURORA_LOCAL_AI_MODELS", config.aurora_local_ai_models)}
+    for pid, (var, raw) in model_vars.items():
+        if pid not in ids:
+            continue
+        if not raw.strip():
+            out.append(f"{var} is required when the {pid} provider is enabled")
+            continue
+        try:
+            parse_model_descriptors(pid, raw.strip(), location="local" if pid == "local" else "external")
+        except ModelConfigError as exc:
+            out.append(f"{var}: {exc}")
+    if "openai" in ids:
+        url = config.aurora_openai_base_url.strip().lower()
+        if url:
+            from urllib.parse import urlsplit
+            parts = urlsplit(url)
+            loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"}
+            if not parts.hostname or not (parts.scheme == "https" or (parts.scheme == "http" and loopback)):
+                out.append("AURORA_OPENAI_BASE_URL must use https (plain http is allowed only for a loopback host)")
+    local_url = config.aurora_local_ai_base_url.strip()
+    if "local" in ids or local_url:
+        from aurora.ai_gateway.providers.local_adapter import validate_loopback_url
+        try:
+            validate_loopback_url(local_url)
+        except ValueError as exc:
+            out.append(f"AURORA_LOCAL_AI_BASE_URL: {exc}")
+    if not 30 <= int(config.aurora_ai_local_timeout_seconds) <= 300:
+        out.append("AURORA_AI_LOCAL_TIMEOUT_SECONDS must be between 30 and 300")
+    if not 30 <= int(config.aurora_ai_codegen_timeout_seconds) <= 600:
+        out.append("AURORA_AI_CODEGEN_TIMEOUT_SECONDS must be between 30 and 600")
+    raw_ops = [x.strip() for x in config.aurora_platform_operator_user_ids.split(",") if x.strip()]
+    if any(not (x.isascii() and x.isdigit()) or int(x) <= 0 for x in raw_ops):
+        out.append("AURORA_PLATFORM_OPERATOR_USER_IDS must be a comma separated list of positive user ids")
+    if config.aurora_ai_env_secrets and config.environment.lower() in {"production", "prod"}:
+        out.append("AURORA_AI_ENV_SECRETS (environment secret store) is not allowed in production; use Vault")
+    if any(p != "local" for p in ids) and config.environment.lower() in {"production", "prod"} and not config.aurora_vault_url.strip():
+        out.append("Production requires AURORA_VAULT_URL to read provider API keys when a provider is enabled")
+    return out
+
+
+def engineering_config_problems(config: Settings = settings) -> list[str]:
+    """Engineering Intelligence configuration check. Messages never contain absolute paths or keys."""
+    out: list[str] = []
+    if config.aurora_engineering_agent.strip() not in {"0", "1"}:
+        out.append("AURORA_ENGINEERING_AGENT must be 0 or 1")
+    if not 300 <= config.aurora_engineering_approval_ttl_seconds <= 604800:
+        out.append("AURORA_ENGINEERING_APPROVAL_TTL_SECONDS must be between 300 and 604800")
+    if str(getattr(config, "aurora_engineering_executor", "0")).strip() not in {"0", "1"}:
+        out.append("AURORA_ENGINEERING_EXECUTOR must be 0 or 1")
+    elif str(getattr(config, "aurora_engineering_executor", "0")).strip() == "1":
+        out.extend(engineering_executor_config_problems(config))
+    prod = config.environment.lower() in {"production", "prod"}
+    if prod:
+        from app.engineering_repos import parse_roots
+        out.extend(parse_roots(config.aurora_repo_roots)[1])
+        if (config.aurora_engineering_agent.strip() == "1" or str(getattr(config, "aurora_engineering_executor", "0")).strip() == "1") \
+                and len(config.aurora_workflow_history_key) < 32:
+            out.append("AURORA_WORKFLOW_HISTORY_KEY (at least 32 characters) is required in production when the "
+                       "engineering agent or executor is enabled")
+    return out
+
+
+def engineering_executor_config_problems(config: Settings = settings) -> list[str]:
+    """Checks that only apply while AURORA_ENGINEERING_EXECUTOR=1. Messages never contain absolute paths."""
+    from pathlib import Path
+    out: list[str] = []
+    if not config.aurora_engineering_docker.strip():
+        out.append("AURORA_ENGINEERING_DOCKER must name the docker CLI")
+    raw = config.aurora_engineering_workspace_root.strip()
+    if not raw:
+        return out + ["AURORA_ENGINEERING_WORKSPACE_ROOT is required when the executor is enabled"]
+    try:
+        ws = Path(raw).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return out + ["AURORA_ENGINEERING_WORKSPACE_ROOT must be an existing directory"]
+    if not ws.is_dir():
+        return out + ["AURORA_ENGINEERING_WORKSPACE_ROOT must be an existing directory"]
+    from app.engineering_repos import parse_roots
+    for spec in parse_roots(config.aurora_repo_roots)[0].values():
+        try:
+            root = Path(spec.path).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if ws == root or ws.is_relative_to(root) or root.is_relative_to(ws):
+            out.append("AURORA_ENGINEERING_WORKSPACE_ROOT must be disjoint from every repository root")
+            break
+    return out
+
+
 def oidc_enabled(config: Settings = settings) -> bool:
     return bool(config.oidc_issuer.strip() and config.oidc_client_id.strip() and config.oidc_redirect_uri.strip())
 
@@ -153,6 +303,12 @@ def validate_production_settings(config: Settings = settings) -> None:
     oidc_problems = oidc_config_problems(config)
     if oidc_problems:
         raise RuntimeError("Invalid OIDC configuration: " + "; ".join(oidc_problems))
+    ai_problems = ai_gateway_config_problems(config)
+    if ai_problems:
+        raise RuntimeError("Invalid AI gateway configuration: " + "; ".join(ai_problems))
+    eng_problems = engineering_config_problems(config)
+    if eng_problems:
+        raise RuntimeError("Invalid engineering configuration: " + "; ".join(eng_problems))
     if config.environment.lower() not in {"production", "prod"}:
         return
     defaults = {"unsafe-development-secret-change-me", "unsafe-bootstrap-token-change-me", "replace-with-a-long-random-secret", "replace-with-a-separate-random-token-at-least-32-chars"}

@@ -1,0 +1,23 @@
+/* AI Assistant panel. Tokens and logical properties only. */
+.ast-root, .ast-mode { display: flex; flex-direction: column; gap: var(--au-space-4); min-width: 0; }
+.ast-root > [hidden] { display: none; }
+.ast-mode:focus, .ast-card:focus { outline: none; }
+.ast-mode:focus-visible, .ast-card:focus-visible { outline: var(--au-focus-width) solid var(--au-focus-color); outline-offset: var(--au-focus-offset); }
+.ast-card { display: flex; flex-direction: column; gap: var(--au-space-3); padding: var(--au-space-4); border: 1px solid var(--au-border-strong); border-radius: var(--au-radius-lg); background: var(--au-surface-2); min-width: 0; }
+.ast-card h3 { margin: 0; font-size: var(--au-fs-base); }
+.ast-actions { display: flex; flex-wrap: wrap; gap: var(--au-space-2); }
+.ast-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; font-family: var(--au-font-mono); font-size: var(--au-fs-sm); }
+.ast-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ast-plan { margin: 0; padding-inline-start: var(--au-space-5); display: flex; flex-direction: column; gap: var(--au-space-3); }
+.ast-plan p { margin: var(--au-space-1) 0 0; font-size: var(--au-fs-sm); color: var(--au-text-secondary); overflow-wrap: anywhere; }
+.ast-plan-head { display: flex; flex-wrap: wrap; gap: var(--au-space-2); align-items: center; }
+.ast-codes { margin: var(--au-space-1) 0; padding-inline-start: var(--au-space-5); }
+.ast-meta { margin: var(--au-space-1) 0 0; font-size: var(--au-fs-xs); }
+.ast-perm { margin-inline-end: var(--au-space-2); }
+.ast-history ul { list-style: none; margin: 0; padding: 0; }
+.ast-history li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--au-space-2); padding-block: var(--au-space-2); border-block-start: 1px solid var(--au-border); font-size: var(--au-fs-sm); }
+.ast-history summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+/* 44px targets inside the panel, including the drawer's own close button */
+.ast-root .au-btn, .ast-root .au-input, .aurora .ast-root button.au-segment, .ast-root .au-select { min-height: 44px; height: auto; }
+.ast-root .au-select { height: 44px; }
+.au-drawer:has(.ast-root) .au-drawer-head .au-icon-btn { min-width: 44px; min-height: 44px; }

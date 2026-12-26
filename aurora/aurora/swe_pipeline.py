@@ -9,7 +9,6 @@ pipeline never merges, pushes or deploys (``evaluate_delivery`` only *decides* w
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import re
 import shutil
 import tempfile
@@ -39,7 +38,7 @@ from .swe_verifiers import (
     VERIFIER_PRINCIPAL, build_verifiers, policy_check,
 )
 from .swe_workers import CodingWorker, WorkerContext
-from .taint import Provenance, Tainted, declassify, declassify_allowance, untrusted, user
+from .taint import Provenance, declassify, declassify_allowance, untrusted, user
 from .tool_gateway import ToolDefinition, ToolGateway
 from .trust import GateDecision, TrustGate, Verdict, VerificationRequest, VerifierResult
 

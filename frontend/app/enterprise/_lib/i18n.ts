@@ -1,6 +1,13 @@
+import { AIG_AR, AIG_EN } from "./i18n-ai-governance";
 import { BZ_AR, BZ_EN } from "./i18n-business";
+import { ENG_AR, ENG_EN } from "./i18n-engineering";
 import { MB_AR, MB_EN } from "./i18n-members";
 import { OPS_AR, OPS_EN } from "./i18n-ops";
+import { CC_AR, CC_EN } from "./i18n-command";
+import { AST_AR, AST_EN } from "./i18n-assistant";
+import { JR_AR, JR_EN } from "./i18n-journey";
+import { CT_AR, CT_EN } from "./i18n-centers";
+import { GV_AR, GV_EN } from "./i18n-governance";
 
 export type Lang = "ar" | "en";
 export const LANG_STORAGE_KEY = "abos_lang";
@@ -162,8 +169,8 @@ const ar: Dict = {
   // ---- AURORA shell / command center ----
   brand: "AURORA",
   commandBar: "شريط الأوامر",
-  searchPlaceholder: "ابحث أو انتقل إلى…",
-  searchOpen: "فتح البحث وقائمة الأوامر",
+  searchPlaceholder: "انتقل إلى صفحة أو إجراء…",
+  searchOpen: "قائمة الأوامر: تنقل وإجراءات فقط، دون بحث في البيانات",
   paletteTitle: "قائمة الأوامر",
   paletteEmpty: "لا نتائج مطابقة.",
   hintNavigate: "للتنقل",
@@ -208,6 +215,13 @@ const ar: Dict = {
   nav_assets: "مركز الأصول",
   nav_continuity: "النسخ الاحتياطي والاستمرارية",
   legacyBadge: "الواجهة الحالية",
+  preferences: "التفضيلات",
+  themeGroup: "المظهر",
+  themeSystem: "حسب النظام",
+  themeLight: "فاتح",
+  themeDark: "داكن",
+  langGroup: "لغة الواجهة",
+  cmdTheme: "تبديل المظهر (فاتح / داكن)",
   notAvailableYet: "غير متاح بعد",
   unavailableGroup: "المجموعة",
   unavailableNoSource: "لا يوجد مصدر بيانات في الخادم لهذا المركز حاليًا.",
@@ -425,6 +439,7 @@ const ar: Dict = {
   ag_tabOverview: "نظرة عامة",
   ag_tabResult: "النتيجة والاعتماد",
   ag_tabOutput: "المخرجات",
+  ag_outputWithheld: "محتوى هذا المخرَج مصنَّف ويتطلب صلاحية إدارة الوكلاء.",
   ag_completedAt: "اكتمل",
   ag_verification: "التحقق من النتيجة",
   ag_digestYes: "سُجّلت بصمة نتيجة لهذا التنفيذ.",
@@ -616,8 +631,8 @@ const en: Dict = {
   // ---- AURORA shell / command center ----
   brand: "AURORA",
   commandBar: "Command bar",
-  searchPlaceholder: "Search or jump to…",
-  searchOpen: "Open search and command palette",
+  searchPlaceholder: "Jump to a page or action…",
+  searchOpen: "Command palette: navigation and actions only, no data search",
   paletteTitle: "Command palette",
   paletteEmpty: "No matching results.",
   hintNavigate: "navigate",
@@ -662,6 +677,13 @@ const en: Dict = {
   nav_assets: "Asset center",
   nav_continuity: "Backup & continuity",
   legacyBadge: "Classic UI",
+  preferences: "Preferences",
+  themeGroup: "Theme",
+  themeSystem: "System",
+  themeLight: "Light",
+  themeDark: "Dark",
+  langGroup: "Interface language",
+  cmdTheme: "Toggle theme (light / dark)",
   notAvailableYet: "Not available yet",
   unavailableGroup: "Group",
   unavailableNoSource: "There is currently no backend data source for this center.",
@@ -879,6 +901,7 @@ const en: Dict = {
   ag_tabOverview: "Overview",
   ag_tabResult: "Result & approval",
   ag_tabOutput: "Output",
+  ag_outputWithheld: "This output is classified; viewing its content needs the agents.manage permission.",
   ag_completedAt: "Completed",
   ag_verification: "Result verification",
   ag_digestYes: "A result digest was recorded for this execution.",
@@ -920,7 +943,7 @@ const en: Dict = {
   tk_noDue: "No due date",
 };
 
-export const DICTS: Record<Lang, Dict> = { ar: { ...ar, ...BZ_AR, ...OPS_AR, ...MB_AR }, en: { ...en, ...BZ_EN, ...OPS_EN, ...MB_EN } };
+export const DICTS: Record<Lang, Dict> = { ar: { ...ar, ...BZ_AR, ...OPS_AR, ...MB_AR, ...ENG_AR, ...AIG_AR, ...CC_AR, ...AST_AR, ...JR_AR, ...CT_AR, ...GV_AR }, en: { ...en, ...BZ_EN, ...OPS_EN, ...MB_EN, ...ENG_EN, ...AIG_EN, ...CC_EN, ...AST_EN, ...JR_EN, ...CT_EN, ...GV_EN } };
 
 export function translate(lang: Lang, key: string, params?: Record<string, string | number>): string {
   let s = DICTS[lang][key] ?? DICTS.ar[key] ?? key;

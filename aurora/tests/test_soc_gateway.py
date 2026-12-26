@@ -7,7 +7,7 @@ from aurora.agent_contract import EventType
 from aurora.soc_assets import AuthorizationDenied
 from aurora.soc_policy import OffensiveToolRejected, SocDenied, approval_digest
 from aurora.taint import Provenance, user
-from aurora.tool_gateway import ToolBlocked, ToolDefinition, ToolGateway
+from aurora.tool_gateway import ToolDefinition
 from tests.soc_rig import Rig
 
 

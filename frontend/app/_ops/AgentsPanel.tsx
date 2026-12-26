@@ -9,7 +9,7 @@ import { EmptyState, LoadingState } from "../_design-system/components/States";
 import { companyPath } from "../enterprise/_lib/api-client";
 import { BizProblem } from "../enterprise/_lib/biz-ui";
 import { formatDate, formatNumber } from "../enterprise/_lib/i18n";
-import { canRun, priorityText } from "../enterprise/_lib/legacy-ops-logic";
+import { canListAgentRuns, canRun, priorityText } from "../enterprise/_lib/legacy-ops-logic";
 import { useSession } from "../enterprise/_lib/session";
 import { useAction } from "../enterprise/_lib/use-action";
 import { useAsync } from "../enterprise/_lib/use-async";
@@ -17,24 +17,28 @@ import { useAsync } from "../enterprise/_lib/use-async";
 interface Agent { id: number; name: string; purpose: string; is_enabled: boolean; allowed_tools: string[] }
 interface Run { id: number; agent_id: number; goal: string; status: string; result: { created_tasks?: { id: number; title: string; priority: string }[] } | null; error_message: string; created_at: string | null; finished_at: string | null }
 interface RunResult { execution_id: number; created_tasks?: unknown[]; source?: string }
+const RUN_PAGE = 20;
 const RUN_TONE: Record<string, Tone> = { completed: "success", running: "info", queued: "neutral", failed: "error" };
 
 /** The classic agent console: roster of the company's agents, a run form (goal -> reviewable tasks) and the latest executions. */
 export function AgentsPanel({ onChanged }: { onChanged: () => void }) {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, can } = useSession();
+  const canRoster = can("agents.read"), canRuns = canListAgentRuns(can);
+  const [runOffset, setRunOffset] = useState(0);
   const act = useAction();
   const [agentId, setAgentId] = useState("");
   const [goal, setGoal] = useState("");
   const [notice, setNotice] = useState("");
   const fetchAgents = useCallback(() => client.get<Agent[]>(companyPath(orgId as number, "/agents")), [client, orgId]);
-  const fetchRuns = useCallback(() => client.get<{ items?: Run[] }>(companyPath(orgId as number, "/agent-executions"), { query: { limit: 20, offset: 0 } }), [client, orgId]);
-  const agents = useAsync(fetchAgents, orgId !== null);
-  const runs = useAsync(fetchRuns, orgId !== null);
+  const fetchRuns = useCallback(() => client.get<{ items?: Run[]; total?: number }>(companyPath(orgId as number, "/agent-executions"), { query: { limit: RUN_PAGE, offset: runOffset } }), [client, orgId, runOffset]);
+  const agents = useAsync(fetchAgents, orgId !== null && canRoster);
+  const runs = useAsync(fetchRuns, orgId !== null && canRuns);
   const roster = agents.data ?? [];
   const enabled = roster.filter((a) => a.is_enabled);
-  const runnable = canRun(role);
+  const runnable = canRun(can) && canRoster;
+  const runTotal = Number(runs.data?.total ?? runs.data?.items?.length ?? 0);
   useEffect(() => { if (!agentId && enabled.length) setAgentId(String(enabled[0].id)); }, [enabled.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setAgentId(""); setNotice(""); }, [orgId]);
+  useEffect(() => { setAgentId(""); setNotice(""); setRunOffset(0); }, [orgId]);
 
   async function submit(e: FormEvent) {
     e.preventDefault(); if (act.busy || !agentId || orgId === null) return;
@@ -44,7 +48,7 @@ export function AgentsPanel({ onChanged }: { onChanged: () => void }) {
       setNotice(t("ops_a_result", { id: r.execution_id, n: formatNumber(lang, r.created_tasks?.length || 0), source: t(r.source === "openai" ? "ops_p_srcAi" : "ops_p_srcFallback") }));
       setGoal(""); onChanged();
     }
-    void agents.reload(); void runs.reload();   // the classic console refreshed after a failure too
+    void agents.reload(); if (canRuns) void runs.reload();   // the classic console refreshed after a failure too
   }
 
   return (
@@ -82,7 +86,8 @@ export function AgentsPanel({ onChanged }: { onChanged: () => void }) {
 
       <section className="ops-panel ops-runs" aria-labelledby="ag-runs-h">
         <header><div><h2 id="ag-runs-h">{t("ops_a_runs")}</h2></div>
-          <Button size="sm" onClick={() => void runs.reload()} loading={runs.status === "loading" && !!runs.data} icon={<Icon name="refresh" size={14} />}>{t("ops_a_refresh")}</Button></header>
+          {canRuns && <Button size="sm" onClick={() => void runs.reload()} loading={runs.status === "loading" && !!runs.data} icon={<Icon name="refresh" size={14} />}>{t("ops_a_refresh")}</Button>}</header>
+        {!canRuns && <p className="au-note"><Icon name="lock" size={14} /> {t("CT_op_runsForbidden")}</p>}
         {runs.status === "loading" && !runs.data ? <LoadingState label={t("loading")} /> : null}
         <BizProblem error={runs.error} onRetry={() => void runs.reload()} />
         {runs.data && (runs.data.items ?? []).length === 0 && <EmptyState icon="clock" title={t("ops_a_runsEmpty")} />}
@@ -96,6 +101,14 @@ export function AgentsPanel({ onChanged }: { onChanged: () => void }) {
               <details><summary>{t("ops_a_createdTasks", { n: formatNumber(lang, r.result.created_tasks.length) })}</summary>
                 <ul>{r.result.created_tasks.map((x) => <li key={x.id}>{x.title} — {priorityText(x.priority, t)}</li>)}</ul></details>)}
           </li>))}</ul>
+        {runs.data && runTotal > RUN_PAGE && (
+          <div className="pagination-bar">
+            <span className="muted" role="status">{t("ops_r_count", { total: formatNumber(lang, runTotal), shown: formatNumber(lang, runs.data.items?.length ?? 0) })}</span>
+            <div className="au-inline">
+              <Button size="sm" disabled={runs.status === "loading" || runOffset === 0} onClick={() => setRunOffset(Math.max(0, runOffset - RUN_PAGE))}>{t("ops_prev")}</Button>
+              <Button size="sm" disabled={runs.status === "loading" || runOffset + RUN_PAGE >= runTotal} onClick={() => setRunOffset(runOffset + RUN_PAGE)}>{t("ops_next")}</Button>
+            </div>
+          </div>)}
       </section>
     </div>
   );

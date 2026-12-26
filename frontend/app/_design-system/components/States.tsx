@@ -40,6 +40,6 @@ export function ErrorState({ title, children, meta, onRetry, retryLabel }: Error
 }
 
 /** "No backend source": the honest state for capabilities that have no endpoint. Never show numbers here. */
-export function UnavailableState({ title, children, badge }: StateBase & { badge?: ReactNode }) {
-  return <Box kind="unavailable" icon="info" role="status" title={title} action={badge}>{children}</Box>;
+export function UnavailableState({ title, children, badge, reason }: StateBase & { badge?: ReactNode; /** Why it is not available (e.g. "no endpoint yet"). */ reason?: ReactNode }) {
+  return <Box kind="unavailable" icon="info" role="status" title={title} action={<>{reason && <span className="au-state-meta">{reason}</span>}{badge}</>}>{children}</Box>;
 }

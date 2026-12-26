@@ -5,6 +5,7 @@ from .agent import AgentContext
 from .agent_contract import (
     AgentExecutionContext, AgentRequest, EventType, ExecutionLimits, FailureMode,
 )
+from .agent_output import OutputPersistenceFailed, OutputSink, validate_agent_output
 from .contracts import TaskSpec, TaskStatus
 from .execution_guard import ExecutionGuard, GuardViolation, failure_mode_for_code
 from .platform_registry import RegistryError
@@ -29,10 +30,26 @@ class GovernanceConfig:
 
 class Orchestrator:
     def __init__(self, registry: AgentRegistry, tasks: InMemoryTaskManager,
-                 governance: GovernanceConfig | None = None) -> None:
+                 governance: GovernanceConfig | None = None, output_sink: OutputSink | None = None) -> None:
         self.registry = registry
         self.tasks = tasks
         self.governance = governance
+        self.output_sink = output_sink   # None = legacy behaviour (only the agent's own output_refs are kept)
+
+    def _persist_output(self, spec: TaskSpec, agent, result, trace_id: str) -> list[str]:
+        """Validate + durably persist the agent output; returns output_refs (agent's own + persisted). Fails closed:
+        raises OutputInvalid / OutputPersistenceFailed, so the task can never be SUCCEEDED with a lost output."""
+        refs = list(result.output_refs)
+        if self.output_sink is None:
+            return refs
+        output = validate_agent_output(result)          # OutputInvalid
+        try:
+            persisted = self.output_sink.persist(spec, agent.agent_id, agent.version, trace_id, output)
+        except Exception as exc:
+            raise OutputPersistenceFailed(f"output sink failed: {type(exc).__name__}") from exc
+        if not persisted or not all(isinstance(r, str) and r for r in persisted):
+            raise OutputPersistenceFailed("output sink returned no reference")
+        return refs + [r for r in persisted if r not in refs]
 
     async def _execute_governed(self, spec: TaskSpec):
         """Authorize through ExecutionGuard; enforce ACTIVE-only, allowed tools, budgets,
@@ -63,9 +80,9 @@ class Orchestrator:
                     session=session)),
                 timeout=session.limits.timeout_seconds)
             session.check_proposed_actions(result.metadata.get("proposed_actions", []))
+            refs = self._persist_output(spec, agent, result, ctx.trace_id)
             session._emit(EventType.COMPLETED)
-            return await self.tasks.transition(spec.task_id, TaskStatus.SUCCEEDED,
-                                               output_refs=result.output_refs)
+            return await self.tasks.transition(spec.task_id, TaskStatus.SUCCEEDED, output_refs=refs)
         except asyncio.TimeoutError:
             session._emit(EventType.BUDGET_EXCEEDED, budget="timeout",
                          limit=session.limits.timeout_seconds)
@@ -104,8 +121,8 @@ class Orchestrator:
             result = await agent.execute(
                 spec, AgentContext(correlation_id=str(uuid4()),
                                    permitted_actions=frozenset(spec.permissions)))
-            return await self.tasks.transition(spec.task_id, TaskStatus.SUCCEEDED,
-                                               output_refs=result.output_refs)
+            refs = self._persist_output(spec, agent, result, "")
+            return await self.tasks.transition(spec.task_id, TaskStatus.SUCCEEDED, output_refs=refs)
         except Exception as exc:
             return await self.tasks.transition(spec.task_id, TaskStatus.FAILED,
                                                error=f"{type(exc).__name__}: {exc}")

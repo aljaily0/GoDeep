@@ -8,7 +8,7 @@ setting is UNSET (login-adjacent user-scoped reads such as /api/me and the user-
 sweep, bootstrap, create_company, workers, backups, migrations) the policy does not restrict (0024 convention, loose
 predicate, unchanged). FORCE ROW LEVEL SECURITY applies it to the table owner too. PostgreSQL only; reversible.
 
-A STRICT policy (unset = no rows) is deliberately NOT introduced here (see LEGACY_MEMBERS_DESIGN_INCREMENT_10.md 4.4).
+A STRICT policy (unset = no rows) is deliberately NOT introduced here (see docs/02-roadmap/increments/backend/LEGACY_MEMBERS_DESIGN_INCREMENT_10.md 4.4).
 """
 import sqlalchemy as sa
 from alembic import op

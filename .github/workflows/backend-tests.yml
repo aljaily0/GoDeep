@@ -32,7 +32,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        # backend imports the `aurora` kernel package (ADR-0008), which lives in ./aurora and is not on PyPI.
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt ../aurora
       - name: Readiness and migration-history checks
         run: python check_readiness.py
       - name: Run backend tests
@@ -42,7 +43,16 @@ jobs:
           # Disposable CI service container (not a real credential); tests create scratch databases on it.
           TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only-postgres-password@localhost:5432/aurora_ci
           DATABASE_URL: postgresql+psycopg://postgres:ci-only-postgres-password@localhost:5432/aurora_ci
-        run: python -m pytest -q
+        shell: bash   # enables pipefail, so a pytest failure still fails the step
+        run: python -m pytest -q -rfE --tb=short 2>&1 | tee pytest.log
+      - name: Summarise failed tests
+        if: failure()
+        shell: bash
+        run: |
+          [ -f pytest.log ] || exit 0
+          # one annotation is limited to about 4 KB: emit the list in blocks of 25 short lines
+          grep -E '^(FAILED|ERROR) [a-z0-9_/]+\.py|^[0-9]+ (passed|failed)' pytest.log | cut -c1-150 | sort -r -k1,1 -s | split -l 25 - failed- || true
+          for f in failed-*; do [ -f "$f" ] || continue; summary=$(cat "$f"); echo "::error title=Failed tests::${summary//$'\n'/%0A}"; done
 
   frontend-build:
     runs-on: ubuntu-latest

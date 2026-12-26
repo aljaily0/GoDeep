@@ -1,4 +1,4 @@
-"""Explicit, narrow, audited system bypass for PostgreSQL Row-Level Security (migration 0041, see STRICT_RLS.md).
+"""Explicit, narrow, audited system bypass for PostgreSQL Row-Level Security (migration 0041, see docs/01-architecture/data-architecture/STRICT_RLS.md).
 
 Tenant tables are STRICT: with `app.current_org_id` unset they return no rows and accept no writes. The only
 cross-tenant access is the transaction-local flag `app.rls_system = 'on'` which the policies honour. This module is
@@ -36,6 +36,8 @@ SYSTEM_REASONS = frozenset({
     "metrics_gauges",           # scrape-time counts across tenants (outbox backlog, active kill switches)
     "kernel_global_kill",       # the platform-wide kill switch row (scope 'global', tenant_id '')
     "software_worker",          # claims approved runs of any tenant, then works per run
+    "engineering_worker",       # Phase 3: finds running engineering analyses of any tenant, then works per tenant
+    "platform_outbox_admin",    # Phase 6: platform-operator listing / requeue of dead-lettered outbox events (cross-tenant, audited)
     "software_test_service",    # CLI that records isolated test results for one run id
     "overdue_notifications",    # scheduler scanning every tenant's overdue tasks
     "idempotency_purge",        # TTL cleanup across tenants

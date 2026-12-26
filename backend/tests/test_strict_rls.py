@@ -1,4 +1,4 @@
-"""Strict (fail-closed) RLS, migration 0041 (backend/STRICT_RLS.md).
+"""Strict (fail-closed) RLS, migration 0041 (docs/01-architecture/data-architecture/STRICT_RLS.md).
 
 PostgreSQL tests run as a real NOSUPERUSER NOBYPASSRLS role (fixture `role_env`); the SQLite tests cover the helper API.
 """
@@ -39,8 +39,8 @@ def seeded(role_env):
     seed = {}
     for name, org in (("a", a), ("b", b)):
         uid = ods.query(Membership).filter_by(company_id=org, role="owner").first().user_id
-        t = Task(company_id=org, title=f"seed {name}", status="approved", created_by=uid)
-        ods.add(t); ods.flush(); seed[name] = (t.id, uid)
+        from tests.task_state_helpers import make_task
+        t = make_task(ods, company_id=org, title=f"seed {name}", status="approved", created_by=uid); seed[name] = (t.id, uid)
     stranger = User(email="stranger@t.local", full_name="s", password_hash=hash_password("x" * 14))
     ods.add(stranger); ods.flush(); seed["stranger"] = stranger.id
     ods.execute(text("INSERT INTO membership_invitations (company_id, email, role, token_hash, status, expires_at, created_at) "

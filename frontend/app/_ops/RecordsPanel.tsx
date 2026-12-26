@@ -13,7 +13,7 @@ import { BizProblem } from "../enterprise/_lib/biz-ui";
 import { CUSTOMER_STAGES } from "../enterprise/_lib/business-logic";
 import { formatNumber } from "../enterprise/_lib/i18n";
 import {
-  DEDICATED_PAGE, EMPTY_RECORD_FORM, PAGED_MODULES, PRODUCT_STATUS_OPTIONS, PROJECT_STATUS_OPTIONS, RECORD_MODULES, buildRecordBody, canCreateRecord, recordStateText, recordSummary,
+  DEDICATED_PAGE, EMPTY_RECORD_FORM, PAGED_MODULES, PRODUCT_STATUS_OPTIONS, PROJECT_STATUS_OPTIONS, buildRecordBody, canCreateRecord, readableModules, recordStateText, recordSummary,
 } from "../enterprise/_lib/legacy-ops-logic";
 import type { RecordForm, RecordModule } from "../enterprise/_lib/legacy-ops-logic";
 import { useSession } from "../enterprise/_lib/session";
@@ -26,9 +26,11 @@ interface Loaded { items: Raw[]; total: number }
 
 /** The classic "business modules" panel: browse nine company record types, create the ones the role may create. */
 export function RecordsPanel() {
-  const { t, lang, client, orgId, role } = useSession();
+  const { t, lang, client, orgId, role, can } = useSession();
   const toast = useToast();
-  const [module, setModule] = useState<RecordModule>("customers");
+  const modules = readableModules(can, role);
+  const [chosen, setModule] = useState<RecordModule>("customers");
+  const module: RecordModule = modules.includes(chosen) ? chosen : modules[0] ?? "notifications";
   const [offset, setOffset] = useState(0);
   const [tick, setTick] = useState(0);
   const [newOpen, setNewOpen] = useState(false);
@@ -43,9 +45,9 @@ export function RecordsPanel() {
     const items = Array.isArray(d) ? d : d.items || [];
     return { items, total: Array.isArray(d) ? items.length : Number(d.total ?? items.length) };
   }, [client, orgId, module, paged, offset, tick]); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = useAsync(fetchList, orgId !== null);
+  const list = useAsync(fetchList, orgId !== null && modules.length > 0);
   const items = list.data?.items ?? [], total = list.data?.total ?? 0;
-  const canCreate = canCreateRecord(module, role);
+  const canCreate = canCreateRecord(module, can, role);
   const modLabel = (m: string) => t(`ops_mod_${m}`);
   const set = (k: keyof RecordForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -64,7 +66,7 @@ export function RecordsPanel() {
   return (
     <div className="ops-records">
       <nav className="ops-modules" aria-label={t("ops_r_modules")}>
-        {RECORD_MODULES.map((m) => (
+        {modules.map((m) => (
           <button key={m} type="button" className="ops-module" aria-pressed={m === module} onClick={() => { setModule(m); create.clear(); }}>{modLabel(m)}</button>))}
       </nav>
       <section className="ops-panel" aria-labelledby="rc-h">

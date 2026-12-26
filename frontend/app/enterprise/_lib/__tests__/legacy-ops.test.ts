@@ -10,8 +10,10 @@ import {
   EMPTY_RECORD_FORM, actionDirectiveTasks, batches, buildRecordBody, canCompleteAfterReview, canCreateRecord, canCreateTask, canPlan, canReviewTask, canRun, csvCell,
   hasNext, hasPrev, hashForTab, historyActionKey, internalActionRows, isSelectable, lifecycleRows, pageRange, pruneSelection, recordSummary, routingRows,
   splitReportTasks, startableIds, tabFromHash, taskOutputMarkdown, tasksToCsv, toggleId, validOffset,
+  RECORD_MODULES, canListAgentRuns, canReadRecord, readableModules,
 } from "../legacy-ops-logic";
 import type { LegacyTask } from "../legacy-ops-logic";
+import { canFor } from "./centers-access.fixture";
 
 const task = (o: Partial<LegacyTask> = {}): LegacyTask => ({ id: 1, title: "T", description: "", status: "approved", priority: "medium", created_by: 5, assigned_to: null, due_at: null, ...o });
 
@@ -49,30 +51,45 @@ describe("sign-in contract (the classic keys and body are unchanged)", () => {
   });
 });
 
-describe("role gating (same lists as the classic page)", () => {
+describe("permission gating (server permissions per role)", () => {
+  const owner = canFor("owner"), manager = canFor("manager"), operator = canFor("operator"), viewer = canFor("viewer");
   it("create task: everyone except viewer; plan: owner/admin/manager; run: plus operator", () => {
-    expect(canCreateTask("viewer")).toBe(false); expect(canCreateTask("operator")).toBe(true);
-    expect(canPlan("manager")).toBe(true); expect(canPlan("operator")).toBe(false);
-    expect(canRun("operator")).toBe(true); expect(canRun("viewer")).toBe(false); expect(canRun("")).toBe(false);
+    expect(canCreateTask(viewer)).toBe(false); expect(canCreateTask(operator)).toBe(true);
+    expect(canPlan(manager)).toBe(true); expect(canPlan(operator)).toBe(false);
+    expect(canRun(operator)).toBe(true); expect(canRun(viewer)).toBe(false); expect(canRun(() => false)).toBe(false);
   });
-  it("review needs a pending task, a reviewer role and not your own task (owner excepted)", () => {
+  it("review needs a pending task, tasks.approve and not your own task (owner excepted)", () => {
     const own = task({ status: "pending", created_by: 9 });
-    expect(canReviewTask("manager", own, 9)).toBe(false);
-    expect(canReviewTask("owner", own, 9)).toBe(true);
-    expect(canReviewTask("manager", own, 4)).toBe(true);
-    expect(canReviewTask("operator", own, 4)).toBe(false);
-    expect(canReviewTask("owner", task({ status: "approved" }), 4)).toBe(false);
+    expect(canReviewTask(manager, "manager", own, 9)).toBe(false);
+    expect(canReviewTask(owner, "owner", own, 9)).toBe(true);
+    expect(canReviewTask(manager, "manager", own, 4)).toBe(true);
+    expect(canReviewTask(operator, "operator", own, 4)).toBe(false);
+    expect(canReviewTask(owner, "owner", task({ status: "approved" }), 4)).toBe(false);
   });
-  it("complete-after-review: in progress + run role", () => {
-    expect(canCompleteAfterReview("operator", task({ status: "in_progress" }))).toBe(true);
-    expect(canCompleteAfterReview("viewer", task({ status: "in_progress" }))).toBe(false);
-    expect(canCompleteAfterReview("owner", task({ status: "approved" }))).toBe(false);
+  it("complete-after-review: in progress + tasks.update", () => {
+    expect(canCompleteAfterReview(operator, task({ status: "in_progress" }))).toBe(true);
+    expect(canCompleteAfterReview(viewer, task({ status: "in_progress" }))).toBe(false);
+    expect(canCompleteAfterReview(owner, task({ status: "approved" }))).toBe(false);
   });
-  it("records: finance owner/admin; projects/products/automations managers; customers/knowledge plus operator; rest read-only", () => {
-    expect(canCreateRecord("finance", "manager")).toBe(false); expect(canCreateRecord("finance", "admin")).toBe(true);
-    expect(canCreateRecord("projects", "manager")).toBe(true); expect(canCreateRecord("projects", "operator")).toBe(false);
-    expect(canCreateRecord("customers", "operator")).toBe(true); expect(canCreateRecord("knowledge", "viewer")).toBe(false);
-    expect(canCreateRecord("audit", "owner")).toBe(false); expect(canCreateRecord("notifications", "owner")).toBe(false);
+  it("agent run history needs tasks.manage, so operator and viewer never request it", () => {
+    expect([canListAgentRuns(manager), canListAgentRuns(operator), canListAgentRuns(viewer)]).toEqual([true, false, false]);
+  });
+  it("records: only readable modules are offered (and therefore fetched)", () => {
+    expect(readableModules(owner, "owner")).toEqual([...RECORD_MODULES]);
+    expect(readableModules(manager, "manager")).toEqual([...RECORD_MODULES]);
+    expect(readableModules(operator, "operator")).toEqual(["customers", "projects", "products", "knowledge", "notifications"]);
+    expect(readableModules(viewer, "viewer")).toEqual(["customers", "projects", "products", "knowledge", "notifications"]);
+    expect(canReadRecord("finance", viewer, "viewer")).toBe(false);
+    expect(canReadRecord("unknown", owner, "owner")).toBe(false);
+  });
+  it("records create: finance owner/admin; projects/products managers; automations owner/admin; customers/knowledge plus operator", () => {
+    expect(canCreateRecord("finance", manager, "manager")).toBe(false); expect(canCreateRecord("finance", canFor("admin"), "admin")).toBe(true);
+    expect(canCreateRecord("projects", manager, "manager")).toBe(true); expect(canCreateRecord("projects", operator, "operator")).toBe(false);
+    expect(canCreateRecord("customers", operator, "operator")).toBe(true); expect(canCreateRecord("knowledge", viewer, "viewer")).toBe(false);
+    expect(canCreateRecord("knowledge", operator, "operator")).toBe(true);
+    // the server allows automation creation to owner/admin only
+    expect(canCreateRecord("automations", manager, "manager")).toBe(false); expect(canCreateRecord("automations", owner, "owner")).toBe(true);
+    expect(canCreateRecord("audit", owner, "owner")).toBe(false); expect(canCreateRecord("notifications", owner, "owner")).toBe(false);
   });
 });
 

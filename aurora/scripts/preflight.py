@@ -1,11 +1,7 @@
-import importlib
-import sys
+import importlib.util
 REQUIRED=("pydantic","fastapi","pytest")
 def main() -> int:
-    missing=[]
-    for module in REQUIRED:
-        try: importlib.import_module(module)
-        except ImportError: missing.append(module)
+    missing=[module for module in REQUIRED if importlib.util.find_spec(module) is None]
     if missing:
         print("Missing Python packages:",", ".join(missing))
         print('Install with: pip install -e ".[dev]"')

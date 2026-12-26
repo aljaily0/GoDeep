@@ -5,7 +5,7 @@
 #   redis_*                                    (oliver006/redis_exporter; scraped ONLY by observability/prometheus.yml
 #                                               single-node job "redis"; prometheus-ha.yml has no Redis job)
 # What the backend does NOT export (agent refusal reasons, DB pool/health metrics; outbox, kill switch, audit-chain
-# verify and RLS check ARE exported now and alerted in aurora-domain-alerts.yml) is listed in docs/operations/required-instrumentation.md
+# verify and RLS check ARE exported now and alerted in aurora-domain-alerts.yml) is listed in docs/04-operations/observability/required-instrumentation.md
 # and deliberately has NO rule here.
 groups:
   - name: aurora_availability_basics
@@ -16,15 +16,17 @@ groups:
         labels: {severity: critical, notify: page, component: api}
         annotations:
           summary: "API instance {{ $labels.instance }} is not scrapeable"
-          description: "Prometheus cannot scrape /metrics. The process is down, restarting (an RLS startup-check failure in a strict environment also ends here, see runbook-rls-role-misconfiguration.md) or unreachable."
-          runbook: docs/operations/runbook-api-outage.md
+          description: "Prometheus cannot scrape /metrics. The process is down, restarting (an RLS startup-check failure in a strict environment also ends here, see docs/04-operations/runbooks/runbook-rls-role-misconfiguration.md) or unreachable."
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraAllApiInstancesDown
-        expr: count(up{job="ai-business-os-api"} == 1) == 0 or absent(up{job="ai-business-os-api"})
+        # sum, not count(up == 1): count() over an empty vector is empty (not 0), so the old expression never fired
+        # while every instance was down (found by stopping the API in the Phase 7 compose run).
+        expr: sum(up{job="ai-business-os-api"}) == 0 or absent(up{job="ai-business-os-api"})
         for: 1m
         labels: {severity: critical, notify: page, component: api}
         annotations:
           summary: "No healthy API instance is being scraped"
-          runbook: docs/operations/runbook-api-outage.md
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraScrapeTargetDown
         expr: up{job!="ai-business-os-api"} == 0
         for: 5m
@@ -41,8 +43,8 @@ groups:
         labels: {severity: critical, notify: page, component: database}
         annotations:
           summary: "API readiness probe returns 503 database_unavailable"
-          description: "The API cannot execute SELECT 1. Check PostgreSQL/Patroni/HAProxy. Runbook: docs/operations/runbook-api-outage.md; restore: runbook-database-restore.md"
-          runbook: docs/operations/runbook-api-outage.md
+          description: "The API cannot execute SELECT 1. Check PostgreSQL/Patroni/HAProxy. Runbook: docs/04-operations/runbooks/runbook-api-outage.md; restore: docs/04-operations/runbooks/runbook-database-restore.md"
+          runbook: docs/04-operations/runbooks/runbook-api-outage.md
       - alert: AuroraReadinessProbeSilent
         # If nobody probes /health/ready the alert above can never fire: detect that blind spot.
         expr: sum(increase(ai_business_os_http_requests_total{route="/health/ready"}[15m])) == 0
@@ -62,8 +64,8 @@ groups:
         labels: {severity: critical, notify: page, component: worker}
         annotations:
           summary: "All workers of role {{ $labels.role }} have stale heartbeats"
-          description: "For role distributed-worker the outbox relay is not running either. Runbook: docs/operations/runbook-outbox-relay-stuck.md"
-          runbook: docs/operations/runbook-outbox-relay-stuck.md
+          description: "For role distributed-worker the outbox relay is not running either. Runbook: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md"
+          runbook: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraDistributedWorkerAbsent
         # The heartbeat hash expires 180s after the last heartbeat of ANY worker, so a total outage makes the series vanish.
         # Remove this rule in deployments that intentionally run no distributed-worker.
@@ -72,22 +74,22 @@ groups:
         labels: {severity: critical, notify: page, component: worker}
         annotations:
           summary: "No distributed-worker heartbeat is visible (outbox relay not running?)"
-          runbook: docs/operations/runbook-outbox-relay-stuck.md
+          runbook: docs/04-operations/runbooks/runbook-outbox-relay-stuck.md
       - alert: AuroraRedisDown
         expr: redis_up == 0
         for: 1m
         labels: {severity: critical, notify: page, component: redis}
         annotations:
           summary: "Redis exporter reports redis_up=0 for {{ $labels.instance }}"
-          description: "Single-node stack only (job redis). In the HA stack no Redis exporter is scraped: see required-instrumentation.md. Runbook: docs/operations/runbook-redis-failover.md"
-          runbook: docs/operations/runbook-redis-failover.md
+          description: "Single-node stack only (job redis). In the HA stack no Redis exporter is scraped: see docs/04-operations/observability/required-instrumentation.md. Runbook: docs/04-operations/runbooks/runbook-redis-failover.md"
+          runbook: docs/04-operations/runbooks/runbook-redis-failover.md
       - alert: AuroraRedisMemoryHigh
         expr: redis_memory_used_bytes / (redis_memory_max_bytes > 0) > 0.9
         for: 10m
         labels: {severity: warning, notify: ticket, component: redis}
         annotations:
           summary: "Redis memory above 90% of maxmemory"
-          runbook: docs/operations/runbook-redis-failover.md
+          runbook: docs/04-operations/runbooks/runbook-redis-failover.md
       - alert: AuroraRedisRejectingConnections
         expr: increase(redis_rejected_connections_total[5m]) > 0
         for: 5m

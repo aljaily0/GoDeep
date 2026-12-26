@@ -33,6 +33,40 @@ OUTBOX_RELAY_LOOP_FAILURES = Counter("aurora_outbox_relay_loop_failures_total",
                                      "Relay loop iterations that raised (the loop backs off and retries)")
 OUTBOX_RELAY_LAST_SUCCESS = Gauge("aurora_outbox_relay_last_success_timestamp_seconds",
                                   "Unix time of the last relay loop iteration that completed without error")
+OUTBOX_DEAD_LETTERED = Gauge("aurora_outbox_relay_dead_lettered_events",
+                             "Dead-lettered, unpublished outbox events as of the last relay pass (requeue to retry)")
+OUTBOX_HELD = Gauge("aurora_outbox_held_events",
+                    "Live outbox events held back (not skipped) behind a dead-lettered earlier event of the same aggregate")
+EVENT_CONSUMER_RESULTS = Counter(
+    "aurora_event_consumer_results_total",
+    "Event consumer outcomes: processed, duplicate, skipped (no handler), rejected (malformed/forged envelope), failed "
+    "(handler error, redelivered), gap (earlier aggregate version missing, left pending), dead (max deliveries or "
+    "sequence gap exceeded: poison stream)", ("consumer", "result"))
+EVENT_CONSUMER_DURATION = Histogram(
+    "aurora_event_consumer_processing_seconds",
+    "Wall time of one delivered message (envelope check, tenant transaction, handler, commit, ack)", ("consumer",),
+    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30))
+EVENT_CONSUMER_REDELIVERIES = Counter(
+    "aurora_event_consumer_redeliveries_total",
+    "Deliveries of a message that had already been delivered before (crash/failure recovery via XAUTOCLAIM)", ("consumer",))
+EVENT_CONSUMER_PENDING = Gauge(
+    "aurora_event_consumer_pending_messages", "Entries in the consumer group's pending list (delivered, not yet acknowledged)",
+    ("consumer",))
+EVENT_CONSUMER_OLDEST_PENDING_AGE = Gauge(
+    "aurora_event_consumer_oldest_pending_age_seconds",
+    "Age (from the stream entry id) of the oldest pending entry of the consumer group; 0 when nothing is pending", ("consumer",))
+EVENT_CONSUMER_LAG = Gauge(
+    "aurora_event_consumer_lag_messages",
+    "Entries of the stream not yet delivered to the group (XINFO GROUPS lag; pending count when the server does not report it)",
+    ("consumer",))
+EVENT_POISON_STREAM_LENGTH = Gauge(
+    "aurora_event_poison_stream_length", "Entries in the poison stream of the event stream (metadata-only records)", ("consumer",))
+EVENT_CONSUMER_LAST_SUCCESS = Gauge(
+    "aurora_event_consumer_last_success_timestamp_seconds",
+    "Unix time of the last consumer loop iteration that completed without error", ("consumer",))
+EVENT_CONSUMER_LOOP_FAILURES = Counter(
+    "aurora_event_consumer_loop_failures_total", "Consumer loop iterations that raised (the loop backs off and retries)",
+    ("consumer",))
 
 # ---- agent executions ------------------------------------------------------------------------------------------
 AGENT_EXECUTIONS = Counter("aurora_agent_executions_total", "Governed agent executions by outcome",
@@ -59,6 +93,15 @@ def record_agent_execution(status: str, code: str | None, duration_seconds: floa
 # ---- kill switch -------------------------------------------------------------------------------------------------
 KILL_SWITCH_CHANGES = Counter("aurora_kill_switch_changes_total",
                               "Kill-switch state changes made through the admin API", ("scope", "state"))
+
+# ---- AI gateway (Phase 2; telemetry only, never a substitute for the usage/audit records) ----------------------------
+AI_REQUESTS = Counter("aurora_ai_requests_total", "AI gateway requests by outcome",
+                      ("provider", "model", "purpose", "outcome", "classification"))
+AI_REQUEST_SECONDS = Histogram("aurora_ai_request_duration_seconds", "AI gateway request latency (allowed requests)",
+                               ("provider", "purpose"),
+                               buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120))
+AI_TOKENS = Counter("aurora_ai_tokens_total", "Tokens accounted by the AI gateway", ("direction",))
+AI_DENIALS = Counter("aurora_ai_denials_total", "AI gateway refusals by denial/failure code", ("code",))
 
 # ---- deprecated legacy routes ------------------------------------------------------------------------------------
 LEGACY_AGENT_RUN_CALLS = Counter("aurora_legacy_agent_run_calls_total",
@@ -107,7 +150,7 @@ AUDIT_CHAIN_EVENTS_TOTAL = Gauge(
 AUDIT_CHAIN_ORGS_WITH_EVENTS = Gauge("aurora_audit_chain_orgs_with_events",
                                      "Organizations with a non-empty audit chain in the last sweep")
 
-# ---- external anchoring of audit heads (V6-13 follow-up; AUDIT_ANCHORING_V6_13.md) ----------------------------------
+# ---- external anchoring of audit heads (V6-13 follow-up; docs/01-architecture/platform-architecture/AUDIT_ANCHORING_V6_13.md) ----------------------------------
 AUDIT_ANCHOR_LAST_SUCCESS = Gauge(
     "aurora_audit_anchor_last_success_timestamp_seconds",
     "Unix time the last anchoring sweep finished with no failure (every organization with a newer head anchored)")

@@ -158,10 +158,10 @@ class PoisonRedis(FakeRedis):
     def __init__(self, poison_ids=(), exc=ValueError("bad"), fail=False):
         super().__init__(); self.poison, self.exc, self.fail = set(poison_ids), exc, fail
 
-    def xadd(self, stream, fields):
+    def xadd(self, stream, fields, **kw):
         if self.fail or fields["event_id"] in self.poison:
             raise self.exc
-        super().xadd(stream, fields)
+        super().xadd(stream, fields, **kw)
 
 
 def test_i3b5_poison_event_is_dead_lettered_and_does_not_block_others(kenv):
@@ -221,8 +221,8 @@ def test_i3b4_pg_relay_stops_when_lock_connection_dies_and_leaks_no_lock(kenv):
     ids_ = _enqueue(db, ids["a"], 3)
 
     class KillLockRedis(FakeRedis):
-        def xadd(self, stream, fields):
-            super().xadd(stream, fields)
+        def xadd(self, stream, fields, **kw):
+            super().xadd(stream, fields, **kw)
             if len(self.sent) == 1:           # the lock-holding backend dies (network drop / failover / admin kill)
                 with engine.connect() as c:
                     pid = c.execute(text("SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=:k"),
@@ -347,8 +347,9 @@ def test_i3b7_tenant_budget_spans_tasks_but_not_tenants(kenv, monkeypatch):
     app.dependency_overrides[agent_kernel.get_agent_kernel] = lambda: k
     db = Session()
     uid = db.query(Membership).filter_by(company_id=ids["a"], role="owner").first().user_id
-    extra = [Task(company_id=ids["a"], title=f"more {i}", status="approved", created_by=uid) for i in range(3)]
-    db.add_all(extra); db.commit()
+    from tests.task_state_helpers import make_task
+    extra = [make_task(db, company_id=ids["a"], title=f"more {i}", status="approved", created_by=uid) for i in range(3)]
+    db.commit()
     got = [run(client, ids["a"], h["admin_a"], t.id, agent="step_agent", key=f"tb-key-{t.id:05d}").json()["status"]
            for t in extra]                                                # different task ids each time
     assert got[0] == "succeeded" and "failed" in got[1:], got

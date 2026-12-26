@@ -1,0 +1,50 @@
+# promtool test rules observability/prometheus/tests/aurora-platform-alerts-tests.yml (run from observability/prometheus)
+rule_files:
+  - ../rules/aurora-platform-alerts.yml
+evaluation_interval: 30s
+tests:
+  # Every API instance down: AuroraAllApiInstancesDown must fire (the old count(up == 1) == 0 form never did).
+  - interval: 30s
+    input_series:
+      - series: 'up{job="ai-business-os-api", instance="backend:8000"}'
+        values: '1 1 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AuroraAllApiInstancesDown
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: api}
+            exp_annotations:
+              summary: "No healthy API instance is being scraped"
+              runbook: docs/04-operations/runbooks/runbook-api-outage.md
+  # One of two instances down: the per-instance alert fires, the all-down alert does not.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="ai-business-os-api", instance="backend-1:8000"}'
+        values: '1 1 0 0 0 0 0 0'
+      - series: 'up{job="ai-business-os-api", instance="backend-2:8000"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AuroraAllApiInstancesDown
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: AuroraApiTargetDown
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: api, job: ai-business-os-api, instance: "backend-1:8000"}
+            exp_annotations:
+              summary: "API instance backend-1:8000 is not scrapeable"
+              description: "Prometheus cannot scrape /metrics. The process is down, restarting (an RLS startup-check failure in a strict environment also ends here, see docs/04-operations/runbooks/runbook-rls-role-misconfiguration.md) or unreachable."
+              runbook: docs/04-operations/runbooks/runbook-api-outage.md
+  # The API job is missing entirely: fires through absent().
+  - interval: 30s
+    input_series:
+      - series: 'up{job="aurora-relay", instance="distributed-worker:9201"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AuroraAllApiInstancesDown
+        exp_alerts:
+          - exp_labels: {severity: critical, notify: page, component: api, job: ai-business-os-api}
+            exp_annotations:
+              summary: "No healthy API instance is being scraped"
+              runbook: docs/04-operations/runbooks/runbook-api-outage.md

@@ -250,7 +250,7 @@ class ToolGateway:
             try:
                 audit = dict(self._tool_policy.check_call(session, definition, plain_args) or {})
             except ToolBlocked as exc:
-                raise deny(exc, **dict(getattr(exc, "audit", {}) or {}))
+                raise deny(exc, **dict(getattr(exc, "audit", {}) or {})) from exc
             except Exception:                          # a crashing policy fails closed
                 raise deny(ToolBlocked("tool policy error")) from None
         session.use_tool(tool_name, definition.cost)   # manifest/context allow-list, step/cost/timeout budgets

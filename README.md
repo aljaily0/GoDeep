@@ -4,9 +4,10 @@
 
 ## الملفات المرجعية
 
-- **سجل الإصدارات الموحد:** [`README_VERSION_2.46.0_AR.md`](README_VERSION_2.46.0_AR.md)
-- **خطة PostgreSQL:** [`POSTGRESQL_MIGRATION_PLAN_AR.md`](POSTGRESQL_MIGRATION_PLAN_AR.md)
-- **سجل الإصدار الحالي:** [`RELEASE_NOTES_2.47.0_AR.md`](RELEASE_NOTES_2.47.0_AR.md)
+- **فهرس الوثائق:** [`docs/README.md`](docs/README.md) — المعمارية، المراحل، تقارير التحقق، التشغيل، التطوير؛ والمسارات السابقة في [`docs/REORGANIZATION_MAP.md`](docs/REORGANIZATION_MAP.md). الإصدارات في [`releases/`](releases/).
+- **سجل الإصدارات الموحد:** [`README_VERSION_2.46.0_AR.md`](releases/2.46.0/README_VERSION_2.46.0_AR.md)
+- **خطة PostgreSQL:** [`POSTGRESQL_MIGRATION_PLAN_AR.md`](docs/01-architecture/data-architecture/POSTGRESQL_MIGRATION_PLAN_AR.md)
+- **سجل الإصدار الحالي:** [`RELEASE_NOTES_2.47.0_AR.md`](releases/2.47.0/RELEASE_NOTES_2.47.0_AR.md)
 
 ## المتطلبات
 
@@ -35,7 +36,7 @@
 
 ## AURORA Engineering Platform
 
-AURORA Phase 1 foundation is available in [`aurora/`](aurora/README.md). It is additive and does not replace existing AI Business OS modules. See [`AURORA_FOUNDATION_0.1.0_AR.md`](AURORA_FOUNDATION_0.1.0_AR.md) for implemented scope and limitations.
+AURORA Phase 1 foundation is available in [`aurora/`](aurora/README.md). It is additive and does not replace existing AI Business OS modules. See [`AURORA_FOUNDATION_0.1.0_AR.md`](docs/02-roadmap/foundation/AURORA_FOUNDATION_0.1.0_AR.md) for implemented scope and limitations.
 
 
 ## AURORA — الإصدار 0.4.0

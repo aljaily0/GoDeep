@@ -1,4 +1,4 @@
-"""Deprecation signalling for the legacy ungoverned agent-run route (see LEGACY_AGENT_RUN_DEPRECATION.md).
+"""Deprecation signalling for the legacy ungoverned agent-run route (see docs/01-architecture/platform-architecture/LEGACY_AGENT_RUN_DEPRECATION.md).
 
 POST /api/companies/{company_id}/agents/{agent_id}/run keeps working unchanged; every response it produces carries
 ``Deprecation`` (RFC 9745 structured-field date), ``Sunset`` (RFC 8594 HTTP-date) and a ``Link`` to the governed

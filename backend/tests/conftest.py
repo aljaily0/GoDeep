@@ -63,9 +63,14 @@ def pg_engine(pg_migrated_url):
     with engine.begin() as conn:
         tables = [r[0] for r in conn.execute(text(
             "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'alembic_version'"))]
-        # the audit table is TRUNCATE-protected; lift that guard only for test cleanup, inside this transaction
-        conn.execute(text("ALTER TABLE enterprise_audit_events DISABLE TRIGGER USER"))
+        # append-only tables are TRUNCATE-protected (0023, 0050); lift those guards only for test cleanup, inside this transaction
+        guarded = [r[0] for r in conn.execute(text(
+            "SELECT DISTINCT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT t.tgisinternal AND n.nspname = 'public'"))]
+        for t in guarded:
+            conn.execute(text(f'ALTER TABLE "{t}" DISABLE TRIGGER USER'))
         conn.execute(text("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE"))
-        conn.execute(text("ALTER TABLE enterprise_audit_events ENABLE TRIGGER USER"))
+        for t in guarded:
+            conn.execute(text(f'ALTER TABLE "{t}" ENABLE TRIGGER USER'))
     yield engine
     engine.dispose()
