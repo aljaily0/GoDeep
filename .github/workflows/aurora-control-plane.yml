@@ -67,4 +67,7 @@ jobs:
             exit 1; }
       - name: Build API container (no publishing)
         if: success() || failure()
-        run: docker build -t aurora-control-api:${{ github.sha }} .
+        run: |
+          docker build -t aurora-control-api:${{ github.sha }} .
+          # the service must import and run as an unprivileged user
+          docker run --rm --network none aurora-control-api:${{ github.sha }} python -c 'import os, aurora.api; assert os.getuid() != 0'
